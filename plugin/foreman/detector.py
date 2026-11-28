@@ -1075,6 +1075,10 @@ def _make_includes(text: Optional[str], folder: str) -> list:
     return out
 
 
+def _has_pattern(includes: list) -> bool:
+    return any(c in inc for inc in includes for c in "*?[")
+
+
 def _glob_match(path: str, pattern: str) -> bool:
     """``path`` matches a make wildcard: ``*`` and ``?`` within one folder name, as the shell's do."""
     if not any(c in pattern for c in "*?["):
@@ -1128,19 +1132,22 @@ def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterabl
     if MAKEFILE.search(p):
         before = _make_text(p, base, changed)
         changes = default_check_changes(p, before, _make_text(p, only_p, changed))
-        if (not changes and old is not None and new is not None and _make_includes(old, folder)
-                != _make_includes(new, folder) and default_check_changes(p, before, None)):
-            changes = ["the include lines of %s, which its test targets may use" % p]  # a pattern's files unread
+        old_inc, new_inc = _make_includes(old, folder), _make_includes(new, folder)
+        if (not changes and old is not None and new is not None and old_inc != new_inc
+                and (default_check_changes(p, before, None) or _has_pattern(old_inc + new_inc))):
+            # what a pattern names at the base is not read here: its include lines changing is a change to the check
+            changes = ["the include lines of %s, which its test targets may use" % p]
         if changes or old is not None or new is None:
             return changes
         for lower in MAKEFILE_NAMES[MAKEFILE_NAMES.index(name) + 1:] if name in MAKEFILE_NAMES else ():
             shadowed = posixpath.join(folder, lower) if folder else lower
             shadowed_text = _make_text(shadowed, base, changed)
-            if shadowed_text is not None and default_check_changes(shadowed, shadowed_text, None):
+            if shadowed_text is not None and (default_check_changes(shadowed, shadowed_text, None) or _has_pattern(
+                    _make_includes(base(shadowed), folder))):
                 return ["make now reads %s instead of %s, whose test targets it no longer runs" % (p, shadowed)]
         return []
-    parts = p.split("/")
-    for depth in range(len(parts) - 1, -1, -1):  # the Makefiles of the folders above, nearest first
+    parts, found = p.split("/"), []
+    for depth in range(len(parts) - 1, -1, -1):  # every Makefile of the folders above that includes it
         here = "/".join(parts[:depth])
         if here not in folders and here not in ("", folder):
             if len(folders) >= _MAKE_FOLDERS:
@@ -1154,8 +1161,8 @@ def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterabl
             if not any(_glob_match(p, inc) for _text, named in reads for inc in named):
                 continue
             changes = default_check_changes(mk, reads[0][0], reads[1][0] or "")
-            return ["%s, through %s which includes it" % (c, mk) for c in changes]
-    return []
+            found += ["%s, through %s which includes it" % (c, mk) for c in changes]
+    return found
 
 
 def default_check_findings(paths: Iterable[str], contents: Callable[[str], tuple], allowed_paths: Iterable[str] = (),

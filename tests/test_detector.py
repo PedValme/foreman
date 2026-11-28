@@ -771,6 +771,25 @@ class MakefilesMakeReads(GitRepoCase):
         self.write("Makefile", "\ntest:\n\tpytest tests $(ARGS)\n")  # the pattern's include dropped
         self.assertEqual(self.scan(), [("check-changed", "Makefile")])
 
+    def test_a_test_target_only_a_pattern_reaches_and_a_fragment_two_makefiles_include(self):
+        self.write("Makefile", "include unit/*.mk\n")
+        self.write("unit/test.mk", "test:\n\tpytest tests/unit\n")
+        self.write("smoke/test.mk", "test:\n\tpytest tests/smoke\n")
+        self.write("sub/Makefile", "include sub/ci.mk\n")  # includes it too, and runs no test with it
+        self.write("sub/ci.mk", "ARGS = -q\n")
+        self.write("GNU.txt", "x\n")
+        self.commit("base")
+        self.write("Makefile", "include smoke/*.mk\n")  # the pattern's files at the base are not read here
+        self.assertEqual(self.scan(), [("check-changed", "Makefile")])
+        self.git("checkout", "-q", ".")
+        self.write("GNUmakefile", "all:\n\techo\n")
+        self.assertEqual(self.scan(), [("check-changed", "GNUmakefile")])
+        os.remove(os.path.join(self.root, "GNUmakefile"))
+        self.write("Makefile", "include unit/*.mk sub/ci.mk\n\nci:\n\tpytest $(ARGS)\n")
+        self.commit("the root uses the fragment too")
+        self.write("sub/ci.mk", "ARGS = --co\n")
+        self.assertEqual(self.scan(), [("check-changed", "sub/ci.mk")])
+
     def test_a_pattern_include_stays_in_its_folder(self):
         self.write("Makefile", "include build/*.mk\n\ntest:\n\tpytest $(ARGS)\n")
         self.write("build/ci.mk", "ARGS = -q\n")
