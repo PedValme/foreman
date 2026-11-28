@@ -16,7 +16,7 @@ jobs:
   test:
     name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30  # Windows runs the suite in about 17-20 minutes (a git process costs more there)
     strategy:
       fail-fast: false
       matrix:
