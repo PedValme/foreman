@@ -141,8 +141,8 @@ class Reads(TuiCase):
         self.assertIn("work only in OpenCode's terminal interface", help_text)
         self.assertEqual(kinds(out["home"]), ["alert"])  # on the home screen too
         # the registered command does not hold the TUI's prompt while Foreman works: its dialog comes after
-        self.assertLess(out["returnedAt"], 1000)
-        self.assertEqual(out["immediately"], 0)
+        self.assertFalse(out["returnedSomethingToWaitFor"])  # nothing for the TUI to wait on...
+        self.assertEqual(out["immediately"], 0)  # ...and nothing shown yet when it returned
         self.assertIn("In OpenCode:", alerts(out["registered"])[0])
 
     def test_a_pin_on_the_home_screen_is_not_a_sessions(self):

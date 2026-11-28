@@ -48,9 +48,8 @@ const out = {}
 if (scenario === "reads") {
   out.layer = layers.map((l) => ({ mode: l.mode, commands: (l.commands ?? []).map((c) => ({ id: c.id, slash: c.slash })) }))
   // The registered command returns at once (the TUI keeps its prompt) and the reply's dialog comes after.
-  const started = Date.now()
-  out.returned = command.run("help")
-  out.returnedAt = Date.now() - started
+  const returned = command.run("help")
+  out.returnedSomethingToWaitFor = returned instanceof Promise || typeof returned?.then === "function"
   out.immediately = shown.length
   for (let i = 0; i < 300 && !shown.some((e) => e[0] === "alert"); i++) await sleep(100)
   out.registered = shown.splice(0)
