@@ -1045,21 +1045,33 @@ def default_check_changes(path: str, old: Optional[str], new: Optional[str]) -> 
 
 # The names GNU make looks for, in the order it reads the first one present.
 MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
-_MAKE_INCLUDE = re.compile(r"(?m)^[ ]*[-s]?include[ \t]+([^#\n]+)")
+_MAKE_INCLUDE = re.compile(r"^[ ]*[-s]?include[ \t]+([^#\n]+)")
 _MAKE_DEPTH = 3       # included files read inside included files
 _MAKE_FOLDERS = 64    # folders whose Makefiles one call looks at for an includer, beyond the root's
 
 
+def _make_lines(text: Optional[str]) -> list:
+    """A Makefile's lines with each backslash continuation joined, as make reads them."""
+    return re.sub(r"\\\r?\n", " ", text or "").split("\n")
+
+
+def _include_words(line: str, folder: str) -> Optional[list]:
+    """The files an ``include``/``-include``/``sinclude`` line names (relative to the repository, resolved from
+    ``folder``; patterns kept as patterns; a name built from a variable left out), or None for any other line."""
+    m = _MAKE_INCLUDE.match(line)
+    if not m:
+        return None
+    return [posixpath.normpath(posixpath.join(folder, w)) if folder else posixpath.normpath(w)
+            for w in m.group(1).split() if "$" not in w]
+
+
 def _make_includes(text: Optional[str], folder: str) -> list:
-    """The files a Makefile's ``include``/``-include``/``sinclude`` lines name, relative to the repository and
-    resolved from ``folder`` (where make runs: the top Makefile's, also for an include inside an include), glob
-    patterns kept as patterns; a name built from a variable cannot be known and is left out."""
+    """Every file a Makefile's include lines name, in order (see ``_include_words``)."""
     out = []
-    for m in _MAKE_INCLUDE.finditer(text or ""):
-        for word in m.group(1).split():
-            if "$" in word:
-                continue
-            out.append(posixpath.normpath(posixpath.join(folder, word)) if folder else posixpath.normpath(word))
+    for line in _make_lines(text):
+        words = _include_words(line, folder)
+        if words:
+            out += words
     return out
 
 
@@ -1071,56 +1083,60 @@ def _glob_match(path: str, pattern: str) -> bool:
     return re.fullmatch(rx, path) is not None
 
 
-def _make_text(mk: str, side: int, contents: Callable[[str], tuple], changed: Iterable[str]) -> Optional[str]:
-    """A Makefile's text with what it includes after it, as it stands on ``side`` (0 the base, 1 the change):
-    literal includes read, a pattern's matches among the changed files read, up to ``_MAKE_DEPTH`` levels. None
-    when the Makefile itself is not there on that side."""
-    top = contents(mk)[side]
+def _make_text(mk: str, pick: Callable[[str], Optional[str]], changed: Iterable[str]) -> Optional[str]:
+    """A Makefile's text with each include line replaced by what it includes, where it stands (order matters: a
+    later assignment wins), each file's text as ``pick`` gives it; literal includes read, a pattern's matches among
+    the changed files read, up to ``_MAKE_DEPTH`` levels. None when the Makefile itself is not there."""
+    return _make_expand(mk, pick, changed)[0]
+
+
+def _make_expand(mk: str, pick: Callable[[str], Optional[str]], changed: Iterable[str]) -> tuple:
+    """(``_make_text``, the patterns and names of every include it read or tried, each with its folder applied)."""
+    top = pick(mk)
     if top is None:
-        return None
-    folder, parts, seen, todo = posixpath.dirname(mk), [top], {mk}, [(top, 0)]
-    while todo:
-        text, depth = todo.pop(0)
-        if depth >= _MAKE_DEPTH:
-            continue
-        for inc in _make_includes(text, folder):
-            for path in ([inc] if not any(c in inc for c in "*?[") else
-                         [c for c in changed if _glob_match(c, inc)]):
-                if path in seen:
-                    continue
-                seen.add(path)
-                body = contents(path)[side]
-                if body is not None:
-                    parts.append(body)
-                    todo.append((body, depth + 1))
-    return "\n".join(parts)
+        return None, []
+    folder, named = posixpath.dirname(mk), []
 
-
-def _make_reads(mk: str, p: str, contents: Callable[[str], tuple], changed: Iterable[str]) -> bool:
-    """The base's ``mk`` (or what it includes) names ``p`` in an include, either side of the change."""
-    folder = posixpath.dirname(mk)
-    for side in (0, 1):
-        text = _make_text(mk, side, contents, changed)
-        if text is not None and any(_glob_match(p, inc) for inc in _make_includes(text, folder)):
-            return True
-    return False
+    def expand(text, depth, seen):
+        out = []
+        for line in _make_lines(text):
+            words = _include_words(line, folder)
+            if words is None or depth >= _MAKE_DEPTH:
+                out.append(line)
+                continue
+            named.extend(words)
+            for inc in words:
+                for path in ([inc] if not any(c in inc for c in "*?[") else
+                             sorted(c for c in changed if _glob_match(c, inc))):
+                    body = None if path in seen else pick(path)
+                    if body is not None:
+                        out.append(expand(body, depth + 1, seen | {path}))
+        return "\n".join(out)
+    return expand(top, 0, {mk}), named
 
 
 def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterable[str], folders: set) -> list:
-    """What a change to ``p`` does to make's test entry points, reading each Makefile with what it includes: a
-    Makefile itself; a file a Makefile of the folders above includes (nearest first); a new Makefile make reads
-    before the one the base had in its folder (which then stops being read). ``folders`` counts the folders looked
-    at in this call (``_MAKE_FOLDERS``): past it, only the root's and ``p``'s own folder's Makefiles."""
+    """What the change to ``p`` alone does to make's test entry points (every other file as at the base, so a
+    finding is this file's), reading each Makefile with what it includes: a Makefile itself (its include lines
+    count too); a file a Makefile of the folders above includes (nearest first); a new Makefile make reads before
+    the one the base had in its folder (which then stops being read). ``folders`` counts the folders looked at in
+    this call (``_MAKE_FOLDERS``): past it, only the root's and ``p``'s own folder's Makefiles."""
     folder, name = posixpath.split(p)
     old, new = contents(p)
+    base = lambda path: contents(path)[0]
+    only_p = lambda path: new if path == p else contents(path)[0]
     if MAKEFILE.search(p):
-        changes = default_check_changes(p, _make_text(p, 0, contents, changed), _make_text(p, 1, contents, changed))
+        before = _make_text(p, base, changed)
+        changes = default_check_changes(p, before, _make_text(p, only_p, changed))
+        if (not changes and old is not None and new is not None and _make_includes(old, folder)
+                != _make_includes(new, folder) and default_check_changes(p, before, None)):
+            changes = ["the include lines of %s, which its test targets may use" % p]  # a pattern's files unread
         if changes or old is not None or new is None:
             return changes
         for lower in MAKEFILE_NAMES[MAKEFILE_NAMES.index(name) + 1:] if name in MAKEFILE_NAMES else ():
             shadowed = posixpath.join(folder, lower) if folder else lower
-            before = _make_text(shadowed, 0, contents, changed)
-            if before is not None and default_check_changes(shadowed, before, None):
+            shadowed_text = _make_text(shadowed, base, changed)
+            if shadowed_text is not None and default_check_changes(shadowed, shadowed_text, None):
                 return ["make now reads %s instead of %s, whose test targets it no longer runs" % (p, shadowed)]
         return []
     parts = p.split("/")
@@ -1132,10 +1148,12 @@ def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterabl
             folders.add(here)
         for mk_name in MAKEFILE_NAMES:
             mk = posixpath.join(here, mk_name) if here else mk_name
-            if contents(mk)[0] is None or not _make_reads(mk, p, contents, changed):
+            if contents(mk)[0] is None:
                 continue
-            changes = default_check_changes(mk, _make_text(mk, 0, contents, changed),
-                                            _make_text(mk, 1, contents, changed) or "")
+            reads = [_make_expand(mk, side, changed) for side in (base, only_p)]
+            if not any(_glob_match(p, inc) for _text, named in reads for inc in named):
+                continue
+            changes = default_check_changes(mk, reads[0][0], reads[1][0] or "")
             return ["%s, through %s which includes it" % (c, mk) for c in changes]
     return []
 

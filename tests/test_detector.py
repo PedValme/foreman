@@ -747,6 +747,30 @@ class MakefilesMakeReads(GitRepoCase):
         self.write("GNUmakefile", "all:\n\techo\n")  # shadows a Makefile whose test target is in an include
         self.assertEqual(self.scan(), [("check-changed", "GNUmakefile")])
 
+    def test_where_an_include_stands_and_how_it_is_written(self):
+        self.write("Makefile", "ARGS = -q\ninclude ci.mk\n\ntest:\n\tpytest tests $(ARGS)\n")
+        self.write("ci.mk", "ARGS = -q -x\n")
+        self.write("lint.mk", "lint:\n\tflake8\n")
+        self.write("other.mk", "ARGS = -q\n")
+        self.commit("base")
+        self.write("Makefile", "include ci.mk\nARGS = -q\n\ntest:\n\tpytest tests $(ARGS)\n")  # order: -x lost
+        self.assertEqual(self.scan(), [("check-changed", "Makefile")])
+        self.write("Makefile", "ARGS = -q\ninclude \\\n  ci.mk\n\ntest:\n\tpytest tests $(ARGS)\n")
+        self.commit("split over two lines")
+        self.write("ci.mk", "ARGS = --co\n")  # still read through the continued include line
+        self.assertEqual(self.scan(), [("check-changed", "ci.mk")])
+        self.git("checkout", "-q", ".")
+        self.write("Makefile", "ARGS = -q\ninclude ci.mk lint.mk\n\ntest:\n\tpytest tests $(ARGS)\n")
+        self.commit("two includes")
+        self.write("ci.mk", "ARGS = --co\n")
+        self.write("lint.mk", "lint:\n\tflake8 --max-line-length 120\n")  # its own change touches no test target
+        self.assertEqual(self.scan(), [("check-changed", "ci.mk")])
+        self.git("checkout", "-q", ".")
+        self.write("Makefile", "include *.mk\n\ntest:\n\tpytest tests $(ARGS)\n")
+        self.commit("by a pattern")
+        self.write("Makefile", "\ntest:\n\tpytest tests $(ARGS)\n")  # the pattern's include dropped
+        self.assertEqual(self.scan(), [("check-changed", "Makefile")])
+
     def test_a_pattern_include_stays_in_its_folder(self):
         self.write("Makefile", "include build/*.mk\n\ntest:\n\tpytest $(ARGS)\n")
         self.write("build/ci.mk", "ARGS = -q\n")
