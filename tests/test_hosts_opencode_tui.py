@@ -143,6 +143,7 @@ class Reads(TuiCase):
         # the registered command does not hold the TUI's prompt while Foreman works: its dialog comes after
         self.assertFalse(out["returnedSomethingToWaitFor"])  # nothing for the TUI to wait on...
         self.assertEqual(out["immediately"], 0)  # ...and nothing shown yet when it returned
+        self.assertLess(out["returnedAfter"], 20_000)  # nor did it hold the thread (a bound no slow runner reaches)
         self.assertIn("In OpenCode:", alerts(out["registered"])[0])
 
     def test_a_pin_on_the_home_screen_is_not_a_sessions(self):
