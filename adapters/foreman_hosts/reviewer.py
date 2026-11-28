@@ -415,7 +415,7 @@ def turn_end(host: core.Host, changed: list, session: str, attempt: int) -> Opti
     except Exception:  # whatever is wrong with the review, the gate's own end of turn still runs
         logger.warning("foreman: the review at the end of the turn failed", exc_info=True)
         return gate.on_pre_verify(coding=True, attempt=attempt, changed_paths=changed, session_id=session)
-    roots = []
+    roots, blockers = [], []
     with bound(host, p, "finish"):
         try:
             roots, blockers = gate._scan_changed(changed, time.monotonic() + gate.HOOK_BUDGET_SECONDS, session)
@@ -428,7 +428,7 @@ def turn_end(host: core.Host, changed: list, session: str, attempt: int) -> Opti
         # The core asking the agent to call its review tool: there is none here, and Foreman has just tried the
         # review itself (it could not run). The turn is not held for that; `review` and the pipeline say so.
         out = None
-    if out is None and "pipeline" not in host.board:
+    if out is None and not blockers and "pipeline" not in host.board:  # a blocker left: the gate's matter
         return _waiting(host, p, roots)
     return out
 
@@ -447,7 +447,8 @@ def _waiting(host: core.Host, p, roots: list) -> Optional[dict]:
         except Exception:
             logger.warning("foreman: cannot read the change's line", exc_info=True)
             continue
-        if bounces >= limit or calls >= budget:
+        # still sent back or unreviewed: a change whose last review passed is ready, nothing waits on the review
+        if item.get("stage") in ("bounced", "review", "gate") and (bounces >= limit or calls >= budget):
             why = ("sent it back %d times, its limit" % bounces if bounces >= limit
                    else "reviewed it %d times, its budget" % calls)
             return {"action": NOTICE, "key": "%s|%s|%s|%s" % (root, item.get("head") or "", bounces, calls),

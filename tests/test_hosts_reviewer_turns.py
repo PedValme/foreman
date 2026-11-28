@@ -170,6 +170,18 @@ class TheLoop(TurnsCase):
         self.assertLessEqual(len(self.sessions), pipeline.review_budget())
         self.assertIn("until it has sent one change back 3 times or reviewed it 4 times",
                       reviewer.configure(self.host, ""))
+        # a later turn of the same session, the change still where it was: not told again
+        again = self.turn("t2", {"tests/test_cart.py": "def test_total():\n    assert total()\n# try 5\n"})
+        self.assertIsNone(again)
+
+    def test_no_notice_when_the_last_review_passed(self):
+        # the review that used the budget found nothing: the change is ready, nothing waits on the review
+        p = reviewer.plan(self.host)
+        for stage, told in (("ready", False), ("bounced", True), ("review", True)):
+            with mock.patch.object(pipeline, "find", return_value={"stage": stage, "bounces": 1, "head": "h"}), \
+                    mock.patch.object(pipeline, "model_calls", return_value=pipeline.review_budget()):
+                out = reviewer._waiting(self.host, p, [self.root])
+            self.assertEqual(out is not None, told, stage)
 
     def test_after_the_limit_the_persons_own_review_still_runs_and_gives_the_budget_back(self):
         self.on()
