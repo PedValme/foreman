@@ -16,6 +16,12 @@ for _path in (ADAPTERS_DIR, PLUGIN_DIR):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+# A test whose fake reviewer fails as a busy provider would wait the real pauses between tries (4 and 12 s, each
+# time): no test waits for a clock. The test of those pauses records them (`mock.patch.object(review, "_sleep", …)`).
+from foreman import review as _review  # noqa: E402  (after sys.path)
+
+_review._sleep = lambda _seconds: None
+
 
 class GitRepoCase(unittest.TestCase):
     """Each test gets a fresh repository on branch main, isolated from the user's git hooks and signing."""
