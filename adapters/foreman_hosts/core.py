@@ -31,6 +31,7 @@ from .hosts import MODULES
 logger = logging.getLogger(__name__)
 
 BLOCK, ASK, CONTINUE = "block", "ask", "continue"
+NOTICE = "notice"  # (end of a turn) a line for the person, not an instruction for the agent
 
 TURN_BUDGET_SECONDS = 5.0       # the turn-start and end-of-turn bookkeeping, apart from the gate's own budget
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -858,15 +859,17 @@ def _prune_sessions() -> None:
         pass
 
 
-def _new_turn(turn: str) -> dict:
-    return {"turn": turn or "", "at": time.time(), "nudges": 0, "roots": {}, "cwds": {}}
+def _new_turn(turn: str, previous=None) -> dict:
+    """A turn's fresh state; what the person was already told in this session (``told``) carries over."""
+    told = previous.get("told") if isinstance(previous, dict) and isinstance(previous.get("told"), list) else []
+    return {"turn": turn or "", "at": time.time(), "nudges": 0, "roots": {}, "cwds": {}, "told": told}
 
 
 def turn_start(host: Host, cwd: str = "", session: str = "", turn: str = "") -> None:
     """A turn starts: forget the last one's writes and nudges. No git call: this runs on every prompt."""
     if not session:
         return
-    _save(host, session, _new_turn(turn))
+    _save(host, session, _new_turn(turn, _load(host, session)))
     touched = _session_file(host, session, ".touched")
     try:
         os.unlink(touched)
@@ -883,7 +886,7 @@ def _note_shell(host: Host, cwd: str, session: str, turn: str) -> None:
     try:
         state = _load(host, session)
         if not state or state.get("turn") != (turn or ""):
-            state = _new_turn(turn)  # a turn whose start this adapter did not see
+            state = _new_turn(turn, state)  # a turn whose start this adapter did not see
         cwds = state["cwds"] if isinstance(state.get("cwds"), dict) else {}
         roots = state["roots"] if isinstance(state.get("roots"), dict) else {}
         if cwd in cwds:
@@ -929,7 +932,7 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
         return None
     state = _load(host, session)
     if turn and state.get("turn") != turn:
-        state = dict(_new_turn(turn), at=None)  # its start was not seen: only this turn's own writes can count
+        state = dict(_new_turn(turn, state), at=None)  # its start was not seen: only this turn's own writes count
     elif not state:
         return None
     turn = turn or str(state.get("turn") or "")
@@ -959,6 +962,17 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
         state["nudges"] = nudges + 1
         _save(host, session, state)
         return {"action": CONTINUE, "message": reword(host, str(out.get("message") or ""))}
+    if isinstance(out, dict) and out.get("action") == NOTICE:  # once per change and session
+        told = state.get("told") if isinstance(state.get("told"), list) else []
+        key = str(out.get("key") or "")
+        if key in told:
+            return None
+        state["told"] = (told + [key])[-20:]
+        try:
+            _save(host, session, state)
+        except Exception:  # the notice still goes out; the turn's end never fails on it
+            logger.warning("foreman: cannot remember the notice", exc_info=True)
+        return {"action": NOTICE, "message": str(out.get("message") or "")}
     return None
 
 
