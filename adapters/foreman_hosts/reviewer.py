@@ -32,6 +32,7 @@ from foreman import detector, grants, pipeline, review
 from . import core
 
 logger = logging.getLogger(__name__)
+NOTICE = core.NOTICE
 
 CONFIG_FILE = "config.json"          # in Foreman's state directory: the person's choices, per harness
 REVIEW_BUDGET_SECONDS = 420.0        # for one review, retries included (the harness's hook has its own limit)
@@ -414,6 +415,7 @@ def turn_end(host: core.Host, changed: list, session: str, attempt: int) -> Opti
     except Exception:  # whatever is wrong with the review, the gate's own end of turn still runs
         logger.warning("foreman: the review at the end of the turn failed", exc_info=True)
         return gate.on_pre_verify(coding=True, attempt=attempt, changed_paths=changed, session_id=session)
+    roots = []
     with bound(host, p, "finish"):
         try:
             roots, blockers = gate._scan_changed(changed, time.monotonic() + gate.HOOK_BUDGET_SECONDS, session)
@@ -425,8 +427,34 @@ def turn_end(host: core.Host, changed: list, session: str, attempt: int) -> Opti
     if isinstance(out, dict) and out.get("message") == loop.REVIEW_FIRST:
         # The core asking the agent to call its review tool: there is none here, and Foreman has just tried the
         # review itself (it could not run). The turn is not held for that; `review` and the pipeline say so.
-        return None
+        out = None
+    if out is None and "pipeline" not in host.board:
+        return _waiting(host, p, roots)
     return out
+
+
+def _waiting(host: core.Host, p, roots: list) -> Optional[dict]:
+    """Where the harness has no `pipeline` to show it (Claude Code, Codex): a change the review at the end of a
+    turn stopped sending back (its bounce limit, or its review budget) waits for the person, and they are told so,
+    as a notice, not as the agent's next instruction. ``key`` lets the caller tell it once per change."""
+    for root in roots:
+        try:
+            with bound(host, p, "finish"):
+                ref = pipeline.local_ref(root)
+                item = pipeline.find(ref) or {}
+                bounces, limit = int(item.get("bounces") or 0), pipeline.max_bounces()
+                calls, budget = pipeline.model_calls(ref), pipeline.review_budget()
+        except Exception:
+            logger.warning("foreman: cannot read the change's line", exc_info=True)
+            continue
+        if bounces >= limit or calls >= budget:
+            why = ("sent it back %d times, its limit" % bounces if bounces >= limit
+                   else "reviewed it %d times, its budget" % calls)
+            return {"action": NOTICE, "key": "%s|%s|%s|%s" % (root, item.get("head") or "", bounces, calls),
+                    "message": "Foreman: the review at the end of a turn %s; the latest changes in %s are not "
+                               "reviewed and wait for you. `%s` reviews them again." % (why, root,
+                                                                                       host.person("review"))}
+    return None
 
 
 def configure(host: core.Host, args: str) -> str:

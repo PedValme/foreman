@@ -427,6 +427,8 @@ def answer(data: dict, env=None) -> Optional[dict]:
         decision = core.end_of_turn(h, cwd, session, turn)
         if decision and decision["action"] == core.CONTINUE:
             return {"decision": "block", "reason": codex_words(decision["message"])}
+        if decision and decision["action"] == core.NOTICE:  # for the person; the turn ends
+            return {"systemMessage": decision["message"]}
     return None
 
 

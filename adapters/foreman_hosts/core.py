@@ -31,6 +31,7 @@ from .hosts import MODULES
 logger = logging.getLogger(__name__)
 
 BLOCK, ASK, CONTINUE = "block", "ask", "continue"
+NOTICE = "notice"  # (end of a turn) a line for the person, not an instruction for the agent
 
 TURN_BUDGET_SECONDS = 5.0       # the turn-start and end-of-turn bookkeeping, apart from the gate's own budget
 SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -959,6 +960,14 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
         state["nudges"] = nudges + 1
         _save(host, session, state)
         return {"action": CONTINUE, "message": reword(host, str(out.get("message") or ""))}
+    if isinstance(out, dict) and out.get("action") == NOTICE:  # once per change and session
+        told = state.get("told") if isinstance(state.get("told"), list) else []
+        key = str(out.get("key") or "")
+        if key in told:
+            return None
+        state["told"] = (told + [key])[-20:]
+        _save(host, session, state)
+        return {"action": NOTICE, "message": str(out.get("message") or "")}
     return None
 
 

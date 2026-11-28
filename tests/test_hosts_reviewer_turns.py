@@ -153,14 +153,19 @@ class TheLoop(TurnsCase):
     def test_it_stops_sending_back_at_the_limit(self):
         self.on()
         self.answer = LOOSENED
-        sent = 0
+        sent, notices = 0, []
         for n in range(6):  # each time the agent changes the test again and it is still loosened
             text = "def test_total():\n    assert total()\n" + "# try %d\n" % n
             out = self.turn("t1", {"tests/test_cart.py": text}) if n == 0 else self._again(text)
-            sent += 1 if out else 0
+            sent += 1 if out and out["action"] == core.CONTINUE else 0
+            notices += [out["message"]] if out and out["action"] == core.NOTICE else []
         # bounce 1 and bounce 2 send it back; the third review reaches the limit (3 bounces for one change) and
         # the turn ends; after that no reviewer is started for this change at the end of a turn
         self.assertEqual(sent, 2)
+        # a harness with no `pipeline` tells the person once that the change waits for them, never the agent
+        self.assertEqual(len(notices), 1)
+        self.assertIn("sent it back 3 times, its limit", notices[0])
+        self.assertIn("`/foreman review` reviews them again", notices[0])
         self.assertEqual(len(self.sessions), 3)
         self.assertLessEqual(len(self.sessions), pipeline.review_budget())
         self.assertIn("until it has sent one change back 3 times or reviewed it 4 times",
@@ -284,6 +289,15 @@ class InEachHarness(TurnsCase):
         self.assertIn("review sent this change back (bounce 1 of 3)", out["message"])
         self.assertIn("[BLOCKING] tests/test_cart.py:2", out["message"])
         self.assertEqual(self.sessions, [("p/m#high", "")])  # the session's model; a variant is part of its name
+
+    def test_a_notice_for_the_person_ends_the_turn_in_claude_code_and_codex(self):
+        from foreman_hosts import claude_code, codex
+        notice = {"action": core.NOTICE, "message": "Foreman: it waits for you."}
+        base = {"session_id": "sess-1", "cwd": self.root, "hook_event_name": "Stop", "stop_hook_active": False}
+        with mock.patch.object(core, "end_of_turn", return_value=notice):
+            self.assertEqual(claude_code.answer(dict(base, prompt_id="t"), {}), {"systemMessage": notice["message"]})
+            self.assertEqual(codex.answer(dict(base, turn_id="t", last_assistant_message="done"), {}),
+                             {"systemMessage": notice["message"]})  # shown, and no `decision`: the turn ends
 
     def test_claude_codes_stop_hook_reviews_with_the_sessions_effort(self):
         from foreman_hosts import claude_code
