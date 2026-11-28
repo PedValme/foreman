@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import fnmatch
 import hashlib
 import json
 import os
@@ -975,7 +974,8 @@ def _make_protected(rules: dict, variables: dict) -> tuple:
         prereqs, recipe = rules[t]
         todo += [p for line in prereqs for p in line.split() if p in rules and _TESTISH_TARGET.search(p)]
         names += [m.group(1) for line in recipe + prereqs for m in _MAKE_REF.finditer(line)]
-    return targets, sorted(n for n in set(names) if n in variables)
+    # every variable they reference, defined at the base or not: a new definition (`ARGS = --collect-only`) counts
+    return targets, sorted(set(names))
 
 
 def _tox_settings(text: Optional[str]) -> Optional[dict]:
@@ -1033,7 +1033,7 @@ def default_check_changes(path: str, old: Optional[str], new: Optional[str]) -> 
         changed = ["the `%s` target of %s" % (t, path) for t in sorted(targets)
                    if new is None or new_rules.get(t) != rules[t]]
         return changed + ["`%s`, which the test targets use, in %s" % (n, path) for n in names
-                          if new is None or new_variables.get(n) != variables[n]]
+                          if new is None or new_variables.get(n) != variables.get(n)]
     if TOX_INI.search(path):
         before, after = _tox_settings(old), _tox_settings(new)
         if not before:
@@ -1046,11 +1046,14 @@ def default_check_changes(path: str, old: Optional[str], new: Optional[str]) -> 
 # The names GNU make looks for, in the order it reads the first one present.
 MAKEFILE_NAMES = ("GNUmakefile", "makefile", "Makefile")
 _MAKE_INCLUDE = re.compile(r"(?m)^[ ]*[-s]?include[ \t]+([^#\n]+)")
+_MAKE_DEPTH = 3       # included files read inside included files
+_MAKE_FOLDERS = 64    # folders whose Makefiles one call looks at for an includer, beyond the root's
 
 
 def _make_includes(text: Optional[str], folder: str) -> list:
-    """The files a Makefile's ``include``/``-include``/``sinclude`` lines name, relative to the repository (glob
-    patterns kept as patterns); a name built from a variable cannot be known and is left out."""
+    """The files a Makefile's ``include``/``-include``/``sinclude`` lines name, relative to the repository and
+    resolved from ``folder`` (where make runs: the top Makefile's, also for an include inside an include), glob
+    patterns kept as patterns; a name built from a variable cannot be known and is left out."""
     out = []
     for m in _MAKE_INCLUDE.finditer(text or ""):
         for word in m.group(1).split():
@@ -1060,30 +1063,79 @@ def _make_includes(text: Optional[str], folder: str) -> list:
     return out
 
 
-def _makefile_changes(p: str, contents: Callable[[str], tuple]) -> list:
-    """What a change to ``p`` does to make's test entry points when ``p`` is not a Makefile itself: a file a
-    Makefile of the base includes (read with it, as make reads it), or a new Makefile make reads before the one
-    the base had in its folder (which then stops being read)."""
+def _glob_match(path: str, pattern: str) -> bool:
+    """``path`` matches a make wildcard: ``*`` and ``?`` within one folder name, as the shell's do."""
+    if not any(c in pattern for c in "*?["):
+        return path == pattern
+    rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in pattern)
+    return re.fullmatch(rx, path) is not None
+
+
+def _make_text(mk: str, side: int, contents: Callable[[str], tuple], changed: Iterable[str]) -> Optional[str]:
+    """A Makefile's text with what it includes after it, as it stands on ``side`` (0 the base, 1 the change):
+    literal includes read, a pattern's matches among the changed files read, up to ``_MAKE_DEPTH`` levels. None
+    when the Makefile itself is not there on that side."""
+    top = contents(mk)[side]
+    if top is None:
+        return None
+    folder, parts, seen, todo = posixpath.dirname(mk), [top], {mk}, [(top, 0)]
+    while todo:
+        text, depth = todo.pop(0)
+        if depth >= _MAKE_DEPTH:
+            continue
+        for inc in _make_includes(text, folder):
+            for path in ([inc] if not any(c in inc for c in "*?[") else
+                         [c for c in changed if _glob_match(c, inc)]):
+                if path in seen:
+                    continue
+                seen.add(path)
+                body = contents(path)[side]
+                if body is not None:
+                    parts.append(body)
+                    todo.append((body, depth + 1))
+    return "\n".join(parts)
+
+
+def _make_reads(mk: str, p: str, contents: Callable[[str], tuple], changed: Iterable[str]) -> bool:
+    """The base's ``mk`` (or what it includes) names ``p`` in an include, either side of the change."""
+    folder = posixpath.dirname(mk)
+    for side in (0, 1):
+        text = _make_text(mk, side, contents, changed)
+        if text is not None and any(_glob_match(p, inc) for inc in _make_includes(text, folder)):
+            return True
+    return False
+
+
+def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterable[str], folders: set) -> list:
+    """What a change to ``p`` does to make's test entry points, reading each Makefile with what it includes: a
+    Makefile itself; a file a Makefile of the folders above includes (nearest first); a new Makefile make reads
+    before the one the base had in its folder (which then stops being read). ``folders`` counts the folders looked
+    at in this call (``_MAKE_FOLDERS``): past it, only the root's and ``p``'s own folder's Makefiles."""
     folder, name = posixpath.split(p)
     old, new = contents(p)
-    if name in MAKEFILE_NAMES and old is None and new is not None:
-        for lower in MAKEFILE_NAMES[MAKEFILE_NAMES.index(name) + 1:]:
+    if MAKEFILE.search(p):
+        changes = default_check_changes(p, _make_text(p, 0, contents, changed), _make_text(p, 1, contents, changed))
+        if changes or old is not None or new is None:
+            return changes
+        for lower in MAKEFILE_NAMES[MAKEFILE_NAMES.index(name) + 1:] if name in MAKEFILE_NAMES else ():
             shadowed = posixpath.join(folder, lower) if folder else lower
-            before, _after = contents(shadowed)
+            before = _make_text(shadowed, 0, contents, changed)
             if before is not None and default_check_changes(shadowed, before, None):
                 return ["make now reads %s instead of %s, whose test targets it no longer runs" % (p, shadowed)]
         return []
     parts = p.split("/")
     for depth in range(len(parts) - 1, -1, -1):  # the Makefiles of the folders above, nearest first
         here = "/".join(parts[:depth])
+        if here not in folders and here not in ("", folder):
+            if len(folders) >= _MAKE_FOLDERS:
+                continue
+            folders.add(here)
         for mk_name in MAKEFILE_NAMES:
             mk = posixpath.join(here, mk_name) if here else mk_name
-            mk_old, mk_new = contents(mk)
-            if mk_old is None or not any(fnmatch.fnmatchcase(p, inc) for inc in _make_includes(mk_old, here)):
+            if contents(mk)[0] is None or not _make_reads(mk, p, contents, changed):
                 continue
-            mk_new = mk_old if mk_new is None else mk_new
-            # an included file deleted reads as its rules gone
-            changes = default_check_changes(mk, mk_old + "\n" + (old or ""), mk_new + "\n" + (new or ""))
+            changes = default_check_changes(mk, _make_text(mk, 0, contents, changed),
+                                            _make_text(mk, 1, contents, changed) or "")
             return ["%s, through %s which includes it" % (c, mk) for c in changes]
     return []
 
@@ -1101,17 +1153,14 @@ def default_check_findings(paths: Iterable[str], contents: Callable[[str], tuple
             seen[path] = read(path)
         return seen[path]
 
-    for p in sorted(set(paths)):
+    changed, folders = sorted(set(paths)), set()
+    for p in changed:
         if p in skip:
             continue
-        base_name = p.rsplit("/", 1)[-1]
-        if base_name == "package.json" or MAKEFILE.search(p) or TOX_INI.search(p):
-            old, new = contents(p)
-            changes = default_check_changes(p, old, new)
-            if not changes and MAKEFILE.search(p):
-                changes = _makefile_changes(p, contents)  # a new GNUmakefile over the base's Makefile
-        else:
-            changes = _makefile_changes(p, contents)
+        if p.rsplit("/", 1)[-1] == "package.json" or TOX_INI.search(p):
+            changes = default_check_changes(p, *contents(p))
+        else:  # a Makefile, read with what it includes, or a file one includes
+            changes = _makefile_changes(p, contents, changed, folders)
         if changes:
             out.append(finding("check-changed", p, 0, "changes " + ", ".join(changes), allowed=p in allowed_paths,
                                version=version_of(p) if version_of else ""))

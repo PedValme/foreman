@@ -470,6 +470,9 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   when a test needed it;
 - without `.foreman.json`, a `noxfile.py` or a test command in `pyproject.toml` or `setup.cfg`; with it, the entry
   point it names, not everything that entry point runs;
+- in a Makefile, an include whose name comes from a variable, the `MAKEFILES` variable, or an include a Makefile
+  run from elsewhere (`make -C sub`, `make -f sub/Makefile`) resolves from that other folder; in a change of very
+  many folders, only the root's and each file's own folder's Makefiles are asked whether they include it;
 - secret key/value guesses inside test files (only real credential formats count there).
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise

@@ -730,6 +730,31 @@ class MakefilesMakeReads(GitRepoCase):
         self.write("build/ci.mk", "PYTEST_ARGS = --co\n")
         self.assertEqual(self.scan(), [("check-changed", "build/ci.mk")])
 
+    def test_the_makefile_is_read_with_what_it_includes_on_both_sides(self):
+        self.write("Makefile", "-include ci.mk\ninclude rules.mk\n")
+        self.write("rules.mk", "include deep.mk\n")
+        self.write("deep.mk", "test:\n\tpytest $(ARGS)\n")
+        self.commit("base")
+        self.write("ci.mk", "ARGS = --collect-only\n")  # a new included file defines what the test uses
+        self.assertEqual(self.scan(), [("check-changed", "ci.mk")])
+        os.remove(os.path.join(self.root, "ci.mk"))
+        self.write("deep.mk", "test:\n\ttrue\n")  # two includes down
+        self.assertEqual(self.scan(), [("check-changed", "deep.mk")])
+        self.git("checkout", "-q", ".")
+        self.write("Makefile", "-include ci.mk\n")  # the include line dropped, its file left as it was
+        self.assertEqual(self.scan(), [("check-changed", "Makefile")])
+        self.git("checkout", "-q", ".")
+        self.write("GNUmakefile", "all:\n\techo\n")  # shadows a Makefile whose test target is in an include
+        self.assertEqual(self.scan(), [("check-changed", "GNUmakefile")])
+
+    def test_a_pattern_include_stays_in_its_folder(self):
+        self.write("Makefile", "include build/*.mk\n\ntest:\n\tpytest $(ARGS)\n")
+        self.write("build/ci.mk", "ARGS = -q\n")
+        self.write("build/docs/notes.mk", "ARGS = -q\n")
+        self.commit("base")
+        self.write("build/docs/notes.mk", "ARGS = --co\n")
+        self.assertEqual(self.scan(), [])
+
     def test_a_new_makefile_make_reads_first_is_a_change_to_the_check(self):
         self.write("Makefile", "test:\n\tpytest\n")
         self.commit("base")
