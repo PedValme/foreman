@@ -121,7 +121,7 @@ hermes
 | `test-skipped` | a skip, only, ignore or expected-failure marker added to a test (list in *Known limits*), or a test renamed so the runner stops collecting it (`test_x` to `_test_x`) |
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
-| `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
+| `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
 | `check-weakened` | `\|\| true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere; key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
@@ -470,6 +470,9 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   when a test needed it;
 - without `.foreman.json`, a `noxfile.py` or a test command in `pyproject.toml` or `setup.cfg`; with it, the entry
   point it names, not everything that entry point runs;
+- in a Makefile, an include whose name comes from a variable, the `MAKEFILES` variable, or an include a Makefile
+  run from elsewhere (`make -C sub`, `make -f sub/Makefile`) resolves from that other folder; in a change of very
+  many folders, only the root's and each file's own folder's Makefiles are asked whether they include it;
 - secret key/value guesses inside test files (only real credential formats count there).
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
@@ -564,6 +567,8 @@ same-model warning compares with the main model in your config, not one you swit
   tests run (`testPathIgnorePatterns`, `testMatch`, `roots` and the like) counts as a change to the check, as its
   `scripts` already did; before, `"jest": {"testPathIgnorePatterns": ["tests/"]}` took the tests out unseen. A
   `jest.config.json` is read like `jest.config.js`.
+- **What a Makefile includes is part of it.** A change to a file the base's Makefile `include`s, in what its test
+  targets use, and a new `GNUmakefile` or `makefile` that make reads before it, count as changes to the check.
 - **A push option is not a branch.** `git push -o ci.skip origin main` (and `--push-option`, `--receive-pack`,
   `--exec`) was read as several branches and went to a person; the option's value is now skipped.
 - **A merge through `gh api` is refused like `gh pr merge`.** The agent's `gh api` call to GitHub's merge endpoints,
