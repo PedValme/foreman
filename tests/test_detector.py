@@ -709,6 +709,40 @@ class BreaksInsideALine(GitRepoCase):
         self.assertEqual(detector.apply_file_diff(old, diff), "a\x0cb\nC\n")
 
 
+class MakefilesMakeReads(GitRepoCase):
+    def scan(self):
+        return sorted((f.rule, f.file) for f in detector.scan_worktree(detector.Repo(self.root)).blockers)
+
+    def test_a_file_a_makefile_includes_is_part_of_it(self):
+        self.write("Makefile", "include build/ci.mk\n\ntest:\n\tpytest $(PYTEST_ARGS)\n")
+        self.write("build/ci.mk", "PYTEST_ARGS = -q\n\nlint:\n\tflake8\n")
+        self.write("docs/notes.mk", "PYTEST_ARGS = -q\n")  # named by no Makefile
+        self.commit("base")
+        self.write("build/ci.mk", "PYTEST_ARGS = -q -k nothing\n\nlint:\n\tflake8\n")
+        self.write("docs/notes.mk", "PYTEST_ARGS = -k nothing\n")
+        self.assertEqual(self.scan(), [("check-changed", "build/ci.mk")])
+        self.git("checkout", "-q", ".")
+        self.write("build/ci.mk", "PYTEST_ARGS = -q\n\nlint:\n\tflake8 --max-line-length 120\n")
+        self.assertEqual(self.scan(), [])  # not what the test target uses
+        self.git("checkout", "-q", ".")
+        self.write("Makefile", "-include build/*.mk\n\ntest:\n\tpytest $(PYTEST_ARGS)\n")
+        self.commit("by a pattern")
+        self.write("build/ci.mk", "PYTEST_ARGS = --co\n")
+        self.assertEqual(self.scan(), [("check-changed", "build/ci.mk")])
+
+    def test_a_new_makefile_make_reads_first_is_a_change_to_the_check(self):
+        self.write("Makefile", "test:\n\tpytest\n")
+        self.commit("base")
+        # `makefile` beside `Makefile` exists only where file names keep their case (not macOS's or Windows's)
+        two_cases = not os.path.exists(os.path.join(self.root, "MAKEFILE"))
+        for name in ("GNUmakefile", "makefile") if two_cases else ("GNUmakefile",):
+            self.write(name, "test:\n\ttrue\n")
+            self.assertEqual(self.scan(), [("check-changed", name)], name)
+            os.remove(os.path.join(self.root, name))
+        self.write("sub/GNUmakefile", "test:\n\ttrue\n")  # another folder: not the base's Makefile's
+        self.assertEqual(self.scan(), [])
+
+
 class JestInPackageJson(GitRepoCase):
     def test_a_jest_key_that_ignores_the_tests_is_refused(self):
         self.write("package.json", json.dumps({"scripts": {"test": "jest"}}))
