@@ -140,7 +140,10 @@ most twice besides the gate's own once (the core's own loop and limits, `plugin/
 change it stops after three send-backs or four reviews: from then on that change is not reviewed at the end of a
 turn, `reviewer` says so, and your own `review` reviews it and gives the four reviews back (on pi and OpenCode,
 `pipeline` shows the change waiting for you; in Claude Code and Codex, which have no `pipeline`, the turn that
-reaches the limit ends with a notice to you, once per change, never an instruction to the agent). A review that could not run does not hold the turn. It costs one more session
+reaches the limit ends with a notice to you, once per change, never an instruction to the agent. Seen in Claude
+Code 2.1.332 with `-p`: "Stop says: Foreman: the review at the end of a turn sent it back 3 times…" after the
+agent's last message, and the turn ended. Codex 0.172.0 receives it, but `codex exec` prints nothing of it, in
+text or `--json`; its interactive terminal was not tried). A review that could not run does not hold the turn. It costs one more session
 of the harness on each such turn, on your account, and the turn waits for it (minutes, with nothing shown). The
 agent cannot switch it through a nested harness. Seen on pi 1.5.0: the agent loosened an assertion, the review
 sent it back once and the agent put the exact value back. Seen in Claude Code 2.1.332, Codex 0.172.0 and
