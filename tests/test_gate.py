@@ -875,6 +875,20 @@ class PushToAnotherRemote(_PushedBranch):
             d = terminal(command, self.root)
             self.assertEqual(d["action"], "approve", command)
             self.assertIn("group both (origin, fork)", d["message"], command)
+        d = terminal("git push both feature", self.root)
+        self.assertEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")  # a member now publishes more
+        self.assertNotEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+        self.git("config", "--unset", "remote.fork.push")
+        self.git("tag", "v9")  # a ref outside refs/heads/
+        self.assertNotEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+
+    def test_a_detached_head_reads_no_branch_setting(self):
+        self.git("config", "branch.HEAD.pushRemote", "fork")
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")
+        self.git("checkout", "-q", "--detach")
+        d = terminal("git push", self.root)  # git goes to origin here: fork's setting is not what it publishes
+        self.assertTrue(d is None or "what the configuration adds" not in d["message"], d)
 
     def test_the_configuration_of_the_remote_a_bare_push_goes_to_is_read(self):
         # Found in the review of this change: a bare push read remote.<name>.push of branch.<name>.remote, not of

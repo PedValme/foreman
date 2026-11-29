@@ -1118,7 +1118,7 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
                                                    r.lstrip("+").split(":", 1)[0] + "^{commit}"))]
     configured = [c for c in act.inline_config if not _PUSH_DEFAULT_ONE_BRANCH.match(c)]
     if len(positional) <= 1 and not configured:
-        remote = positional[0] if positional else _bare_push_remote(repo, repo.branch() or "")
+        remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
         configured = [x for x in ((repo.try_git("config", "--get-all", "remote.%s.push" % remote) or "").splitlines()
                                   + (["push.default=matching"] if (repo.try_git("config", "--get", "push.default")
                                                                    or "").strip() == "matching" else [])
@@ -1134,7 +1134,11 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         out.notes.append("`git push %s` publishes to every remote of the group %s (%s); Foreman inspects the "
                          "current branch against one place only. Push to each remote on its own, or approve if you "
                          "have checked what each one receives." % (" ".join(act.args), target, ", ".join(group)))
-        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/") or "")
+        # An "always" answer covers only what each member would receive when the person approved: every ref, and
+        # each member's own push settings (found in the review of this change).
+        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)") or "")
+        out.state += ["remote.%s.%s=%s" % (m, key, repo.try_git("config", "--get-all", "remote.%s.%s" % (m, key))
+                                           or "") for m in group for key in ("url", "pushurl", "push", "mirror")]
     if unresolved or configured:
         out.notes.append("`git push %s` publishes %s; Foreman inspects only the current branch. Push one named branch, "
                          "or approve if you have checked what it publishes." % (
