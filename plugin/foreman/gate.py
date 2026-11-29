@@ -1126,6 +1126,19 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
                                   + (["remote.%s.mirror=true" % remote] if (repo.try_git(
                                       "config", "--get", "remote.%s.mirror" % remote) or "").strip() == "true"
                                      else [])) if x]
+    # A remote group (`remotes.<group>`): git pushes to each member, each with its own remote.<member>.push and
+    # .mirror, none of which the lines above read (raised by a review on 2026-11-27).
+    branch = repo.branch() or ""
+    target = positional[0] if positional else next(
+        (r.strip() for r in (repo.try_git("config", "--get", key) for key in (
+            "branch.%s.pushRemote" % branch, "remote.pushDefault", "branch.%s.remote" % branch)) if r and r.strip()),
+        "origin")
+    group = (repo.try_git("config", "--get", "remotes.%s" % target) or "").split()
+    if group:
+        out.notes.append("`git push %s` publishes to every remote of the group %s (%s); Foreman inspects the "
+                         "current branch against one place only. Push to each remote on its own, or approve if you "
+                         "have checked what each one receives." % (" ".join(act.args), target, ", ".join(group)))
+        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/") or "")
     if unresolved or configured:
         out.notes.append("`git push %s` publishes %s; Foreman inspects only the current branch. Push one named branch, "
                          "or approve if you have checked what it publishes." % (
@@ -1148,9 +1161,47 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
     if upstream:
         doubt = bool(unresolved or configured or act.inline_config)
         own = None if doubt else _follows_the_base_report(repo, act.args, positional, head, upstream_ref)
-        return own or _published_push_report(repo, head, upstream)
+        if own:
+            return own
+        elsewhere = _other_remote(repo, positional, head)
+        if elsewhere:
+            tip, tip_label = elsewhere
+            if tip:
+                return _published_push_report(repo, head, tip, tip_label)
+            upstream = None  # the remote it goes to has none of it: read as a branch with no upstream
+        else:
+            return _published_push_report(repo, head, upstream)
     base, label = repo.base_ref(head)
     return detector.scan_range(repo, base, head, scope="push", base_label=label)
+
+
+def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
+    """(the destination's tip or None, its label) when the push goes to a remote other than the one ``head``'s
+    upstream is on; None when it goes to that remote.
+
+    Raised by a review on 2026-11-27: the first push of a branch to another remote (a fork, a backup) was read
+    against its upstream, so what the upstream's remote already had, a rig pushed there by hand included, was not
+    read again although the other remote had none of it. The remote is the one named in the command, else the one
+    git picks for a bare push (``branch.<name>.pushRemote``, ``remote.pushDefault``); the destination branch is
+    the refspec's, else the branch's own name. A destination that cannot be named this way gives no tip."""
+    branch = _local_branch(repo, head)
+    upstream_remote = (repo.try_git("for-each-ref", "--format=%(upstream:remotename)", "refs/heads/" + branch)
+                       or "").strip() if branch else ""
+    remote = positional[0] if positional else next(
+        (r.strip() for r in (repo.try_git("config", "--get", key) for key in (
+            "branch.%s.pushRemote" % branch, "remote.pushDefault")) if r and r.strip()), "") if branch else ""
+    if not remote or not upstream_remote or remote == upstream_remote:
+        return None
+    dst = branch
+    if len(positional) >= 2:
+        src, colon, dst = positional[1].lstrip("+").partition(":")
+        if not colon:
+            dst = _local_branch(repo, src)
+    dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+    tip = None
+    if dst and remote in (repo.try_git("remote") or "").split():
+        tip = repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst))
+    return tip, "%s/%s" % (remote, dst)
 
 
 def _is_ancestor(repo: Repo, older: str, newer: str) -> bool:
