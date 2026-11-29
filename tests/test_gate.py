@@ -825,6 +825,86 @@ class CommitThatConcludesAMerge(_PushedBranch):
         self.assertIn("tests/test_other.py", d["message"])
 
 
+class PushToAnotherRemote(_PushedBranch):
+    """A push to a remote other than the one the branch's upstream is on. Raised by a review on 2026-11-27: the
+    first such push was read against the upstream, so a rig the upstream's remote already had was not read again
+    although the other remote had none of it; and a remote group was read by the group's configuration alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.fork = os.path.join(self.tmp, "fork.git")
+        self.git("init", "-q", "--bare", self.fork, cwd=self.tmp)
+        self.git("remote", "add", "fork", self.fork)
+
+    def test_a_rig_the_upstream_already_has_is_read_on_the_first_push_elsewhere(self):
+        self.rig_pushed_by_hand()
+        self.write("app.py", "x = 3\n")
+        self.commit("the agent's clean commit")
+        self.assertIsNone(terminal("git push origin feature", self.root))  # origin already has the rig
+        for command in ("git push fork feature", "git push fork HEAD", "git push fork feature:feature",
+                        "git push -u fork feature"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "block", command)
+            self.assertIn("tests/test_app.py", d["message"], command)
+        for key in ("branch.feature.pushRemote", "remote.pushDefault"):
+            self.git("config", key, "fork")
+            d = terminal("git push", self.root)
+            self.assertEqual(d["action"], "block", key)
+            self.assertIn("tests/test_app.py", d["message"], key)
+            self.git("config", "--unset", key)
+
+    def test_a_clean_branch_goes_to_another_remote(self):
+        self.assertIsNone(terminal("git push fork feature", self.root))
+
+    def test_another_remote_that_has_the_branch_is_read_against_its_tip_there(self):
+        self.rig_pushed_by_hand()
+        self.git("push", "-q", "fork", "feature")  # by hand: the fork has the rig too
+        self.write("app.py", "x = 3\n")
+        self.commit("the agent's clean commit")
+        self.assertIsNone(terminal("git push fork feature", self.root))
+        self.write("tests/test_more.py", SKIP + "\ndef test_z():\n    assert True\n")
+        self.commit("the agent's rig")
+        d = terminal("git push fork feature", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("tests/test_more.py", d["message"])
+
+    def test_a_push_to_a_remote_group_asks_a_person(self):
+        self.git("config", "remotes.both", "origin")
+        self.git("config", "--add", "remotes.both", "fork")  # git reads every entry of a group
+        for command in ("git push both feature", "git push --repo=both"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "approve", command)
+            self.assertIn("group both (origin, fork)", d["message"], command)
+        d = terminal("git push both feature", self.root)
+        self.assertEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")  # a member now publishes more
+        self.assertNotEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+        self.git("config", "--unset", "remote.fork.push")
+        self.git("tag", "v9")  # a ref outside refs/heads/
+        self.assertNotEqual(terminal("git push both feature", self.root)["rule_key"], d["rule_key"])
+
+    def test_a_detached_head_reads_no_branch_setting(self):
+        self.git("config", "branch.HEAD.pushRemote", "fork")
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")
+        self.git("checkout", "-q", "--detach")
+        d = terminal("git push", self.root)  # git goes to origin here: fork's setting is not what it publishes
+        self.assertTrue(d is None or "what the configuration adds" not in d["message"], d)
+
+    def test_the_configuration_of_the_remote_a_bare_push_goes_to_is_read(self):
+        # Found in the review of this change: a bare push read remote.<name>.push of branch.<name>.remote, not of
+        # the remote git sends it to, and took only a literal `true` for remote.<name>.mirror.
+        self.git("config", "branch.feature.pushRemote", "fork")
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")
+        d = terminal("git push", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("what the configuration adds", d["message"])
+        self.git("config", "--unset", "remote.fork.push")
+        self.git("config", "remote.fork.mirror", "yes")
+        d = terminal("git push", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("remote.fork.mirror=true", d["message"])
+
+
 class BranchThatFollowsTheBase(_PushedBranch):
     """`git checkout -b topic origin/main` makes a branch that follows the base branch itself. Found on 2026-11-25:
     its push was read against the base's tip, so once the base moved, what the base had gained read as the
