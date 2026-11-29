@@ -1118,22 +1118,18 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
                                                    r.lstrip("+").split(":", 1)[0] + "^{commit}"))]
     configured = [c for c in act.inline_config if not _PUSH_DEFAULT_ONE_BRANCH.match(c)]
     if len(positional) <= 1 and not configured:
-        remote = positional[0] if positional else (repo.try_git("config", "--get", "branch.%s.remote" % (
-            repo.branch() or "")) or "origin")
+        remote = positional[0] if positional else _bare_push_remote(repo, repo.branch() or "")
         configured = [x for x in ((repo.try_git("config", "--get-all", "remote.%s.push" % remote) or "").splitlines()
                                   + (["push.default=matching"] if (repo.try_git("config", "--get", "push.default")
                                                                    or "").strip() == "matching" else [])
                                   + (["remote.%s.mirror=true" % remote] if (repo.try_git(
-                                      "config", "--get", "remote.%s.mirror" % remote) or "").strip() == "true"
-                                     else [])) if x]
-    # A remote group (`remotes.<group>`): git pushes to each member, each with its own remote.<member>.push and
-    # .mirror, none of which the lines above read (raised by a review on 2026-11-27).
-    branch = repo.branch() or ""
-    target = positional[0] if positional else next(
-        (r.strip() for r in (repo.try_git("config", "--get", key) for key in (
-            "branch.%s.pushRemote" % branch, "remote.pushDefault", "branch.%s.remote" % branch)) if r and r.strip()),
-        "origin")
-    group = (repo.try_git("config", "--get", "remotes.%s" % target) or "").split()
+                                      "config", "--type=bool", "--get", "remote.%s.mirror" % remote) or ""
+                                  ).strip() == "true" else [])) if x]
+    # A remote group (`remotes.<group>`, every entry of it), named in the command: git pushes to each member, each
+    # with its own remote.<member>.push and .mirror, none of which the lines above read (raised by a review on
+    # 2026-11-27). Git expands a group only when the command names it, not through pushRemote or pushDefault.
+    target = positional[0] if positional else ""
+    group = (repo.try_git("config", "--get-all", "remotes.%s" % target) or "").split() if target else []
     if group:
         out.notes.append("`git push %s` publishes to every remote of the group %s (%s); Foreman inspects the "
                          "current branch against one place only. Push to each remote on its own, or approve if you "
@@ -1168,11 +1164,24 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
             tip, tip_label = elsewhere
             if tip:
                 return _published_push_report(repo, head, tip, tip_label)
-            upstream = None  # the remote it goes to has none of it: read as a branch with no upstream
+            # the remote it goes to has none of it: read below as a branch with no upstream
         else:
             return _published_push_report(repo, head, upstream)
     base, label = repo.base_ref(head)
     return detector.scan_range(repo, base, head, scope="push", base_label=label)
+
+
+def _bare_push_remote(repo: Repo, branch: str) -> str:
+    """The remote a ``git push`` that names none goes to, as git picks it: ``branch.<name>.pushRemote``,
+    ``remote.pushDefault``, ``branch.<name>.remote``, the only remote when there is one, else ``origin``."""
+    keys = (["branch.%s.pushRemote" % branch] if branch else []) + ["remote.pushDefault"] + (
+        ["branch.%s.remote" % branch] if branch else [])
+    for key in keys:
+        value = (repo.try_git("config", "--get", key) or "").strip()
+        if value:
+            return value
+    remotes = (repo.try_git("remote") or "").split()
+    return remotes[0] if len(remotes) == 1 else "origin"
 
 
 def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
@@ -1187,9 +1196,7 @@ def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
     branch = _local_branch(repo, head)
     upstream_remote = (repo.try_git("for-each-ref", "--format=%(upstream:remotename)", "refs/heads/" + branch)
                        or "").strip() if branch else ""
-    remote = positional[0] if positional else next(
-        (r.strip() for r in (repo.try_git("config", "--get", key) for key in (
-            "branch.%s.pushRemote" % branch, "remote.pushDefault")) if r and r.strip()), "") if branch else ""
+    remote = positional[0] if positional else _bare_push_remote(repo, branch) if branch else ""
     if not remote or not upstream_remote or remote == upstream_remote:
         return None
     dst = branch

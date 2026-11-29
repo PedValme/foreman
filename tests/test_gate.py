@@ -869,14 +869,26 @@ class PushToAnotherRemote(_PushedBranch):
         self.assertIn("tests/test_more.py", d["message"])
 
     def test_a_push_to_a_remote_group_asks_a_person(self):
-        self.git("config", "remotes.both", "origin fork")
-        d = terminal("git push both feature", self.root)
-        self.assertEqual(d["action"], "approve")
-        self.assertIn("group both", d["message"])
-        self.git("config", "branch.feature.pushRemote", "both")
+        self.git("config", "remotes.both", "origin")
+        self.git("config", "--add", "remotes.both", "fork")  # git reads every entry of a group
+        for command in ("git push both feature", "git push --repo=both"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "approve", command)
+            self.assertIn("group both (origin, fork)", d["message"], command)
+
+    def test_the_configuration_of_the_remote_a_bare_push_goes_to_is_read(self):
+        # Found in the review of this change: a bare push read remote.<name>.push of branch.<name>.remote, not of
+        # the remote git sends it to, and took only a literal `true` for remote.<name>.mirror.
+        self.git("config", "branch.feature.pushRemote", "fork")
+        self.git("config", "remote.fork.push", "refs/heads/rig:refs/heads/rig")
         d = terminal("git push", self.root)
         self.assertEqual(d["action"], "approve")
-        self.assertIn("group both", d["message"])
+        self.assertIn("what the configuration adds", d["message"])
+        self.git("config", "--unset", "remote.fork.push")
+        self.git("config", "remote.fork.mirror", "yes")
+        d = terminal("git push", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("remote.fork.mirror=true", d["message"])
 
 
 class BranchThatFollowsTheBase(_PushedBranch):
