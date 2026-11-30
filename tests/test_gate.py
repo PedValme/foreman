@@ -1642,7 +1642,11 @@ class AttributesThatHideADiff(GitRepoCase):
         self.git("reset", "-q", "--hard")
         self.secret("keys.bin")
         self.commit("a secret, committed where the gate did not see it")
-        self.git("mv", "keys.bin", "moved.bin")  # a rename adds no line: both sides are read
+        self.git("mv", "keys.bin", "moved.bin")  # a rename with a change: both sides are read, the old line is no new
+        with open(os.path.join(self.root, "moved.bin"), "a", encoding="utf-8") as fh:
+            fh.write("# moved\n")
+        self.git("add", "-A")
+        self.assertIn("R", self.git("diff", "--cached", "-M", "--name-status"))
         d = terminal("git commit -m x", self.root)
         self.assertTrue(d is None or "[secret] moved.bin" not in d["message"], d)
         self.commit("renamed")

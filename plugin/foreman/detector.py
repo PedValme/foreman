@@ -37,6 +37,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1296,13 +1297,20 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
     if "--cached" not in revs and len(revs) < 2:
         full = os.path.join(repo.root, *path.split("/"))
         try:
-            if os.path.getsize(full) > _TEXT_REREAD_MAX_BYTES:
-                return False
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                return True  # git diffs a link's own text
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _TEXT_REREAD_MAX_BYTES:
+                return False  # a folder (a submodule), a FIFO: never opened
             with open(full, "rb") as fh:
-                return b"\0" not in fh.read(_TEXT_SNIFF_BYTES)
-        except OSError:
-            return False
-    spec = (":" if "--cached" in revs else revs[-1] + ":") + path
+                head = fh.read(_TEXT_SNIFF_BYTES * 4)
+        except OSError as e:
+            raise GitError("cannot read %s to tell whether it is text: %s" % (path, e))
+        return "\0" not in head.decode("utf-8", "replace")[:_TEXT_SNIFF_BYTES]
+    # `:0:` names the index's own entry (`:2:x` would be a conflict's stage); a commit's path follows its first colon
+    spec = (":0:" if "--cached" in revs else revs[-1] + ":") + path
+    if repo.git("cat-file", "-t", spec).strip() != "blob":
+        return False  # a submodule's commit
     if int(repo.git("cat-file", "-s", spec).strip() or 0) > _TEXT_REREAD_MAX_BYTES:
         return False
     return "\0" not in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
