@@ -905,6 +905,92 @@ class PushToAnotherRemote(_PushedBranch):
         self.assertIn("remote.fork.mirror=true", d["message"])
 
 
+class PushOfTags(_PushedBranch):
+    """A push of tags publishes the commits they point to, whatever the current branch is. Raised by a review on
+    2026-11-28: `git push --tags` and `git push origin tag <name>` were read as the current branch, so a tag on a
+    rigged commit of another branch went out with the clean current branch read in its place."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "-b", "side")
+        self.rig()
+        self.commit("a rig on another branch")
+        self.git("tag", "rigged")
+        self.git("checkout", "-q", "feature")
+        self.git("tag", "clean")
+
+    def test_a_tag_named_in_the_command_is_read_for_its_own_history(self):
+        for command in ("git push origin tag rigged", "git push origin rigged", "git push origin refs/tags/rigged",
+                        "git push origin tag rigged tag clean"):
+            d = terminal(command, self.root)
+            self.assertIsNotNone(d, command)
+            self.assertIn("tests/test_app.py", d["message"], command)
+        self.assertIsNone(terminal("git push origin tag clean", self.root))
+
+    def test_every_tag_at_once_asks_a_person(self):
+        for command in ("git push --tags", "git push origin --tags", "git push --tag origin", "git push --tags origin feature"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "approve", command)
+            self.assertIn("every tag", d["message"], command)
+        d = terminal("git push --tags", self.root)
+        self.git("tag", "another", "side")
+        self.assertNotEqual(terminal("git push --tags", self.root)["rule_key"], d["rule_key"])  # covers those tags only
+        d = terminal("git push --tags", self.root)
+        self.git("tag", "-f", "another", "feature")  # a tag moved
+        self.assertNotEqual(terminal("git push --tags", self.root)["rule_key"], d["rule_key"])
+
+    # Found in the review of this change.
+
+    def test_tags_alone_do_not_read_the_current_branch(self):
+        self.git("checkout", "-q", "side")  # the rig is the current branch, which `--tags` does not send
+        d = terminal("git push --tags origin", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertNotIn("tests/test_app.py", d["message"])
+
+    def test_deleting_a_tag_or_a_branch_publishes_nothing(self):
+        for command in ("git push origin --delete tag rigged", "git push origin --delete rigged", "git push origin :rigged",
+                        "git push origin :refs/tags/rigged", "git push -d origin side"):
+            self.assertIsNone(terminal(command, self.root), command)
+        self.git("checkout", "-q", "side")  # a rig as the current branch: a deletion must not read it
+        self.git("config", "push.followTags", "true")
+        self.assertIsNone(terminal("git push --no-follow-tags origin :gone", self.root))
+
+    def test_a_deletion_that_brings_tags_is_still_read(self):
+        d = terminal("git push --tags origin :gone", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("every tag", d["message"])
+        self.git("tag", "+", "side")  # `++:x` sends the tag `+`, it deletes nothing
+        self.assertIsNotNone(terminal("git push origin ++:refs/tags/x", self.root))
+
+    def test_tags_alone_still_say_what_a_group_or_a_mirror_adds(self):
+        self.git("config", "remote.origin.mirror", "true")
+        d = terminal("git push --tags origin", self.root)
+        self.assertIn("can delete or rewrite any ref", d["message"])
+        self.git("config", "--unset", "remote.origin.mirror")
+        self.git("remote", "add", "fork", self.remote)
+        self.git("config", "remotes.both", "origin fork")
+        d = terminal("git push --tags both", self.root)
+        self.assertIn("group both", d["message"])
+        self.git("config", "remote.fork.url", self.remote + "-elsewhere")
+        self.assertNotEqual(terminal("git push --tags both", self.root)["rule_key"], d["rule_key"])
+
+    def test_a_second_tag_is_not_left_unread_without_a_person(self):
+        d = terminal("git push origin tag clean tag rigged", self.root)
+        self.assertIsNotNone(d)
+        self.assertIn("more than one branch", d["message"])
+
+    def test_an_approval_for_several_refs_names_the_tag_not_only_its_commit(self):
+        self.git("tag", "-a", "-m", "first", "notes", "feature")
+        d = terminal("git push origin feature tag notes", self.root)
+        self.git("tag", "-f", "-a", "-m", "second", "notes", "feature")  # the same commit, another annotation
+        self.assertNotEqual(terminal("git push origin feature tag notes", self.root)["rule_key"], d["rule_key"])
+
+    def test_a_source_is_split_where_git_splits_it(self):
+        d = terminal("git push origin HEAD:app.py:refs/tags/blob", self.root)  # sends the file app.py
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("cannot resolve", d["message"])
+
+
 class BranchThatFollowsTheBase(_PushedBranch):
     """`git checkout -b topic origin/main` makes a branch that follows the base branch itself. Found on 2026-11-25:
     its push was read against the base's tip, so once the base moved, what the base had gained read as the
