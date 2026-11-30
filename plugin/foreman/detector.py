@@ -1267,8 +1267,33 @@ def _shown_as_binary_reread(repo: "Repo", diff: str, *revs: str) -> str:
     """The files ``diff`` shows as binary whose names do not say they are, as the text diff git would have given
     without the attribute: a test, a source or configuration file, a .gitattributes itself (a line such as
     ``* -diff`` hides that one along with everything else)."""
-    paths = sorted({p for p, _line in _binary_entries(diff) if p and not _BINARY_PATTERN.search(p)})
-    return "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *paths) if paths else ""
+    shown = {p for p, _line in _binary_entries(diff) if p}
+    paths = sorted(p for p in shown if not _BINARY_PATTERN.search(p))
+    out = "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *paths) if paths else ""
+    return out + _named_binary_text(repo, ("diff", "-M"), sorted(shown - set(paths)), *revs)
+
+
+def content_diff(repo: "Repo", *revs: str) -> str:
+    """The diff a second model reviews: every file as its content says, with no attributes (``--attr-source`` set
+    to the empty tree; git 2.40 or later), so a text file an attribute marks binary or ``-diff`` is shown, and a
+    real binary stays "Binary files differ". With an older git, the plain diff."""
+    try:
+        return repo.git("--attr-source=" + repo.empty_tree, "diff", "-M", *_DIFF_OPTS, *revs)
+    except GitTimeout:
+        raise
+    except GitError:
+        return repo.git("diff", "-M", *_DIFF_OPTS, *revs)
+
+
+def _named_binary_text(repo: "Repo", command: tuple, paths: list, *revs: str) -> str:
+    """Of the files under a binary's name that git showed as binary, the ones whose content is text, as git shows
+    them with no attributes at all (``--attr-source`` set to the empty tree; git 2.40 or later): a secret in a text
+    file named ``.bin`` that ``*.bin binary`` hid. A real binary stays "Binary files differ". Nothing with an older
+    git, which does not know the option."""
+    if not paths:
+        return ""
+    text = repo.try_git("--attr-source=" + repo.empty_tree, *command, *_DIFF_OPTS, *revs, "--", *paths)
+    return "\n" + text if text else ""
 
 
 def _is_attributes_file(path: str) -> bool:
@@ -1675,9 +1700,11 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     diff = repo.git("diff", "-M", *_DIFF_OPTS, diff_from, head)
     history = repo.git("log", "-p", "--cc", *_DIFF_OPTS, "--format=", rev_range)
     # The same in the history: a secret added and removed again in a file git shows as binary.
-    hidden = sorted({p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)})
+    shown = {p for p, _line in _binary_entries(history) if p}
+    hidden = sorted(p for p in shown if not _BINARY_PATTERN.search(p))
     if hidden:
         history += "\n" + repo.git("log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range, "--", *hidden)
+    history += _named_binary_text(repo, ("log", "-p", "--cc", "--format="), sorted(shown - set(hidden)), rev_range)
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
                       version_of=version_of, deadline=repo.deadline)

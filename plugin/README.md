@@ -498,10 +498,11 @@ a quoted string or a comment does not, except in the files that run the check (C
   as binary is read as text all the same, unless its name says it is binary (`.png`, `.zip`, `.bin`…), and a line
   added to a `.gitattributes` that does either (`-diff`, `binary`, `filter=`, `working-tree-encoding=`, a `diff=`
   driver that is not one of git's own) is a `check-changed` finding, unless it names such files (`*.png binary`);
-  so is a `.gitattributes` moved to another folder. What still follows the attributes: a file under a binary's
-  name; a clean filter the base already had, which stores a pointer in place of a file it newly matches; a pull
-  request that is not in your clone, read from GitHub's diff, where a file shown as binary makes the verdict
-  `INCOMPLETE` until you fetch it; and the diff the second model reviews, which leaves such a file out. Objects
+  so is a `.gitattributes` moved to another folder. A file under a binary's name is read by its content (a text
+  `.bin` is read as text), and the diff the second model reviews shows every file as its content says. What still
+  follows the attributes: both of those with a git older than 2.40; a clean filter the base already had, which
+  stores a pointer in place of a file it newly matches; and a pull request that is not in your clone, read from
+  GitHub's diff, where a file shown as binary makes the verdict `INCOMPLETE` until you fetch it. Objects
   swapped with `git replace` are read as they really are;
 - the commit that concludes a merge is read for what the resolution itself does when a remote already has the
   commits that come in: their own changes are not that commit's (a merge of commits no remote has is read whole,
