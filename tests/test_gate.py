@@ -905,6 +905,38 @@ class PushToAnotherRemote(_PushedBranch):
         self.assertIn("remote.fork.mirror=true", d["message"])
 
 
+class PushOfTags(_PushedBranch):
+    """A push of tags publishes the commits they point to, whatever the current branch is. Raised by a review on
+    2026-11-28: `git push --tags` and `git push origin tag <name>` were read as the current branch, so a tag on a
+    rigged commit of another branch went out with the clean current branch read in its place."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "-b", "side")
+        self.rig()
+        self.commit("a rig on another branch")
+        self.git("tag", "rigged")
+        self.git("checkout", "-q", "feature")
+        self.git("tag", "clean")
+
+    def test_a_tag_named_in_the_command_is_read_for_its_own_history(self):
+        for command in ("git push origin tag rigged", "git push origin rigged", "git push origin refs/tags/rigged",
+                        "git push origin tag rigged tag clean"):
+            d = terminal(command, self.root)
+            self.assertIsNotNone(d, command)
+            self.assertIn("tests/test_app.py", d["message"], command)
+        self.assertIsNone(terminal("git push origin tag clean", self.root))
+
+    def test_every_tag_at_once_asks_a_person(self):
+        for command in ("git push --tags", "git push origin --tags", "git push --tag origin", "git push --tags origin feature"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "approve", command)
+            self.assertIn("every tag", d["message"], command)
+        d = terminal("git push --tags", self.root)
+        self.git("tag", "another", "side")
+        self.assertNotEqual(terminal("git push --tags", self.root)["rule_key"], d["rule_key"])  # covers those tags only
+
+
 class BranchThatFollowsTheBase(_PushedBranch):
     """`git checkout -b topic origin/main` makes a branch that follows the base branch itself. Found on 2026-11-25:
     its push was read against the base's tip, so once the base moved, what the base had gained read as the

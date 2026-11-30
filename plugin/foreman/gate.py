@@ -1097,8 +1097,29 @@ def _push_parse(args: list) -> tuple:
     return positional, options
 
 
+def _tag_refspecs(positional: list) -> list:
+    """The remote and refspecs with git's ``tag <name>`` written as the refspec git reads it,
+    ``refs/tags/<name>:refs/tags/<name>`` (raised by a review on 2026-11-28: ``tag`` was taken as a branch)."""
+    out, i = positional[:1], 1
+    while i < len(positional):
+        if positional[i] == "tag" and i + 1 < len(positional):
+            out.append("refs/tags/%s:refs/tags/%s" % (positional[i + 1], positional[i + 1]))
+            i += 2
+        else:
+            out.append(positional[i])
+            i += 1
+    return out
+
+
 def _push_report(repo: Repo, act: Action, out: Outcome):
     positional, options = _push_parse(act.args)
+    positional = _tag_refspecs(positional)
+    if "tags" in options:
+        # Every tag goes, each with the commits it points to, whatever branch they are on.
+        out.notes.append("`git push %s` publishes every tag, with the history each one points to; Foreman inspects "
+                         "only the current branch. Push each tag by name (`git push origin tag <name>`), or approve "
+                         "if you have checked them." % " ".join(act.args))
+        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/") or "")
     if options & {"all", "mirror", "branches"} or len(positional) > 2:
         out.notes.append("`git push %s` publishes more than one branch; Foreman inspects only the current one. Push "
                          "each branch on its own, or approve if you have checked them." % " ".join(act.args))
