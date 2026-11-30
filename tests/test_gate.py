@@ -1613,6 +1613,47 @@ class AttributesThatHideADiff(GitRepoCase):
             self.assertEqual(d["action"], "block", path)
             self.assertIn(path, d["message"], path)
 
+    def test_a_text_file_under_a_binarys_name_is_read_for_secrets(self):
+        # `*.bin binary` is an attribute a repository commonly sets, and no finding; a text file named `.bin` was
+        # then left as git showed it, a secret in it included. Read by its content, as git does with no attribute.
+        self.git("checkout", "-q", "main")
+        self.write(".gitattributes", "*.bin binary\n*.png -diff\n")
+        self.commit("the base marks its binaries")
+        self.git("checkout", "-q", "-b", "later")
+        for path in ("keys.bin", "assets/logo.png"):
+            self.secret(path)
+            d = terminal("git commit -m x", self.root)
+            self.assertEqual(d["action"], "block", path)
+            self.assertIn("[secret] " + path, d["message"], path)
+            self.git("reset", "-q", "--hard")
+        with open(os.path.join(self.root, "real.bin"), "wb") as fh:  # a real binary stays one
+            fh.write(b"\x00\x01" + (GHP + "c" * 36).encode() + b"\x00")
+        self.git("add", "-A")
+        self.assertIsNone(terminal("git commit -m x", self.root))
+        self.git("reset", "-q", "--hard")
+        # Attributes outside the tree (found in the review of this change): the content decides, not any attribute.
+        with open(os.path.join(self.root, ".git", "info", "attributes"), "w", encoding="utf-8") as fh:
+            fh.write("*.dll -diff\n")
+        self.git("config", "diff.default.binary", "true")
+        self.secret("hooks.dll")
+        d = terminal("git commit -m x", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] hooks.dll", d["message"])
+        self.git("reset", "-q", "--hard")
+        self.secret("keys.bin")
+        self.commit("a secret, committed where the gate did not see it")
+        self.git("mv", "keys.bin", "moved.bin")  # a rename with a change: both sides are read, the old line is no new
+        with open(os.path.join(self.root, "moved.bin"), "a", encoding="utf-8") as fh:
+            fh.write("# moved\n")
+        self.git("add", "-A")
+        self.assertIn("R", self.git("diff", "--cached", "-M", "--name-status"))
+        d = terminal("git commit -m x", self.root)
+        self.assertTrue(d is None or "[secret] moved.bin" not in d["message"], d)
+        self.commit("renamed")
+        d = terminal("git push -u origin later", self.root)  # the branch still publishes the secret
+        self.assertEqual(d["action"], "block")
+        self.assertIn("moved.bin", d["message"])
+
     def test_a_secret_added_and_removed_again_in_a_hidden_file_is_still_in_the_history(self):
         self.git("checkout", "-q", "main")
         self.write(".gitattributes", "*.cfg -diff\n")

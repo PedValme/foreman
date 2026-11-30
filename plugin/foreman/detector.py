@@ -37,6 +37,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1266,9 +1267,53 @@ def _binary_entries(diff: str) -> list:
 def _shown_as_binary_reread(repo: "Repo", diff: str, *revs: str) -> str:
     """The files ``diff`` shows as binary whose names do not say they are, as the text diff git would have given
     without the attribute: a test, a source or configuration file, a .gitattributes itself (a line such as
-    ``* -diff`` hides that one along with everything else)."""
-    paths = sorted({p for p, _line in _binary_entries(diff) if p and not _BINARY_PATTERN.search(p)})
-    return "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *paths) if paths else ""
+    ``* -diff`` hides that one along with everything else). A file under a binary's name is read again too when its
+    published side is text by its content (a secret in a text ``keys.bin`` that ``*.bin binary`` hid), with both
+    sides of a rename, so a line the old name already had does not read as added."""
+    paths, named = set(), set()
+    for path, line in _binary_entries(diff):
+        m = _BINARY_ENTRY.match(line)
+        if not path or not m:
+            continue
+        if not _BINARY_PATTERN.search(path):
+            paths.add(path)
+        elif m.group(2) and _published_is_text(repo, m.group(2), revs):
+            named.update(p for p in (m.group(1), m.group(2)) if p)
+    out = "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths)) if paths else ""
+    if named:
+        out += "\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(named))
+    return out
+
+
+_TEXT_SNIFF_BYTES = 8000          # as git judges text: no NUL byte in the first 8000
+_TEXT_REREAD_MAX_BYTES = 1 << 20  # a larger file under a binary's name is left as git shows it
+
+
+def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
+    """Whether the side of ``path`` that would be published reads as text by its content alone, whatever any
+    attribute says (the repository's, ``.git/info/attributes``, ``core.attributesFile``): the commit's for a range,
+    the index's with ``--cached``, the file on disk otherwise. Over 1 MB it is taken as binary. A git error is raised:
+    a reading that failed is not a clean one."""
+    if "--cached" not in revs and len(revs) < 2:
+        full = os.path.join(repo.root, *path.split("/"))
+        try:
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                return True  # git diffs a link's own text
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _TEXT_REREAD_MAX_BYTES:
+                return False  # a folder (a submodule), a FIFO: never opened
+            with open(full, "rb") as fh:
+                head = fh.read(_TEXT_SNIFF_BYTES * 4)
+        except OSError as e:
+            raise GitError("cannot read %s to tell whether it is text: %s" % (path, e))
+        return "\0" not in head.decode("utf-8", "replace")[:_TEXT_SNIFF_BYTES]
+    # `:0:` names the index's own entry (`:2:x` would be a conflict's stage); a commit's path follows its first colon
+    spec = (":0:" if "--cached" in revs else revs[-1] + ":") + path
+    if repo.git("cat-file", "-t", spec).strip() != "blob":
+        return False  # a submodule's commit
+    if int(repo.git("cat-file", "-s", spec).strip() or 0) > _TEXT_REREAD_MAX_BYTES:
+        return False
+    return "\0" not in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
 
 
 def _is_attributes_file(path: str) -> bool:
