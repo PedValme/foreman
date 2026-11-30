@@ -935,6 +935,38 @@ class PushOfTags(_PushedBranch):
         d = terminal("git push --tags", self.root)
         self.git("tag", "another", "side")
         self.assertNotEqual(terminal("git push --tags", self.root)["rule_key"], d["rule_key"])  # covers those tags only
+        d = terminal("git push --tags", self.root)
+        self.git("tag", "-f", "another", "feature")  # a tag moved
+        self.assertNotEqual(terminal("git push --tags", self.root)["rule_key"], d["rule_key"])
+
+    # Found in the review of this change.
+
+    def test_tags_alone_do_not_read_the_current_branch(self):
+        self.git("checkout", "-q", "side")  # the rig is the current branch, which `--tags` does not send
+        d = terminal("git push --tags origin", self.root)
+        self.assertEqual(d["action"], "approve")
+        self.assertNotIn("tests/test_app.py", d["message"])
+
+    def test_deleting_a_tag_or_a_branch_publishes_nothing(self):
+        for command in ("git push origin --delete tag rigged", "git push origin --delete rigged", "git push origin :rigged",
+                        "git push origin :refs/tags/rigged", "git push -d origin side"):
+            self.assertIsNone(terminal(command, self.root), command)
+
+    def test_a_second_tag_is_not_left_unread_without_a_person(self):
+        d = terminal("git push origin tag clean tag rigged", self.root)
+        self.assertIsNotNone(d)
+        self.assertIn("more than one branch", d["message"])
+
+    def test_an_approval_for_several_refs_names_the_tag_not_only_its_commit(self):
+        self.git("tag", "-a", "-m", "first", "notes", "feature")
+        d = terminal("git push origin feature tag notes", self.root)
+        self.git("tag", "-f", "-a", "-m", "second", "notes", "feature")  # the same commit, another annotation
+        self.assertNotEqual(terminal("git push origin feature tag notes", self.root)["rule_key"], d["rule_key"])
+
+    def test_a_source_is_split_where_git_splits_it(self):
+        d = terminal("git push origin HEAD:app.py:refs/tags/blob", self.root)  # sends the file app.py
+        self.assertEqual(d["action"], "approve")
+        self.assertIn("cannot resolve", d["message"])
 
 
 class BranchThatFollowsTheBase(_PushedBranch):

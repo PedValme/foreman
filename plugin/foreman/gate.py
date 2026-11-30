@@ -1111,32 +1111,42 @@ def _tag_refspecs(positional: list) -> list:
     return out
 
 
+def _src(refspec: str) -> str:
+    """A refspec's source, as git splits it: at the last ``:`` (``HEAD:README.md:refs/tags/x`` sends a blob)."""
+    spec = refspec.lstrip("+")
+    return spec.rpartition(":")[0] if ":" in spec else spec
+
+
 def _push_report(repo: Repo, act: Action, out: Outcome):
     positional, options = _push_parse(act.args)
     positional = _tag_refspecs(positional)
+    # A deletion publishes nothing (`--delete`, or `:<dst>` refspecs only): there is no history to read, and the
+    # local ref of the same name is not what goes (found in the review of the tag reading).
+    if "delete" in options or (len(positional) >= 2 and all(not _src(r) and r.lstrip("+") != ":"
+                                                             for r in positional[1:])):
+        return None
+    # An "always" answer must cover only what was there when the person approved: every ref, by the object it
+    # names (a tag moved or annotated again is another approval).
+    every_ref = repo.try_git("for-each-ref", "--format=%(refname) %(objectname)") or ""
     if "tags" in options:
         # Every tag goes, each with the commits it points to, whatever branch they are on.
         out.notes.append("`git push %s` publishes every tag, with the history each one points to; Foreman inspects "
                          "only the current branch. Push each tag by name (`git push origin tag <name>`), or approve "
                          "if you have checked them." % " ".join(act.args))
-        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", "refs/tags/") or "")
+        out.state.append(every_ref)
+        if len(positional) <= 1:
+            return None  # tags alone: git sends no branch and applies no remote.<name>.push
     if options & {"all", "mirror", "branches"} or len(positional) > 2:
         out.notes.append("`git push %s` publishes more than one branch; Foreman inspects only the current one. Push "
                          "each branch on its own, or approve if you have checked them." % " ".join(act.args))
-        # An "always" answer must cover only what was there when the person approved: every commit it would push.
-        refs = "refs/" if "mirror" in options else "refs/heads/"
-        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", refs) or "")
-        out.state += ["%s %s" % (r, repo.try_git("rev-parse", "--verify", "-q", r.lstrip("+").split(":", 1)[0]
-                                                 + "^{commit}") or "?") for r in positional[1:]]
+        out.state.append(every_ref)
+        out.state += ["%s %s" % (r, repo.try_git("rev-parse", "--verify", "-q", _src(r)) or "?") for r in positional[1:]]
     # What Foreman cannot resolve to one branch it cannot inspect: a wildcard or unresolvable refspec, or a bare push
     # that a configured remote.<name>.push or push.default=matching widens (found in the final review: each one
     # published a rigged branch while Foreman inspected the clean current one). A person approves those.
-    deleting = "delete" in options  # `git push origin --delete gone`: nothing published
     # `:` pushes every branch both sides have by the same name
-    unresolved = [] if deleting else [r for r in positional[1:] if "*" in r or r.lstrip("+") == ":" or (
-                                      r.lstrip("+").split(":", 1)[0] and not
-                                      repo.try_git("rev-parse", "--verify", "-q",
-                                                   r.lstrip("+").split(":", 1)[0] + "^{commit}"))]
+    unresolved = [r for r in positional[1:] if "*" in r or r.lstrip("+") == ":" or (
+                  _src(r) and not repo.try_git("rev-parse", "--verify", "-q", _src(r) + "^{commit}"))]
     configured = [c for c in act.inline_config if not _PUSH_DEFAULT_ONE_BRANCH.match(c)]
     if len(positional) <= 1 and not configured:
         remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
@@ -1157,7 +1167,7 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
                          "have checked what each one receives." % (" ".join(act.args), target, ", ".join(group)))
         # An "always" answer covers only what each member would receive when the person approved: every ref, and
         # each member's own push settings (found in the review of this change).
-        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)") or "")
+        out.state.append(every_ref)
         out.state += ["remote.%s.%s=%s" % (m, key, repo.try_git("config", "--get-all", "remote.%s.%s" % (m, key))
                                            or "") for m in group for key in ("url", "pushurl", "push", "mirror")]
     if unresolved or configured:
@@ -1165,10 +1175,10 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
                          "or approve if you have checked what it publishes." % (
                              " ".join(act.args), "refs Foreman cannot resolve (%s)" % ", ".join(unresolved)
                              if unresolved else "what the configuration adds (%s)" % ", ".join(configured)))
-        out.state.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/") or "")
+        out.state.append(every_ref)
     head = "HEAD"
     if len(positional) >= 2:
-        src = positional[1].lstrip("+").split(":", 1)[0]
+        src = _src(positional[1])
         if src and repo.try_git("rev-parse", "--verify", "-q", src + "^{commit}"):
             head = src
     if not repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}"):
