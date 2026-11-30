@@ -701,7 +701,8 @@ def pr_diff(root: str, v: dict) -> str:
     """The unified diff of the pull request ``pr_verdict`` inspected, for exactly the same head: from the local
     commits when it was inspected locally, else the diff GitHub gave (whose head was re-checked)."""
     if v.get("how") == "local" and v.get("merge_base"):
-        return detector.content_diff(Repo(root, budget=BOARD_BUDGET_SECONDS), v["merge_base"], v["head_oid"])
+        return Repo(root, budget=BOARD_BUDGET_SECONDS).git("diff", "-M", *detector._DIFF_OPTS, v["merge_base"],
+                                                           v["head_oid"])
     if isinstance(v.get("diff"), str):
         return v["diff"]
     raise GhError("the pull request's diff was not read")

@@ -1631,13 +1631,24 @@ class AttributesThatHideADiff(GitRepoCase):
         self.git("add", "-A")
         self.assertIsNone(terminal("git commit -m x", self.root))
         self.git("reset", "-q", "--hard")
-        self.secret("keys.bin")
-        self.commit("a secret")
-        self.git("rm", "-q", "keys.bin")
-        self.commit("and its removal")
-        d = terminal("git push -u origin later", self.root)
+        # Attributes outside the tree (found in the review of this change): the content decides, not any attribute.
+        with open(os.path.join(self.root, ".git", "info", "attributes"), "w", encoding="utf-8") as fh:
+            fh.write("*.dll -diff\n")
+        self.git("config", "diff.default.binary", "true")
+        self.secret("hooks.dll")
+        d = terminal("git commit -m x", self.root)
         self.assertEqual(d["action"], "block")
-        self.assertIn("keys.bin", d["message"])
+        self.assertIn("[secret] hooks.dll", d["message"])
+        self.git("reset", "-q", "--hard")
+        self.secret("keys.bin")
+        self.commit("a secret, committed where the gate did not see it")
+        self.git("mv", "keys.bin", "moved.bin")  # a rename adds no line: both sides are read
+        d = terminal("git commit -m x", self.root)
+        self.assertTrue(d is None or "[secret] moved.bin" not in d["message"], d)
+        self.commit("renamed")
+        d = terminal("git push -u origin later", self.root)  # the branch still publishes the secret
+        self.assertEqual(d["action"], "block")
+        self.assertIn("moved.bin", d["message"])
 
     def test_a_secret_added_and_removed_again_in_a_hidden_file_is_still_in_the_history(self):
         self.git("checkout", "-q", "main")

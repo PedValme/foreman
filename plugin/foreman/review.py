@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from . import detector, grants
-from .detector import GitError, Repo
+from .detector import _DIFF_OPTS, GitError, Repo
 from .gate import NO_REPOSITORY_HERE
 
 logger = logging.getLogger(__name__)
@@ -811,7 +811,7 @@ def worktree_diff(repo: Repo) -> tuple:
     untracked changes, exactly as the review sends it. The finish loop hashes the same text."""
     has_head = repo.has_head()
     base, label = repo.base_ref() if has_head else (None, None)
-    diff = detector.content_diff(repo, base or ("HEAD" if has_head else repo.empty_tree))
+    diff = repo.git("diff", "-M", *_DIFF_OPTS, base or ("HEAD" if has_head else repo.empty_tree))
     synthetic, untracked = detector._untracked_diff(repo)
     diff += untracked_as_git_diff(synthetic)
     listed = repo.git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
@@ -862,7 +862,7 @@ def local_target(root: str, branch: Optional[str], keys: tuple, platform: Option
     base, label = repo.base_ref(head)
     if not base:
         raise GitError("no base branch found for `%s` (no main/master to compare with)" % branch)
-    diff = detector.content_diff(repo, base, head)
+    diff = repo.git("diff", "-M", *_DIFF_OPTS, base, head)
     report = detector.scan_range(repo, base, head, scope="branch", base_label=label, sarif_at_head=True)
     det, blocked = _det_dicts(report.findings)
     from .verdicts import verdict_of

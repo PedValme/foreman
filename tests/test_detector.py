@@ -587,25 +587,6 @@ class InRealRepositories(GitRepoCase):
 INLINE_BREAKS = ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " ")
 
 
-class ReviewedDiffByContent(GitRepoCase):
-    """The diff a second model reviews shows a file as its content says. Found among the known limits: a text file
-    an attribute marks binary (or ``-diff``) reached the review as "Binary files differ" and was left out."""
-
-    def test_a_text_file_an_attribute_hides_is_shown_and_a_real_binary_is_not(self):
-        self.write(".gitattributes", "*.bin binary\ntests/** -diff\n")
-        self.commit("base")
-        base = self.git("rev-parse", "HEAD").strip()
-        self.write("notes.bin", "plain text\n")
-        self.write("tests/test_x.py", "def test_x():\n    assert True\n")
-        with open(os.path.join(self.root, "real.bin"), "wb") as fh:
-            fh.write(b"\x00\x01\x02")
-        self.commit("change")
-        diff = detector.content_diff(detector.Repo(self.root), base, "HEAD")
-        self.assertIn("+plain text", diff)
-        self.assertIn("+def test_x():", diff)
-        self.assertIn("Binary files /dev/null and b/real.bin differ", diff)
-
-
 class BreaksInsideALine(GitRepoCase):
     """git splits a diff at "\\n" only: a character str.splitlines also breaks at, inside a line, must not end
     the hunk and hide what comes after it."""
