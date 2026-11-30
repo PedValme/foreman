@@ -667,6 +667,33 @@ class PushAfterTheBaseCameIn(_PushedBranch):
         self.assertIn("tests/test_new.py", d["message"])
         self.assertNotIn("tests/test_other.py", d["message"])
 
+    def test_a_pushed_fix_undone_in_a_file_the_base_also_changed_is_refused(self):
+        # Found in the known limits of this fix: in a file the base's incoming commits touched, what the branch
+        # had pushed and then undid was not read. Here the branch un-skips a test, the base adds another test to
+        # the same file, and after the rebase the branch skips it again: against the base nothing changed.
+        skipped = SKIP + "\ndef test_flaky():\n    assert True\n"
+        self.git("checkout", "-q", self.BASE)
+        self.write("tests/test_flaky.py", skipped)
+        self.commit("a skipped test on the base")
+        self.git("push", "-q", "origin", self.BASE)
+        self.git("checkout", "-q", "feature")
+        self.git("rebase", "-q", self.BASE)
+        self.write("tests/test_flaky.py", "def test_flaky():\n    assert True\n")
+        self.commit("feature: the flaky test runs again")
+        self.git("push", "-q", "-f", "origin", "feature")
+        self.git("checkout", "-q", self.BASE)
+        self.write("tests/test_flaky.py", skipped + "\n\ndef test_more():\n    assert True\n")
+        self.commit("someone else adds a test to the same file")
+        self.git("push", "-q", "origin", self.BASE)
+        self.git("checkout", "-q", "feature")
+        self.git("rebase", "-q", self.BASE)
+        self.assertIsNone(terminal("git push --force-with-lease origin feature", self.root))  # the rebase alone
+        self.write("tests/test_flaky.py", skipped + "\n\ndef test_more():\n    assert True\n")
+        self.commit("feature: skips it again")
+        d = terminal("git push --force-with-lease origin feature", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("tests/test_flaky.py", d["message"])
+
     def test_rewriting_history_does_not_bring_back_what_was_already_on_the_remote(self):
         self.rig_pushed_by_hand()
         self.write("app.py", "x = 8\n")

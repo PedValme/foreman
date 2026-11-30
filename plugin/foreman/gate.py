@@ -1312,7 +1312,18 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
     fork, label = repo.base_ref(head, remote_only=True)
     if not fork or _is_ancestor(repo, fork, tip):
         return scan(tip, tip_label)
-    report, before = scan(fork, label), scan(tip, tip_label)
+    report = scan(fork, label)
+    both = _pushed_with_the_base(repo, tip, fork)
+    if both:
+        # What the branch had pushed, with the base's incoming commits added as a clean rebase or merge would add
+        # them: anything else the branch did since is its own, in every file (raised in the known limits of this
+        # reading: an undone fix in a file the base also changed was left out).
+        before = scan(both, "%s with %s" % (tip_label, label))
+        seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+        report.findings += [f for f in before.findings if (f.rule, f.file, f.line, f.message) not in seen]
+        report.errors += [e for e in before.errors if e not in report.errors]
+        return report
+    before = scan(tip, tip_label)
     theirs = set(repo.git("log", "--no-renames", "--name-only", "--format=", "%s..%s" % (tip, fork)).splitlines())
     left = repo.try_git("merge-base", tip, fork)
     if left:
@@ -1322,6 +1333,16 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
                         if f.file not in theirs and (f.rule, f.file, f.line, f.message) not in seen]
     report.errors += [e for e in before.errors if e not in report.errors]
     return report
+
+
+def _pushed_with_the_base(repo: Repo, tip: str, fork: str) -> Optional[str]:
+    """A commit whose tree is ``tip`` and ``fork`` merged, with both as parents; None when git cannot merge them
+    without a conflict, or cannot write the commit. Nothing points to it: it is left for git's garbage collection."""
+    tree = repo.try_git("merge-tree", "--write-tree", "--no-messages", tip, fork)
+    if not tree or not re.match(r"^[0-9a-f]{40,64}$", tree.split()[0]):
+        return None
+    return repo.try_git("-c", "user.name=Foreman", "-c", "user.email=foreman@invalid", "commit-tree",
+                        tree.split()[0], "-p", tip, "-p", fork, "-m", "foreman: the last push with the base")
 
 
 def _pr_create_report(repo: Repo, act: Action):
