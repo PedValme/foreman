@@ -951,6 +951,9 @@ class PushOfTags(_PushedBranch):
         for command in ("git push origin --delete tag rigged", "git push origin --delete rigged", "git push origin :rigged",
                         "git push origin :refs/tags/rigged", "git push -d origin side"):
             self.assertIsNone(terminal(command, self.root), command)
+        self.git("checkout", "-q", "side")  # a rig as the current branch: a deletion must not read it
+        self.git("config", "push.followTags", "true")
+        self.assertIsNone(terminal("git push --no-follow-tags origin :gone", self.root))
 
     def test_a_deletion_that_brings_tags_is_still_read(self):
         d = terminal("git push --tags origin :gone", self.root)
@@ -962,7 +965,7 @@ class PushOfTags(_PushedBranch):
     def test_tags_alone_still_say_what_a_group_or_a_mirror_adds(self):
         self.git("config", "remote.origin.mirror", "true")
         d = terminal("git push --tags origin", self.root)
-        self.assertIn("mirrors every ref", d["message"])
+        self.assertIn("can delete or rewrite any ref", d["message"])
         self.git("config", "--unset", "remote.origin.mirror")
         self.git("remote", "add", "fork", self.remote)
         self.git("config", "remotes.both", "origin fork")

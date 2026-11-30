@@ -1128,11 +1128,12 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
     # A deletion publishes nothing (`--delete`, or `:<dst>` refspecs only): there is no history to read, and the
     # local ref of the same name is not what goes (found in the review of the tag reading). Unless tags come with
     # it: `--tags`, `--follow-tags` or push.followTags add them to a deletion (found in the review of this).
-    tags_too = bool(options & {"tags", "follow-tags"} or act.inline_config or (repo.try_git(
-        "config", "--type=bool", "--get", "push.followTags") or "").strip() == "true")
-    if not tags_too and ("delete" in options or (len(positional) >= 2 and all(
-            not _src(r) and _spec(r) != ":" for r in positional[1:]))):
-        return None
+    if "delete" in options or (len(positional) >= 2 and all(not _src(r) and _spec(r) != ":" for r in positional[1:])):
+        tags_too = bool(options & {"tags", "follow-tags"} or act.inline_config or (
+            "--no-follow-tags" not in act.args and (repo.try_git(
+                "config", "--type=bool", "--get", "push.followTags") or "").strip() == "true"))
+        if not tags_too:
+            return None
     # An "always" answer must cover only what was there when the person approved: every ref, by the object it
     # names (a tag moved or annotated again is another approval). Read once, when an answer needs it.
     snapshot = []
@@ -1157,7 +1158,8 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         out.state += ["remote.%s.%s=%s" % (m, key, repo.try_git("config", "--get-all", "remote.%s.%s" % (m, key))
                                            or "") for m in group for key in ("url", "pushurl", "push", "mirror")]
     remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
-    mirrored = (repo.try_git("config", "--type=bool", "--get", "remote.%s.mirror" % remote) or "").strip() == "true"
+    mirrored = len(positional) <= 1 and (repo.try_git(
+        "config", "--type=bool", "--get", "remote.%s.mirror" % remote) or "").strip() == "true"
     if "tags" in options:
         # Every tag goes, each with the commits it points to, whatever branch they are on.
         out.notes.append("`git push %s` publishes every tag, with the history each one points to; Foreman inspects "
@@ -1167,8 +1169,8 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         if len(positional) <= 1:
             # Tags alone: git sends no branch and applies no remote.<name>.push; a mirror still mirrors.
             if mirrored:
-                out.notes.append("`git push %s` mirrors every ref (remote.%s.mirror=true), deleting on the remote "
-                                 "what this clone lacks. Approve only if you have checked what it publishes."
+                out.notes.append("`git push %s` mirrors (remote.%s.mirror=true): it can delete or rewrite any "
+                                 "ref on the remote, branches included. Approve only if you have checked what it publishes."
                                  % (" ".join(act.args), remote))
             return None
     if options & {"all", "mirror", "branches"} or len(positional) > 2:
