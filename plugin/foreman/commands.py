@@ -14,7 +14,7 @@ from typing import Callable, Optional
 
 from . import detector, gate, grants, review
 from .detector import MARKER, GitError, Repo
-from .gate import HOW, NO_REPOSITORY_HERE, RECORDED, cwd_candidates, locate
+from .gate import HOW, NO_REPOSITORY_HERE, RECORDED, cwd_candidates, locate, no_repository_message
 from .verdicts import CLEAN, INCOMPLETE, NEEDS_OK, verdict_of
 from . import verdicts
 
@@ -45,7 +45,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
             # Hermes's install root. The candidates already include it on a local surface, where it means something.
             where, how = next(iter(cwd_candidates(*keys, platform=platform)), (None, None))
         if where is None:
-            return {"verdict": "NO_REPOSITORY", "path": None, "chosen_from": None, "message": NO_REPOSITORY_HERE}
+            return {"verdict": "NO_REPOSITORY", "path": None, "chosen_from": None, "message": no_repository_message()}
         if path:
             where, how = os.path.normpath(os.path.join(where, path)), "given"
     root = detector.find_repo(where)

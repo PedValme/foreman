@@ -433,7 +433,7 @@ def resolve(keys: tuple = (), platform: Optional[str] = None) -> tuple:
 
 
 def _no_repository() -> str:
-    return gate.NO_REPOSITORY_HERE
+    return gate.no_repository_message()
 
 
 def _how(how: Optional[str]) -> str:

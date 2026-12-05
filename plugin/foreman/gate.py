@@ -750,6 +750,23 @@ NO_REPOSITORY_HERE = ("Foreman could not tell which repository you mean from her
                       "terminal in this session.")
 
 
+def no_repository_message() -> str:
+    """``NO_REPOSITORY_HERE``, plus the way to name a Hermes home that is itself a git repository. Foreman never
+    picks a Hermes home on its own (on most installations it is Hermes's data, and the gateway runs there), so where
+    the home is the person's project, a new chat cannot find it and the plain message leaves them guessing why."""
+    for home in hermes_homes():
+        try:
+            root = detector.find_repo(home)
+        except GitError:
+            continue
+        if root and _canon(root) == home:
+            # No path: the message may go to a messaging chat, and the person knows where their project is.
+            return NO_REPOSITORY_HERE + (" This Hermes home is itself a git repository, which Foreman never picks "
+                                         "on its own: if your project is there, pin it with `/foreman use <path>` "
+                                         "(after that, `--repo` names it too).")
+    return NO_REPOSITORY_HERE
+
+
 _CTX = None
 
 
