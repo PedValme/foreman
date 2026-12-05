@@ -1183,8 +1183,9 @@ class SessionDirectory(GitRepoCase):
         self.assertTrue(out.startswith(gate.NO_REPOSITORY_HERE), out)
         # ...and says how to name it, since a person whose project is the home cannot guess why (a new chat on a
         # gateway that runs in it was told only that Foreman could not tell).
-        self.assertIn("The Hermes home %s is a git repository" % gate._canon(self.hermes), out)
-        self.assertIn("--repo <path>", out)
+        self.assertIn("This Hermes home is itself a git repository", out)
+        self.assertIn("/foreman use <path>", out)
+        self.assertNotIn(gate._canon(self.hermes), out)  # no path: the message may go to a messaging chat
 
     def test_a_hermes_home_that_is_not_a_repository_adds_nothing_to_the_message(self):
         plain = os.path.join(self.tmp, "plain-home")
@@ -1216,7 +1217,7 @@ class SessionDirectory(GitRepoCase):
         with a, b, c:
             out = commands.handle_slash("status", session_id="s1", platform="cli")
             self.assertTrue(out.startswith(gate.NO_REPOSITORY_HERE), out)
-            self.assertIn("is a git repository, which Foreman never picks on its own", out)
+            self.assertIn("is itself a git repository, which Foreman never picks on its own", out)
             self.assertEqual(json.loads(commands.foreman_check_tool({}))["verdict"], "NO_REPOSITORY")
             # The hook never guesses either: an unlocated gated command is blocked with the workdir hint.
             d = terminal("git commit -m x")
