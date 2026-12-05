@@ -540,7 +540,9 @@ a quoted string or a comment does not, except in the files that run the check (C
   own home. On messaging platforms the remembered repository is not used (Hermes gives the typed command a different
   session key): `/foreman use` or `--repo` there.
   When nothing qualifies, Foreman says it cannot tell and asks for a path or `workdir`. When a slash command reaches a
-  running gateway before the agent has used the terminal in that session, use `/foreman use <path>`.
+  running gateway before the agent has used the terminal in that session, use `/foreman use <path>`. When the Hermes
+  home is itself a git repository (your project lives there), the message says so: name it with `--repo <path>` or
+  `/foreman use <path>`, since Foreman never picks a Hermes home on its own.
 - In a shared chat, anyone Hermes authorises can type `/foreman merge … --yes`: restrict who can talk to your Hermes.
 - A merge is blocked as `gh pr merge` and as `gh api` to GitHub's merge endpoints (`-X PUT …/pulls/7/merge` or
   `…/merge-async`, `POST …/merges`, a GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`; a GraphQL query

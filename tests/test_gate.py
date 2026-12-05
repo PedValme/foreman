@@ -1180,7 +1180,19 @@ class SessionDirectory(GitRepoCase):
         os.makedirs(elsewhere)
         with self.fake_hermes(self.hermes), mock.patch.object(gate.os, "getcwd", return_value=elsewhere):
             out = commands.handle_slash("status", platform="cli")
-        self.assertEqual(out, gate.NO_REPOSITORY_HERE)
+        self.assertTrue(out.startswith(gate.NO_REPOSITORY_HERE), out)
+        # ...and says how to name it, since a person whose project is the home cannot guess why (a new chat on a
+        # gateway that runs in it was told only that Foreman could not tell).
+        self.assertIn("The Hermes home %s is a git repository" % gate._canon(self.hermes), out)
+        self.assertIn("--repo <path>", out)
+
+    def test_a_hermes_home_that_is_not_a_repository_adds_nothing_to_the_message(self):
+        plain = os.path.join(self.tmp, "plain-home")
+        os.makedirs(plain)
+        constants = types.ModuleType("hermes_constants")
+        constants.get_hermes_home = lambda: plain
+        with mock.patch.dict(sys.modules, {"hermes_constants": constants}):
+            self.assertEqual(gate.no_repository_message(), gate.NO_REPOSITORY_HERE)
 
     def fake_gateway(self, session):
         """The gateway process: cwd is the root Hermes home (a git repository), the active home is a profile under
@@ -1203,7 +1215,8 @@ class SessionDirectory(GitRepoCase):
         a, b, c = self.fake_gateway(session="")
         with a, b, c:
             out = commands.handle_slash("status", session_id="s1", platform="cli")
-            self.assertEqual(out, gate.NO_REPOSITORY_HERE)
+            self.assertTrue(out.startswith(gate.NO_REPOSITORY_HERE), out)
+            self.assertIn("is a git repository, which Foreman never picks on its own", out)
             self.assertEqual(json.loads(commands.foreman_check_tool({}))["verdict"], "NO_REPOSITORY")
             # The hook never guesses either: an unlocated gated command is blocked with the workdir hint.
             d = terminal("git commit -m x")
@@ -1220,7 +1233,7 @@ class SessionDirectory(GitRepoCase):
         with self.fake_hermes(self.home), mock.patch.object(gate.os, "getcwd", return_value=self.home), \
                 mock.patch.object(gate, "_session_env", lambda name: env.get(name, "")):
             env.update(HERMES_SESSION_KEY="chat-1", HERMES_SESSION_ID="agent-1")
-            self.assertEqual(commands.handle_slash("status", platform="desktop"), gate.NO_REPOSITORY_HERE)
+            self.assertEqual(commands.handle_slash("status", platform="desktop"), gate.no_repository_message())
             self.write("NOTES.md", "x\n")
             self.git("add", "NOTES.md")
             gate.on_pre_tool_call(tool_name="terminal", args={"command": "git commit -m notes", "workdir": self.root},
@@ -1231,13 +1244,13 @@ class SessionDirectory(GitRepoCase):
             env["HERMES_SESSION_ID"] = "agent-2"  # compressed: a new agent id, the same chat
             self.assertIn("Repository: %s" % self.real(self.root), commands.handle_slash("status", platform="desktop"))
             env.update(HERMES_SESSION_KEY="chat-2", HERMES_SESSION_ID="agent-3")  # another chat inherits nothing
-            self.assertEqual(commands.handle_slash("status", platform="desktop"), gate.NO_REPOSITORY_HERE)
+            self.assertEqual(commands.handle_slash("status", platform="desktop"), gate.no_repository_message())
         gate._GATED_REPOS.clear()
 
     def test_on_a_messaging_platform_the_process_directory_is_ignored(self):
         with self.fake_hermes(self.home), mock.patch.object(gate.os, "getcwd", return_value=self.root):
             self.assertEqual([p for p, _ in gate.cwd_candidates(platform="telegram")], [self.norm(self.home)])
-            self.assertEqual(commands.handle_slash("status", platform="telegram"), gate.NO_REPOSITORY_HERE)
+            self.assertEqual(commands.handle_slash("status", platform="telegram"), gate.no_repository_message())
 
     def test_the_recorded_terminal_directory_wins_and_needs_no_hint(self):
         other = os.path.join(self.tmp, "other")
@@ -1252,7 +1265,7 @@ class SessionDirectory(GitRepoCase):
         relative = os.path.basename(self.root)
         missing = os.path.join(self.tmp, "no-such-dir")
         with self.fake_hermes(missing), mock.patch.object(gate.os, "getcwd", return_value=parent):
-            self.assertEqual(commands.handle_slash("status " + relative, platform="telegram"), gate.NO_REPOSITORY_HERE)
+            self.assertEqual(commands.handle_slash("status " + relative, platform="telegram"), gate.no_repository_message())
         with self.fake_hermes(missing), mock.patch.object(gate.os, "getcwd", return_value=parent):
             self.assertIn("Foreman: CLEAN", commands.handle_slash("status " + relative, platform="cli"))
 

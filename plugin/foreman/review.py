@@ -60,7 +60,7 @@ from typing import Any, Optional
 
 from . import detector, grants
 from .detector import _DIFF_OPTS, GitError, Repo
-from .gate import NO_REPOSITORY_HERE
+from .gate import no_repository_message
 
 logger = logging.getLogger(__name__)
 
@@ -1037,7 +1037,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         from .board import resolve  # like every board subcommand: the pinned repository, then gate.locate
         where, _how = resolve(keys, platform)
         if where is None:
-            return {"verdict": "NO_REPOSITORY", "message": NO_REPOSITORY_HERE}
+            return {"verdict": "NO_REPOSITORY", "message": no_repository_message()}
     root = detector.find_repo(where)
     if not root:
         return {"verdict": "NO_REPOSITORY", "message": "%s is not inside a git repository." % where}
