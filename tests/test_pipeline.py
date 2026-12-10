@@ -704,13 +704,6 @@ class FinishLoop(FinishBase):
         self.assertIsNone(self.verify(2))
         self.assertEqual(len(pipeline.items_for(root=self.root)[0]["events"]), events)  # told once, not each call
 
-    def test_a_bounce_hermes_no_longer_delivers_reaches_the_owner(self):
-        # Hermes's own nudges ran out before Foreman's: the review's result never reached the agent as a bounce.
-        self.tool(self.bad("return a + b + 1"))
-        self.assertIsNone(finish.step(self.root, "s1", pipeline.hermes_nudge_bound()))
-        self.assertEqual([e["kind"] for e in self.sent], ["needs_owner"])
-        self.assertIn("without fixing it", self.sent[0]["summary"])
-
     def test_a_review_that_cannot_run_is_retried_once_then_left_to_the_user(self):
         llm = FakeLlm(exc=TimeoutError("slow"))
         for _ in range(3):

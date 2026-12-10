@@ -251,7 +251,7 @@ by the loop.
   sending the change back, marks it as needing you, and calls the reviewer no more for it. Passing reviews count
   too: with `finish` the agent's tool makes at most `max_bounces + 1` model calls per change, until you merge,
   reject or review it yourself (`/foreman review --fresh`). Before the limit, a change sent back that the agent
-  leaves as it was when its turn ends (or when Hermes stops calling) is marked as needing you too, once.
+  leaves as it was when its turn ends is marked as needing you too, once per change and commit.
 - **Verdicts.** `BLOCKED` when the detector blocks or the model reports a verified blocking finding; `PASS WITH
   NOTES` for other findings, unverified claims, a partly reviewed diff or an INCOMPLETE detector verdict; `PASS` only
   when the detector found nothing and the model reported nothing. Each finding must quote the diff word for word: a
