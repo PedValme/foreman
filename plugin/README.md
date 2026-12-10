@@ -370,7 +370,8 @@ shell or Foreman's own files. Exit codes: **0** clean, **1** at least one blocke
 (not a repository, git failed, an unreadable SARIF report). There is no `/foreman allow` in CI: a finding marked
 `foreman:allow` is listed as "marked `foreman:allow`: needs a reviewer's OK in the pull request", exits 0 and, under
 GitHub Actions, becomes a `::warning` annotation; `--strict` makes them blockers, and the workflow to copy runs with
-it, as the action does by default. The `--json` verdict value for such a run stays `NEEDS YOUR OK`.
+it, as the action does by default. With `--json`, such a run's verdict is `NEEDS YOUR OK` (exit 0) without
+`--strict`, and `BLOCKED` (exit 1) with it.
 [`examples/foreman-check.yml`](../examples/foreman-check.yml) is a workflow to copy (full-history checkout, actions and
 Foreman pinned by commit SHA). Make it a required check, and protect `.github/workflows/` (CODEOWNERS with required
 review, or a ruleset): a pull request runs its own copy of the workflow, so an unprotected one can edit or skip it.
