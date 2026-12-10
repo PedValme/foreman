@@ -296,24 +296,71 @@ def pinned(keys: tuple = ()) -> Optional[str]:
     return entry["path"]
 
 
-def _same_place(path: str) -> str:
+PROBE_SECONDS = 1.5          # how long one command waits for the filesystem of its remembered paths, at most
+_SLOW_FOR_SECONDS = 60.0     # a path that did not answer is not asked again for this long
+_slow: dict = {}             # path -> monotonic time it failed to answer
+_live: dict = {}             # path -> the probe thread last started for it
+
+
+def _probe_all(paths: list) -> dict:
+    """{path: (is a directory, its real path or None)}, every path probed at once and the whole lot waited for at
+    most ``PROBE_SECONDS``. A path whose filesystem does not answer in time (a network share that went away) is
+    (False, None): without this, every pin, list and ``--repo`` waited on it as long as the system did, and
+    ``os.path`` calls cannot be interrupted (found in a review). Its daemon thread is left behind, and no second one
+    is started for that path while it still waits."""
+    out, box, workers, now = {}, {}, [], time.monotonic()
+    for path in dict.fromkeys(paths):
+        failed, live = _slow.get(path), _live.get(path)
+        if (failed is not None and now - failed < _SLOW_FOR_SECONDS) or (live is not None and live.is_alive()):
+            out[path] = (False, None)
+            continue
+
+        def run(path=path):
+            try:
+                box[path] = (os.path.isdir(path), os.path.normcase(os.path.realpath(path)))
+            except (OSError, ValueError):
+                box[path] = (False, None)
+        worker = threading.Thread(target=run, name="foreman-probe", daemon=True)
+        worker.start()
+        _live[path] = worker
+        workers.append((path, worker))
+    end = time.monotonic() + PROBE_SECONDS
+    for path, worker in workers:
+        worker.join(max(0.0, end - time.monotonic()))
+        if path in box:
+            out[path] = box[path]
+            _slow.pop(path, None)
+        else:
+            out[path] = (False, None)
+            _slow[path] = time.monotonic()
+    return out
+
+
+def _same_place(path: str, probed: Optional[dict] = None) -> str:
     """Equal for two spellings of one directory: through a link, or on Windows under a folder's short name
-    (``RUNNER~1``). Only for telling Foreman's own entries apart; a path a command names is matched as text."""
-    try:
-        return os.path.normcase(os.path.realpath(path))
-    except (OSError, ValueError):
-        return os.path.normcase(os.path.normpath(path))
+    (``RUNNER~1``). Only for telling Foreman's own entries apart; a path a command names is matched as text. A path
+    whose filesystem does not answer is compared as text. ``probed`` is a ``_probe_all`` result to read from."""
+    if probed is None or path not in probed:
+        probed = _probe_all([path])
+    real = probed[path][1]
+    return real if real else os.path.normcase(os.path.normpath(path))
+
+
+def _add_recent(root: str, pin_keys: Optional[tuple]) -> None:
+    probed = _probe_all([root] + recent())  # outside the lock: a slow filesystem never holds other commands
+    with _lock:
+        data, now = _load_store(), time.time()
+        if pin_keys is not None:
+            data["pins"] = {k: v for k, v in data["pins"].items() if (v.get("at") or 0) + PIN_TTL_SECONDS > now}
+            data["pins"][_session(pin_keys)] = {"path": root, "at": now}
+        here = _same_place(root, probed)
+        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r, probed) != here]
+        data["recent"] = data["recent"][:MAX_RECENT]
+        _save_store(data)
 
 
 def pin(root: str, keys: tuple = ()) -> None:
-    with _lock:
-        data, now = _load_store(), time.time()
-        data["pins"] = {k: v for k, v in data["pins"].items() if (v.get("at") or 0) + PIN_TTL_SECONDS > now}
-        data["pins"][_session(keys)] = {"path": root, "at": now}
-        here = _same_place(root)
-        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r) != here]
-        data["recent"] = data["recent"][:MAX_RECENT]
-        _save_store(data)
+    _add_recent(root, keys)
 
 
 def recent() -> list:
@@ -323,12 +370,7 @@ def recent() -> list:
 
 def remember(root: str) -> None:
     """Add ``root`` to the recently used repositories without pinning it for any session."""
-    with _lock:
-        data = _load_store()
-        here = _same_place(root)
-        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r) != here]
-        data["recent"] = data["recent"][:MAX_RECENT]
-        _save_store(data)
+    _add_recent(root, None)
 
 
 # ─── --repo: a repository named in the command, only one Foreman already knows ───
@@ -373,8 +415,10 @@ def known_repository(value: str) -> tuple:
     ``owner/name``. A command that arrives from a chat can never point Foreman at any other directory."""
     value = (value or "").strip().strip('"').strip("'")
     known, spellings = [], {}  # a root as git gives it, and also as it was pinned (8.3 names, symlinked temp dirs)
-    for r in recent():
-        if os.path.isdir(r):
+    remembered = recent()
+    probed = _probe_all(remembered)
+    for r in remembered:
+        if probed[r][0]:
             root = detector.find_repo(r)
             if root:
                 known.append(os.path.normpath(root))
@@ -456,9 +500,10 @@ def candidates(keys: tuple = (), platform: Optional[str] = None) -> list:
         seen.add(key)
         out.append((os.path.normpath(root), why))
 
-    deadline = time.monotonic() + 15
-    for r in recent():
-        if os.path.isdir(r):
+    deadline, remembered = time.monotonic() + 15, recent()
+    probed = _probe_all(remembered)
+    for r in remembered:
+        if probed[r][0]:
             try:
                 add(detector.find_repo(r, deadline=deadline), "recent")
             except GitError:
