@@ -62,8 +62,6 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     CLEAN. None lets the turn finish."""
     if pipeline.level() != "finish":
         return None
-    if attempt >= pipeline.hermes_nudge_bound():
-        return None  # Hermes stops calling anyway
     repo = Repo(root, deadline=deadline)
     diff, _label, _omitted = review.worktree_diff(repo)
     if not diff.strip():
@@ -73,6 +71,11 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     turn = "turn:%s|%s" % (session_id, ref.id)  # cleared by gate.on_pre_verify at each new turn (attempt 0)
     stored = review.cache_load(key)
     limit = pipeline.max_bounces()
+    if attempt >= pipeline.hermes_nudge_bound():
+        # Hermes stops calling: a change the review sent back is left as it is, and the owner hears of it
+        if stored and not stored.get("error") and pipeline.blocking_findings(stored):
+            _left_unfixed(ref, turn, key)
+        return None
     if stored and stored.get("error") and int(stored.get("failures") or 0) >= review.MAX_AUTO_TRIES:
         pipeline.record_review(ref, stored)
         return None  # the review cannot run on this diff: the tool would not call it again; the user decides
@@ -85,7 +88,9 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
         if state["bounces"] >= state["max_bounces"]:
             return None  # the limit: the owner was notified; no more nudges
         if not pipeline.nudge_mark(turn, key):
-            return None  # this turn was already nudged for this exact diff
+            # this turn was already sent back for this exact diff and the agent is ending it unchanged
+            _left_unfixed(ref, turn, key)
+            return None
         return {"action": "continue", "message": fix_message(bad, state["bounces"], state["max_bounces"])}
     item = pipeline.find(ref)
     bounces = int((item or {}).get("bounces") or 0)
@@ -101,6 +106,18 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     if not pipeline.nudge_mark(turn, key):
         return None  # this turn was already nudged for this exact diff; the agent did not call the tool
     return {"action": "continue", "message": REVIEW_FIRST}
+
+
+def _left_unfixed(ref, turn: str, key: str) -> None:
+    """The owner hears, once per turn and diff, that the agent ended its turn with a change the review sent back
+    still unfixed. Until now only the bounce limit told them: a change could stay "bounced 1/3" unseen (also when
+    Hermes's own nudges ran out before Foreman's message reached the agent)."""
+    if not pipeline.nudge_mark("owner:" + turn, key):
+        return
+    item = pipeline.find(ref) or {}
+    pipeline.record_needs_owner(ref, "the review sent it back (bounce %s of %s) and the agent ended its turn "
+                                     "without fixing it" % (item.get("bounces") or 1,
+                                                            item.get("max_bounces") or pipeline.max_bounces()))
 
 
 # ─── foreman_review tool ─────────────────────────────────────────────────────
