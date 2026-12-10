@@ -983,6 +983,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             report = _merge_conclusion(repo, scan(), scan)
         elif act.kind == "push":
             report = _push_report(repo, act, out)
+            out.findings += _tag_annotation_findings(repo, act)
         elif act.kind == "pr-create":
             report = _pr_create_report(repo, act)
         else:  # gate_command blocks gh pr merge and git config core.hooksPath before this
@@ -1137,6 +1138,26 @@ def _src(refspec: str) -> str:
 def _spec(refspec: str) -> str:
     """A refspec without its force mark: git takes one leading ``+``; a second names a ref (``++:x``)."""
     return refspec[1:] if refspec.startswith("+") else refspec
+
+
+def _tag_annotation_findings(repo: Repo, act: Action) -> list:
+    """Secrets in the annotation of a tag the push names: an annotated tag is an object of its own, and its message
+    goes out with it, while the range scan reads only the commits it points to (raised by a review on 2026-11-30)."""
+    positional, options = _push_parse(act.args)
+    if "delete" in options:
+        return []
+    found = []
+    for refspec in _tag_refspecs(positional)[1:]:
+        src = _src(refspec)
+        if not src or (repo.try_git("cat-file", "-t", src) or "").strip() != "tag":
+            continue
+        parts = (repo.try_git("cat-file", "tag", src) or "").split("\n\n", 1)  # headers, a blank line, the message
+        lines = detector.lines_of(parts[1]) if len(parts) > 1 else []
+        if lines:
+            label = "tag %s" % src
+            found += detector.detect("+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (
+                label, len(lines), "\n".join("+" + line for line in lines)), deadline=repo.deadline)
+    return found
 
 
 def _push_report(repo: Repo, act: Action, out: Outcome):
