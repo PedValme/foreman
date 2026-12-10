@@ -239,3 +239,6 @@ Limits to know:
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Claude Code shows the error and goes on without the gate. When the hook runs and
   cannot inspect a commit, push or pull request, the call goes to you instead.
+- These hooks are for Claude Code only. Another tool that reads Claude Code's hooks and names its tools differently
+  (a shell tool called `Shell` or `Execute`, not `Bash` or `PowerShell`) would not reach the gate: its commands
+  are let through with no notice. Use Foreman there only once it has its own adapter.
