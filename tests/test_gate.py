@@ -989,6 +989,13 @@ class PushOfTags(_PushedBranch):
         self.git("tag", "-a", "-m", "a clean release note", "noted", "feature")
         self.assertIsNone(terminal("git push origin tag noted", self.root))
         self.assertIsNone(terminal("git push origin --delete tag leaky", self.root))  # a deletion publishes nothing
+        # From the review: a tag of a tag sends both annotations; a signature block is not a secret.
+        self.git("tag", "-a", "-m", "wraps it", "outer", "leaky")
+        d = terminal("git push origin tag outer", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] tag ", d["message"])
+        self.assertEqual(gate._without_signature(["note", "-----BEGIN PGP SIGNATURE-----", "AKIA" + "X" * 16]),
+                         ["note"])
 
     def test_an_approval_for_several_refs_names_the_tag_not_only_its_commit(self):
         self.git("tag", "-a", "-m", "first", "notes", "feature")
