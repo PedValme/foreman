@@ -3,7 +3,7 @@
 #
 # The shorter way is the action, which does what the last three steps below do:
 #   - uses: PedValme/foreman@<full commit SHA>      (after the full-history checkout; see action.yml)
-# There a marked finding fails the check unless you set `strict: "false"`; here it passes unless you add --strict.
+# Both fail the check on a marked finding by default (`--strict` below, `strict: "true"` in the action).
 #
 # Why in CI: inside Hermes the gate runs on the agent's own machine. A required check runs where the agent cannot
 # edit it, so a green result here does not depend on the agent, as long as this file is protected: a pull request
@@ -13,10 +13,11 @@
 # git failed, or a SARIF report that cannot be read, whether given with --sarif or named in .foreman.json: CI must
 # not pass silently).
 #
-# Marker-only findings: a finding the author marked with `foreman:allow` is LISTED and exits 0 in CI, and when
-# GITHUB_ACTIONS is set (it is) each one is also shown as a `::warning` annotation on the pull request's files. A
-# human reviews them in the PR. If your policy is that nobody waves a finding through, add `--strict` below: marked
-# findings then count as blockers (exit 1).
+# Marker-only findings: a finding the author marked with `foreman:allow` counts as a blocker here (`--strict`, exit
+# 1): in CI nobody can be asked, and where nobody reviews the pull request the agent's own marker would otherwise
+# wave its finding through. If a human reviews every pull request and you want marked findings only listed, drop
+# `--strict` below: each one then exits 0 and, with GITHUB_ACTIONS set (it is), shows as a `::warning` annotation on
+# the pull request's files.
 #
 # The check command (and with it `check-changed`) and the optional SARIF reports come from `.foreman.json` at the
 # PR's base, so the pull request cannot redefine them. You can also pass `--check "<command>"` below.
@@ -78,8 +79,8 @@ jobs:
         # download's plugin/ folder holds the foreman package (a Foreman commit from before plugin/ existed has it at
         # the root: use ${{ runner.temp }}/foreman for that one).
         working-directory: ${{ runner.temp }}/foreman/plugin
-        run: python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE"
+        run: python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE" --strict
         # Variants (a report's path is given in full: this step does not run in your checkout):
-        #   python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE" --strict
-        #   python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE" \
+        #   python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE"    (marked findings only listed)
+        #   python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE" --strict \
         #     --sarif "$GITHUB_WORKSPACE/results.sarif" --sarif-threshold error

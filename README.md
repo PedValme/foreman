@@ -124,7 +124,8 @@ to you. In CI nobody can be asked, so a marked finding still fails the check. Se
 person reviews every pull request: marked findings then show as warnings on its files.
 
 The inputs are in [`action.yml`](action.yml). The same detector as a workflow to copy, without the action, is
-[`examples/foreman-check.yml`](examples/foreman-check.yml); there a marked finding passes unless you add `--strict`.
+[`examples/foreman-check.yml`](examples/foreman-check.yml); it runs with `--strict`, so there too a marked finding fails
+the check unless you drop that flag.
 
 ## What it does not see
 
