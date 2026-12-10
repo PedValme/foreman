@@ -979,6 +979,24 @@ class PushOfTags(_PushedBranch):
         self.assertIsNotNone(d)
         self.assertIn("more than one branch", d["message"])
 
+    def test_a_secret_in_a_tags_annotation_is_refused(self):
+        # An annotated tag's message goes out with the tag, and the range scan reads only its commits.
+        self.git("tag", "-a", "-m", "release\n\nK = '" + GHP + "c" * 36 + "'", "leaky", "feature")
+        for command in ("git push origin tag leaky", "git push origin leaky", "git push origin refs/tags/leaky"):
+            d = terminal(command, self.root)
+            self.assertEqual(d["action"], "block", command)
+            self.assertIn("[secret] tag ", d["message"], command)
+        self.git("tag", "-a", "-m", "a clean release note", "noted", "feature")
+        self.assertIsNone(terminal("git push origin tag noted", self.root))
+        self.assertIsNone(terminal("git push origin --delete tag leaky", self.root))  # a deletion publishes nothing
+        # From the review: a tag of a tag sends both annotations; a signature block is not a secret.
+        self.git("tag", "-a", "-m", "wraps it", "outer", "leaky")
+        d = terminal("git push origin tag outer", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] tag ", d["message"])
+        self.assertEqual(gate._without_signature(["note", "-----BEGIN PGP SIGNATURE-----", "AKIA" + "X" * 16]),
+                         ["note"])
+
     def test_an_approval_for_several_refs_names_the_tag_not_only_its_commit(self):
         self.git("tag", "-a", "-m", "first", "notes", "feature")
         d = terminal("git push origin feature tag notes", self.root)

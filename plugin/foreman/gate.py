@@ -983,6 +983,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             report = _merge_conclusion(repo, scan(), scan)
         elif act.kind == "push":
             report = _push_report(repo, act, out)
+            out.findings += _tag_annotation_findings(repo, act)
         elif act.kind == "pr-create":
             report = _pr_create_report(repo, act)
         else:  # gate_command blocks gh pr merge and git config core.hooksPath before this
@@ -1137,6 +1138,43 @@ def _src(refspec: str) -> str:
 def _spec(refspec: str) -> str:
     """A refspec without its force mark: git takes one leading ``+``; a second names a ref (``++:x``)."""
     return refspec[1:] if refspec.startswith("+") else refspec
+
+
+def _tag_annotation_findings(repo: Repo, act: Action) -> list:
+    """Secrets in the annotation of a tag the push names: an annotated tag is an object of its own, and its message
+    goes out with it, while the range scan reads only the commits it points to (raised by a review on 2026-11-30)."""
+    positional, options = _push_parse(act.args)
+    if "delete" in options:
+        return []
+    found = []
+    for refspec in _tag_refspecs(positional)[1:]:
+        src = _src(refspec)
+        obj = (repo.try_git("rev-parse", "--verify", "-q", src) or "").strip() if src else ""
+        for _depth in range(_MAX_TAG_CHAIN):  # a tag of a tag: every annotation in the chain goes out
+            if not obj or repo.git("cat-file", "-t", obj).strip() != "tag":
+                break
+            if int(repo.git("cat-file", "-s", obj).strip() or 0) > _MAX_ANNOTATION_BYTES:
+                raise GitError("the annotation of tag %s is over 1 MB and was not read" % src)
+            headers, _blank, message = repo.git("cat-file", "tag", obj).partition("\n\n")
+            lines = _without_signature(detector.lines_of(message))
+            if lines:
+                found += detector.detect("+++ b/tag %s\n@@ -0,0 +1,%d @@\n%s\n" % (
+                    src, len(lines), "\n".join("+" + line for line in lines)), deadline=repo.deadline)
+            obj = next((h[len("object "):].strip() for h in headers.splitlines() if h.startswith("object ")), "")
+    return found
+
+
+_MAX_TAG_CHAIN = 8
+_MAX_ANNOTATION_BYTES = 1 << 20
+_SIGNATURE_START = re.compile(r"^-----BEGIN (PGP|SSH) SIGNATURE-----\s*$")
+
+
+def _without_signature(lines: list) -> list:
+    """A tag message without its signature block, whose armoured text can match a secret's pattern."""
+    for i, line in enumerate(lines):
+        if _SIGNATURE_START.match(line):
+            return lines[:i]
+    return lines
 
 
 def _push_report(repo: Repo, act: Action, out: Outcome):
