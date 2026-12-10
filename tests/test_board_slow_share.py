@@ -1,6 +1,7 @@
 """A remembered repository on a filesystem that does not answer (a network share that went away) must not make
-`/foreman use`, a pin or `--repo` wait as long as the system does. Found in a review: each of them resolved every
-remembered path's real location, and `os.path` calls cannot be interrupted."""
+`/foreman use`, a pin or `--repo` wait as long as the system does, nor hide the repositories that do answer. Found
+in a review: each of them resolved every remembered path's real location, and `os.path` calls cannot be
+interrupted."""
 import os
 import threading
 import time
@@ -19,7 +20,7 @@ class RememberedPathThatDoesNotAnswer(GitRepoCase):
         self.commit("base")
         self.dead = os.path.join(self.tmp, "share")
         self.release = threading.Event()
-        board._slow.clear()
+        self.cold()
         real_isdir = os.path.isdir
 
         def isdir(path):
@@ -28,24 +29,38 @@ class RememberedPathThatDoesNotAnswer(GitRepoCase):
                 return False
             return real_isdir(path)
         self.isdir = isdir
+        with board._lock:  # five remembered repositories on the dead share, and the reachable one last
+            data = board._load_store()
+            data["recent"] = [os.path.join(self.dead, "repo%d" % n) for n in range(5)] + [self.root]
+            board._save_store(data)
 
     def tearDown(self):
         self.release.set()
-        board._slow.clear()
+        self.cold()
         super().tearDown()
 
-    def test_pins_lists_and_repo_names_do_not_wait_on_it(self):
-        with mock.patch.object(board, "PROBE_SECONDS", 0.2):
-            board.remember(self.root)
-            with mock.patch.object(board.os.path, "isdir", side_effect=self.isdir):
-                for n in range(5):  # five remembered repositories on the same dead share
-                    board.remember(os.path.join(self.dead, "repo%d" % n))
-                start = time.monotonic()
-                board.pin(self.root, KEYS)
-                offered = [os.path.normcase(os.path.realpath(root)) for root, _why in board.candidates(KEYS)]
-                root, problem = board.known_repository(self.root)
-                spent = time.monotonic() - start
-        self.assertLess(spent, 3.0)
-        self.assertIn(os.path.normcase(os.path.realpath(self.root)), offered)  # the reachable one is still offered
-        self.assertIsNone(problem)
-        self.assertEqual(os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(self.root)))
+    def cold(self):
+        """Forget what earlier probes learned, as a new process would."""
+        board._slow.clear()
+        board._live.clear()
+
+    def timed(self, call):
+        self.cold()
+        start = time.monotonic()
+        result = call()
+        return result, time.monotonic() - start
+
+    def test_pins_lists_and_repo_names_wait_once_and_keep_what_answers(self):
+        with mock.patch.object(board, "PROBE_SECONDS", 0.3), \
+                mock.patch.object(board.os.path, "isdir", side_effect=self.isdir):
+            _none, spent = self.timed(lambda: board.pin(self.root, KEYS))
+            self.assertLess(spent, 2.0)  # one wait for all five, not five
+            known, spent = self.timed(lambda: board.known_repository(self.root))
+            self.assertLess(spent, 2.0)
+            offered, spent = self.timed(lambda: board.candidates(KEYS))
+            self.assertLess(spent, 2.0)
+        root, problem = known
+        self.assertIsNone(problem)  # the reachable repository is still known...
+        same = os.path.normcase(os.path.realpath(self.root))
+        self.assertEqual(os.path.normcase(os.path.realpath(root)), same)
+        self.assertIn(same, [os.path.normcase(os.path.realpath(r)) for r, _why in offered])  # ...and offered
