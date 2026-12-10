@@ -296,13 +296,55 @@ def pinned(keys: tuple = ()) -> Optional[str]:
     return entry["path"]
 
 
-def _same_place(path: str) -> str:
+PROBE_SECONDS = 1.5          # one remembered path's filesystem calls, at most
+_SLOW_FOR_SECONDS = 60.0     # a path that did not answer is not asked again for this long
+_slow: dict = {}             # path -> monotonic time it failed to answer
+
+
+def _probe(path: str, deadline: Optional[float] = None) -> tuple:
+    """(is a directory, its real path) for a remembered path, or (False, None) when the filesystem does not answer
+    within ``PROBE_SECONDS``: a repository on a network share that went away would otherwise make every pin, list
+    and ``--repo`` wait as long as the system does (found in a review; ``os.path`` calls cannot be interrupted, so
+    the call runs in a daemon thread that is left behind). ``deadline`` is shared by one command's probes, so ten
+    paths on one dead share cost one wait, not ten."""
+    now = time.monotonic()
+    failed = _slow.get(path)
+    if failed is not None and now - failed < _SLOW_FOR_SECONDS:
+        return False, None
+    wait = PROBE_SECONDS if deadline is None else min(PROBE_SECONDS, deadline - now)
+    if wait <= 0:
+        return False, None
+    box = []
+
+    def run():
+        try:
+            box.append((os.path.isdir(path), os.path.normcase(os.path.realpath(path))))
+        except (OSError, ValueError):
+            box.append((False, None))
+    worker = threading.Thread(target=run, name="foreman-probe", daemon=True)
+    worker.start()
+    worker.join(wait)
+    if not box:
+        _slow[path] = time.monotonic()
+        return False, None
+    _slow.pop(path, None)
+    return box[0]
+
+
+def _reachable_dir(path: str, deadline: Optional[float] = None) -> bool:
+    return _probe(path, deadline)[0]
+
+
+def _probe_deadline() -> float:
+    return time.monotonic() + 2 * PROBE_SECONDS
+
+
+def _same_place(path: str, deadline: Optional[float] = None) -> str:
     """Equal for two spellings of one directory: through a link, or on Windows under a folder's short name
-    (``RUNNER~1``). Only for telling Foreman's own entries apart; a path a command names is matched as text."""
-    try:
-        return os.path.normcase(os.path.realpath(path))
-    except (OSError, ValueError):
-        return os.path.normcase(os.path.normpath(path))
+    (``RUNNER~1``). Only for telling Foreman's own entries apart; a path a command names is matched as text. A path
+    whose filesystem does not answer is compared as text."""
+    real = _probe(path, deadline)[1]
+    return real if real else os.path.normcase(os.path.normpath(path))
 
 
 def pin(root: str, keys: tuple = ()) -> None:
@@ -310,8 +352,9 @@ def pin(root: str, keys: tuple = ()) -> None:
         data, now = _load_store(), time.time()
         data["pins"] = {k: v for k, v in data["pins"].items() if (v.get("at") or 0) + PIN_TTL_SECONDS > now}
         data["pins"][_session(keys)] = {"path": root, "at": now}
-        here = _same_place(root)
-        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r) != here]
+        deadline = _probe_deadline()
+        here = _same_place(root, deadline)
+        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r, deadline) != here]
         data["recent"] = data["recent"][:MAX_RECENT]
         _save_store(data)
 
@@ -325,8 +368,9 @@ def remember(root: str) -> None:
     """Add ``root`` to the recently used repositories without pinning it for any session."""
     with _lock:
         data = _load_store()
-        here = _same_place(root)
-        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r) != here]
+        deadline = _probe_deadline()
+        here = _same_place(root, deadline)
+        data["recent"] = [root] + [r for r in data["recent"] if _same_place(r, deadline) != here]
         data["recent"] = data["recent"][:MAX_RECENT]
         _save_store(data)
 
@@ -373,8 +417,9 @@ def known_repository(value: str) -> tuple:
     ``owner/name``. A command that arrives from a chat can never point Foreman at any other directory."""
     value = (value or "").strip().strip('"').strip("'")
     known, spellings = [], {}  # a root as git gives it, and also as it was pinned (8.3 names, symlinked temp dirs)
+    probes = _probe_deadline()
     for r in recent():
-        if os.path.isdir(r):
+        if _reachable_dir(r, probes):
             root = detector.find_repo(r)
             if root:
                 known.append(os.path.normpath(root))
@@ -456,9 +501,9 @@ def candidates(keys: tuple = (), platform: Optional[str] = None) -> list:
         seen.add(key)
         out.append((os.path.normpath(root), why))
 
-    deadline = time.monotonic() + 15
+    deadline, probes = time.monotonic() + 15, _probe_deadline()
     for r in recent():
-        if os.path.isdir(r):
+        if _reachable_dir(r, probes):
             try:
                 add(detector.find_repo(r, deadline=deadline), "recent")
             except GitError:
