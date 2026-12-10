@@ -75,6 +75,13 @@ class TheWorkflowToCopy(unittest.TestCase):
         self.assertIn('run: python -m foreman.detector "origin/$BASE" HEAD --repo "$GITHUB_WORKSPACE"', step)
         self.assertNotIn("PYTHONPATH", step)
 
+    def test_a_marked_finding_fails_it_as_in_the_action(self):
+        # Where nobody reviews the pull request, the agent's own `foreman:allow` would otherwise pass the check.
+        with open(os.path.join(ROOT, "examples", "foreman-check.yml"), encoding="utf-8") as fh:
+            run = [line for line in fh.read().splitlines() if line.lstrip().startswith("run: python -m foreman")]
+        self.assertEqual(len(run), 1)
+        self.assertTrue(run[0].rstrip().endswith("--strict"), run[0])
+
 
 BASH = None if os.name == "nt" else shutil.which("bash")  # on Windows `bash` may be WSL's launcher, not Git's
 
