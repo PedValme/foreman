@@ -1979,6 +1979,7 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
             return None
         if finish_level and not attempt:
             pipeline.nudge_clear("turn:%s|" % sid)  # a new turn: the last turn's nudge marks do not carry over
+            pipeline.nudge_clear("owner:turn:%s|" % sid)
         deadline = time.monotonic() + HOOK_BUDGET_SECONDS
         roots, blockers = _scan_changed(changed_paths or [], deadline, sid)
         _pipeline_verify(roots, blockers, deadline)

@@ -85,7 +85,9 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
         if state["bounces"] >= state["max_bounces"]:
             return None  # the limit: the owner was notified; no more nudges
         if not pipeline.nudge_mark(turn, key):
-            return None  # this turn was already nudged for this exact diff
+            # this turn was already sent back for this exact diff and the agent is ending it unchanged
+            _left_unfixed(ref, turn, key)
+            return None
         return {"action": "continue", "message": fix_message(bad, state["bounces"], state["max_bounces"])}
     item = pipeline.find(ref)
     bounces = int((item or {}).get("bounces") or 0)
@@ -101,6 +103,18 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     if not pipeline.nudge_mark(turn, key):
         return None  # this turn was already nudged for this exact diff; the agent did not call the tool
     return {"action": "continue", "message": REVIEW_FIRST}
+
+
+def _left_unfixed(ref, turn: str, key: str) -> None:
+    """The owner hears, once per turn and diff, that the agent ended its turn with a change the review sent back
+    still unfixed. Until now only the bounce limit told them: a change could stay "bounced 1/3" unseen. One notice
+    per change and head (``pipeline._queue``): the limit's notice does not come again for the same head."""
+    if not pipeline.nudge_mark("owner:" + turn, key):
+        return
+    item = pipeline.find(ref) or {}
+    pipeline.record_needs_owner(ref, "the review sent it back (bounce %s of %s) and the agent ended its turn "
+                                     "without fixing it" % (item.get("bounces") or 1,
+                                                            item.get("max_bounces") or pipeline.max_bounces()))
 
 
 # ─── foreman_review tool ─────────────────────────────────────────────────────

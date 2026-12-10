@@ -690,6 +690,20 @@ class FinishLoop(FinishBase):
         self.assertIn("bounce limit is reached", out["next"])
         self.assertIsNone(self.verify(0))
 
+    def test_a_change_sent_back_and_left_unfixed_reaches_the_owner(self):
+        # Found among the known limits: a change the review sent back, whose agent ended its turn without changing
+        # it, stayed "bounced 1/3" and nobody was told; only the bounce limit notified the owner.
+        self.verify(0)
+        self.tool(self.bad("return a + b + 1"))
+        self.assertIsNone(self.verify(1))  # the agent ends its turn with the change as it was
+        pipeline.flush_notifications()  # a hook queues them; the next command or tool call sends them
+        self.assertEqual([e["kind"] for e in self.sent], ["needs_owner"])
+        self.assertIn("the agent ended its turn without fixing it", self.sent[0]["summary"])
+        self.assertIn("bounce 1 of 3", self.sent[0]["summary"])
+        events = len(pipeline.items_for(root=self.root)[0]["events"])
+        self.assertIsNone(self.verify(2))
+        self.assertEqual(len(pipeline.items_for(root=self.root)[0]["events"]), events)  # told once, not each call
+
     def test_a_review_that_cannot_run_is_retried_once_then_left_to_the_user(self):
         llm = FakeLlm(exc=TimeoutError("slow"))
         for _ in range(3):
