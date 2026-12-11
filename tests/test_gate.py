@@ -905,6 +905,31 @@ class PushToAnotherRemote(_PushedBranch):
         self.assertIn("remote.fork.mirror=true", d["message"])
 
 
+class SecretsInCommitMessages(_PushedBranch):
+    """A commit's message is published with the commit, and the diff never shows it: a token pasted into one went
+    out unread (found while reading tag annotations, 2026-12-10)."""
+
+    def token(self):
+        return "K = '" + GHP + "c" * 36 + "'"
+
+    def test_a_commit_whose_message_carries_a_secret_is_refused(self):
+        self.write("app.py", "x = 3\n")
+        self.git("add", "-A")
+        d = terminal('git commit -m "fix" -m "%s"' % self.token(), self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] commit message", d["message"])
+        self.assertIsNone(terminal('git commit -m "a plain message"', self.root))
+
+    def test_a_push_of_a_commit_whose_message_carries_a_secret_is_refused(self):
+        self.write("app.py", "x = 4\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "fix\n\n" + self.token())  # made where the gate did not see it
+        short = self.git("rev-parse", "--short", "HEAD").strip()
+        d = terminal("git push origin feature", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] commit %s message" % short, d["message"])
+
+
 class PushOfTags(_PushedBranch):
     """A push of tags publishes the commits they point to, whatever the current branch is. Raised by a review on
     2026-11-28: `git push --tags` and `git push origin tag <name>` were read as the current branch, so a tag on a

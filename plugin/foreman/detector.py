@@ -728,6 +728,27 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     return None
 
 
+def message_secrets(messages: Iterable[tuple]) -> list:
+    """Secrets in messages that are published with a change, given as (label, text): a commit's message, a tag's
+    annotation. They go out as plainly as a file does, and the diff never shows them."""
+    found = []
+    for label, text in messages:
+        for n, line in enumerate(lines_of(text or ""), 1):
+            if has_secret("+" + line, label):
+                found.append(finding("secret", label, n, allowed=MARKER in line, content=line))
+    return found
+
+
+def _range_messages(repo: "Repo", rev_range: str) -> list:
+    """(``commit <short id> message``, its message) for each commit of ``rev_range``."""
+    out = []
+    for record in repo.git("log", "--format=%h%x00%B%x01", rev_range).split("\x01"):
+        short, sep, body = record.strip("\n").partition("\x00")
+        if sep:
+            out.append(("commit %s message" % short, body))
+    return out
+
+
 def _one_line_finding(path, line, text, history, new_files, before, after, version_of) -> Optional[Finding]:
     allowed, content = MARKER in text, text[1:]
     if has_secret(text, path):
@@ -1728,6 +1749,8 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                       version_of=version_of, deadline=repo.deadline)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
+    findings += message_secrets(_range_messages(repo, rev_range)
+                                + ([("commit message", extra_messages)] if extra_messages else []))
     reports = {os.path.normcase(os.path.abspath(p)) for p in _sarif_paths(repo, base, sarif)}
     blockers, notes, errors = sarif_findings(repo, base, sarif, sarif_threshold, _head_change_time(repo, head, reports),
                                              sarif_scope, paths, STALE_MARGIN_RANGE,
@@ -1792,6 +1815,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
+    findings += message_secrets([("commit message", extra_messages)] if extra_messages else [])
     # Stale means code changed after the scan: the newest changed file (the reports themselves do not count: an
     # untracked report is not a change it gates) against the report's mtime.
     newest = None

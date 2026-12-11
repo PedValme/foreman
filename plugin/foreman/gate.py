@@ -1157,9 +1157,7 @@ def _tag_annotation_findings(repo: Repo, act: Action) -> list:
                 raise GitError("the annotation of tag %s is over 1 MB and was not read" % src)
             headers, _blank, message = repo.git("cat-file", "tag", obj).partition("\n\n")
             lines = _without_signature(detector.lines_of(message))
-            if lines:
-                found += detector.detect("+++ b/tag %s\n@@ -0,0 +1,%d @@\n%s\n" % (
-                    src, len(lines), "\n".join("+" + line for line in lines)), deadline=repo.deadline)
+            found += detector.message_secrets([("tag %s" % src, "\n".join(lines))])
             obj = next((h[len("object "):].strip() for h in headers.splitlines() if h.startswith("object ")), "")
     return found
 
