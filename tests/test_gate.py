@@ -919,6 +919,8 @@ class SecretsInCommitMessages(_PushedBranch):
         self.assertEqual(d["action"], "block")
         self.assertIn("[secret] commit message", d["message"])
         self.assertIsNone(terminal('git commit -m "a plain message"', self.root))
+        # Prose is not code: a sentence about a password is no credential (found in the review of this change).
+        self.assertIsNone(terminal("git commit -m 'Document the fixture: password = \"RotationComplete\"'", self.root))
 
     def test_a_push_of_a_commit_whose_message_carries_a_secret_is_refused(self):
         self.write("app.py", "x = 4\n")
