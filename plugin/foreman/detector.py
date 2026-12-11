@@ -728,6 +728,39 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     return None
 
 
+def has_credential(text: str) -> bool:
+    """A secret with a shape of its own (a real credential format, a bearer token, a URL with a password, a JWT),
+    for prose such as a commit's message, where the key/value guesses would read ``password = "Rotated"`` in a
+    sentence as one."""
+    return (any(r.search(text) for r in SECRET_FORMATS) or bool(BEARER.search(text)) or _url_secret(text)
+            or _jwt_secret(text))
+
+
+def message_secrets(messages: Iterable[tuple], deadline: Optional[float] = None) -> list:
+    """Secrets in messages that are published with a change, given as (label, text): a commit's message, a tag's
+    annotation. They go out as plainly as a file does, and the diff never shows them."""
+    found, seen = [], 0
+    for label, text in messages:
+        for n, line in enumerate(lines_of(text or ""), 1):
+            seen += 1
+            if seen % _CHECK_EVERY == 0:
+                _check_deadline(deadline)
+            if has_credential("+" + line):
+                found.append(finding("secret", label, n, allowed=MARKER in line, content=line))
+    return found
+
+
+def _range_messages(repo: "Repo", rev_range: str) -> list:
+    """(``commit <short id> message``, its message) for each commit of ``rev_range``. Records end with a NUL
+    (``-z``), which a git message cannot hold, so no message text can split one."""
+    out = []
+    for record in repo.git("log", "-z", "--format=%h%n%B", rev_range).split("\0"):
+        short, sep, body = record.lstrip("\n").partition("\n")
+        if short:
+            out.append(("commit %s message" % short, body))
+    return out
+
+
 def _one_line_finding(path, line, text, history, new_files, before, after, version_of) -> Optional[Finding]:
     allowed, content = MARKER in text, text[1:]
     if has_secret(text, path):
@@ -1728,6 +1761,8 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                       version_of=version_of, deadline=repo.deadline)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
+    findings += message_secrets(_range_messages(repo, rev_range)
+                                + ([("commit message", extra_messages)] if extra_messages else []), repo.deadline)
     reports = {os.path.normcase(os.path.abspath(p)) for p in _sarif_paths(repo, base, sarif)}
     blockers, notes, errors = sarif_findings(repo, base, sarif, sarif_threshold, _head_change_time(repo, head, reports),
                                              sarif_scope, paths, STALE_MARGIN_RANGE,
@@ -1792,6 +1827,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
+    findings += message_secrets([("commit message", extra_messages)] if extra_messages else [], repo.deadline)
     # Stale means code changed after the scan: the newest changed file (the reports themselves do not count: an
     # untracked report is not a change it gates) against the report's mtime.
     newest = None
