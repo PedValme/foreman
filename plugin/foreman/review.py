@@ -40,7 +40,7 @@ other commands to show; nothing reads it to grant, merge or unblock anything. It
      "deterministic": {"blocked": bool, "findings": [{"rule", "location", "message"}], "note": "...",
                        "verdict": "CLEAN" | "BLOCKED" | "INCOMPLETE" | "NEEDS YOUR OK", "errors": [...]},
      "findings": [{"severity", "file", "line", "title", "why", "evidence", "fix"}],   # verified only
-     "dropped_unverified": <int>, "summary": "<the model's summary>", "model_verdict": "<ignored>",
+     "dropped_unverified": <int>, "summary": "<the model's summary>", "model_verdict": "<what it said: never clears a finding>",
      "coverage": {"complete": bool, "files": <int>, "reviewed": [...], "partial": [...],
                   "skipped": {"<path>": "<reason>"}, "note": "..."},
      "error": "<why the model review could not run>" | null}
@@ -754,9 +754,20 @@ def parse_result(result: Any) -> tuple:
         if not text.strip():
             return None, "the model returned an empty answer"
         return None, "the model did not return the review as JSON (a refusal or malformed output): %s" % _short(text)
-    if not isinstance(parsed.get("findings", []), list):
+    # Hermes checks the schema only where `jsonschema` is installed: an object that is not a review (an error, a
+    # wrapper around the review) must not read as a review that found nothing.
+    if not isinstance(parsed.get("findings"), list):
         return None, "the model's answer has no findings list"
+    if not parsed["findings"] and _model_verdict(parsed.get("verdict")) not in VERDICTS:
+        return None, "the model's answer has no findings and no verdict"
     return parsed, None
+
+
+VERDICTS = ("PASS", "CONCERNS", "BLOCK")  # what the schema lets the model say
+
+
+def _model_verdict(value: Any) -> str:
+    return str(value or "").strip().upper()
 
 
 # ─── Targets ─────────────────────────────────────────────────────────────────
@@ -806,6 +817,15 @@ def _subjects(repo: Repo, rev_range: str) -> str:
     return "; ".join(l.strip() for l in out.splitlines() if l.strip())
 
 
+def _is_empty_file(root: str, path: str) -> bool:
+    """Nothing in it to review (a new ``__init__.py``): not a file the review left out."""
+    full = os.path.join(root, *path.split("/"))
+    try:
+        return os.path.isfile(full) and os.path.getsize(full) == 0
+    except OSError:
+        return False
+
+
 def worktree_diff(repo: Repo) -> tuple:
     """(diff, base label, files left out of it): the current branch against its base plus the uncommitted and
     untracked changes, exactly as the review sends it. The finish loop hashes the same text."""
@@ -816,7 +836,8 @@ def worktree_diff(repo: Repo) -> tuple:
     diff += untracked_as_git_diff(synthetic)
     listed = repo.git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
     emitted = set(_UNTRACKED_PART.findall(synthetic))
-    omitted = {p: "untracked, binary or over 512 KB" for p in untracked if p not in emitted}
+    omitted = {p: "untracked, binary or over 512 KB" for p in untracked
+               if p not in emitted and not _is_empty_file(repo.root, p)}
     omitted.update({p: "untracked, past the first 500" for p in listed[len(untracked):] if p})
     return diff, label, omitted
 
@@ -1016,11 +1037,19 @@ def _final_verdict(record: dict, det_blocked: bool, complete: bool) -> str:
     from .verdicts import INCOMPLETE
     if kept or record.get("dropped_unverified") or not complete \
             or record["deterministic"].get("verdict") == INCOMPLETE \
-            or str(record.get("model_verdict") or "").strip().upper() == "BLOCK":
+            or _model_verdict(record.get("model_verdict")) != "PASS":
         # An unverifiable finding is not a pass either: the diff may have steered the model into bad quotes. Nor is
-        # a model that asked to block and gave nothing that can be checked.
+        # a model that asked to block, or had concerns, and gave nothing that can be checked.
         return "PASS WITH NOTES"
     return "PASS"
+
+
+def bounded(diff: str, omitted: dict):
+    """What a review of ``diff`` sends and what it leaves out, with the changed files that are not in it."""
+    b = bound(split_diff(diff))
+    b.skipped.update(omitted)
+    b.total += len(omitted)
+    return b
 
 
 def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None, ctx: Any = None,
@@ -1046,10 +1075,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         target = pr_target(root, ref, pr_view) if kind == "pr" else local_target(root, ref, keys, platform)
     except GitError as e:
         return {"verdict": "ERROR", "message": str(e)}
-    files = split_diff(target.diff)
-    b = bound(files)
-    b.skipped.update(target.omitted)
-    b.total += len(target.omitted)
+    b = bounded(target.diff, target.omitted)
     cfg = hermes_config()
     choice = choose_model(ctx, cfg)
     key = cache_key(target.diff, reviewer_key(choice, cfg))
@@ -1061,8 +1087,10 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         # The same diff by the same reviewer: the stored result, never a new model call. A failed call is retried
         # automatically once; after that only a person's --fresh runs it again.
         stored = dict(stored, deterministic=deterministic, cached=True)  # the detector's part is always current
-        stored["verdict"] = _final_verdict(stored, target.det_blocked, (stored.get("coverage") or {}).get(
-            "complete", b.complete))
+        # What was left out is not in the diff, so the coverage is always today's: a binary file added since the
+        # stored review was reviewed by nobody, and one removed since is missing from nothing.
+        stored["coverage"] = b.to_dict()
+        stored["verdict"] = _final_verdict(stored, target.det_blocked, b.complete)
         stored.pop("saved", None)
         if target.head and stored.get("head") != target.head and stored.get("diff_sha") == diff_sha(target.diff):
             # the same diff at a new head (GitHub's "Update branch", a rebase): the review covers it as it is
@@ -1185,7 +1213,12 @@ def cache_load(key: str) -> Optional[dict]:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and data.get("schema") == SCHEMA_VERSION else None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA_VERSION:
+        return None
+    if not (data.get("error") or data.get("findings") or data.get("dropped_unverified")) \
+            and _model_verdict(data.get("model_verdict")) not in VERDICTS:
+        return None  # up to 0.2.1 an answer that was not a review was stored as one that found nothing
+    return data
 
 
 def cache_save(key: str, record: dict) -> None:
@@ -1243,11 +1276,13 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
             lines.append(TASK_SAME_MODEL if m["source"] == "task" else SAME_MODEL)
         elif not r.get("error") and m["same_as_author"] is None:
             lines.append(TASK_UNSURE if m["source"] == "task" else ROUTED_MODEL if routed else UNKNOWN_MODEL)
-    lines.append("Coverage: %s." % r["coverage"]["note"])
+    # A path is the change's author's words too: git quotes a line break in a file's name, and Foreman reads it back.
+    lines.append("Coverage: %s." % _one_line(r["coverage"]["note"]))
     det = r["deterministic"]
     lines.append("Deterministic gate: %s" % (det.get("verdict") or ("BLOCKED" if det["blocked"] else "CLEAN")))
-    lines += ["  [%s] %s — %s" % (d["rule"], d["location"], d["message"]) for d in det["findings"]]
-    lines += ["  could not inspect: %s" % e for e in det.get("errors") or []]
+    lines += ["  [%s] %s — %s" % (d["rule"], _one_line(d["location"]), _one_line(d["message"]))
+              for d in det["findings"]]
+    lines += ["  could not inspect: %s" % _one_line(e) for e in det.get("errors") or []]
     if det.get("note"):
         lines.append("  (%s)" % det["note"])
     if r["verdict"] == NOT_REVIEWED:
@@ -1256,12 +1291,12 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
         if r["error"].startswith("nothing to review"):
             lines.append("Model review: nothing to review (the diff is empty).")
         else:
-            lines.append("Model review could not run: %s" % r["error"])
+            lines.append("Model review could not run: %s" % _one_line(r["error"]))
     else:
         if r["findings"]:
             lines.append("Model findings (each quote checked against the diff):")
             for f in r["findings"]:
-                lines.append("  %s %s%s — %s" % (f["severity"], f["file"], ":%d" % f["line"] if f["line"] else "",
+                lines.append("  %s %s%s — %s" % (f["severity"], _one_line(f["file"]), ":%d" % f["line"] if f["line"] else "",
                                                  f["title"]))
                 lines.append("      why: %s" % f["why"])
                 lines.append("      evidence: %s" % _short(f["evidence"], 300))
@@ -1273,7 +1308,10 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
         if r.get("summary"):
             lines.append("Model summary: %s" % r["summary"])
         mv = r.get("model_verdict", "")
-        if str(mv).strip().upper() == "BLOCK" and r["verdict"] != "BLOCKED":
+        if _model_verdict(mv) == "CONCERNS" and not r["findings"] and r["verdict"] != "BLOCKED":
+            lines.append("The model had concerns without verifiable evidence (its own verdict was CONCERNS, and no "
+                         "finding quoted the diff).")
+        if _model_verdict(mv) == "BLOCK" and r["verdict"] != "BLOCKED":
             lines.append("The model asked to block without verifiable evidence (its own verdict was BLOCK, and no "
                          "BLOCKING finding quoted the diff).")
     lines.append(ADVISORY)

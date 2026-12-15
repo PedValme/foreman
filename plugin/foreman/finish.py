@@ -33,7 +33,7 @@ def _finding_lines(findings: list) -> list:
     out = []
     for f in findings[:MAX_LISTED]:
         where = "%s:%d" % (f.get("file"), f["line"]) if f.get("line") else str(f.get("file"))
-        out.append("- [%s] %s - %s" % (f.get("severity"), where, f.get("title")))
+        out.append("- [%s] %s - %s" % (f.get("severity"), review._one_line(where), f.get("title")))
         if f.get("why"):
             out.append("  Why: %s" % f["why"])
         if f.get("fix"):
@@ -65,7 +65,7 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     if attempt >= pipeline.hermes_nudge_bound():
         return None  # Hermes stops calling anyway
     repo = Repo(root, deadline=deadline)
-    diff, _label, _omitted = review.worktree_diff(repo)
+    diff, _label, omitted = review.worktree_diff(repo)
     if not diff.strip():
         return None
     key = review.current_cache_key(diff)
@@ -77,6 +77,7 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
         pipeline.record_review(ref, stored)
         return None  # the review cannot run on this diff: the tool would not call it again; the user decides
     if stored and not stored.get("error"):
+        stored["coverage"] = review.bounded(diff, omitted).to_dict()  # today's, as the tool records it
         bad = pipeline.blocking_findings(stored)
         if not bad:
             pipeline.record_review(ref, stored, then="ready")  # ready only on PASS / PASS WITH NOTES
@@ -144,7 +145,7 @@ def _summary(rec: dict) -> dict:
     return {"verdict": rec.get("verdict"), "cached": bool(rec.get("cached")),
             "reviewed_at": rec.get("time"), "head": rec.get("head"),
             "findings": [{k: f.get(k) for k in keep} for f in rec.get("findings") or []],
-            "dropped_unverified": rec.get("dropped_unverified", 0),
+            "dropped_unverified": rec.get("dropped_unverified", 0), "model_verdict": rec.get("model_verdict", ""),
             "coverage": (rec.get("coverage") or {}).get("note"),
             "gate": (rec.get("deterministic") or {}).get("verdict"),
             "gate_findings": (rec.get("deterministic") or {}).get("findings") or [],
@@ -224,7 +225,9 @@ def _tool(args: dict, task_id: str) -> dict:
     elif rec["verdict"] == "BLOCKED":
         out["next"] = "The deterministic gate blocks this change: fix what `foreman_check` reports."
     else:
-        out["next"] = "No BLOCKING or HIGH findings. Finish and tell the user; a person merges."
+        said = pipeline.unquoted_concerns(rec)
+        out["next"] = ("No BLOCKING or HIGH findings%s. Finish and tell the user; a person merges."
+                       % (", but %s: tell the user that too" % said if said else ""))
     if rec.get("cached"):
         out["cached_note"] = "Same diff as a stored review: the model was not called again."
     return out
