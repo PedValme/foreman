@@ -66,7 +66,8 @@ def _switches_off(env):
                     return True
                 if verbs and verbs[0] == "config":  # pi's own screen for switching extensions on and off
                     return True
-            if prog == "git" or core.only_reads(prog, words):  # git records a path or a message: no settings
+            # git that records a path or a message edits no settings
+            if core.git_records(words) if prog == "git" else core.only_reads(prog, words):
                 continue
             if _is_settings(text, env) and (_FOREMAN.search(text) or _RESOURCES.search(text)):
                 return True
@@ -151,9 +152,8 @@ def _fresh_session(env):
     context files, no session kept. It starts in an empty directory, so it reads neither the repository under review
     nor its instructions; it uses the login pi already has."""
     def run(system: str, prompt: str, schema: dict, model: str, effort: str, seconds: float) -> core.Answer:
-        import shutil
         import tempfile
-        program = shutil.which(PROGRAM, path=env.get("PATH")) or PROGRAM  # Windows: `pi` is `pi.cmd`
+        program = core.harness_program(PROGRAM, env)  # Windows: `pi` is `pi.cmd`
         # pi cannot hold its model to a schema: the answer is the one object that carries a seal made for this request
         how, seal = reviewer.sealed(schema)
         ask = "%s\n\n%s\n" % (prompt, how)

@@ -25,9 +25,10 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
 from typing import Optional
+
+from foreman import gate
 
 from . import core
 
@@ -56,6 +57,25 @@ _FEATURE_OFF = re.compile(r"(?i)(?:\bfeatures\s+disable\s+(?:codex_)?hooks\b|--d
 _PLUGIN_REMOVE = re.compile(r"(?i)\bplugins?\s+(?:remove|uninstall|rm|disable)\b")
 
 
+def _reads_settings(prog: str, words: list, cwd: str, homes: tuple) -> bool:
+    """`python3 -m json.tool .codex/hooks.json` with no file to write, or a plain `cp` of Codex's settings to a
+    place that is not Codex's: the settings are read and stay as they are."""
+    plain, writes = gate._strip_redirs(words)
+    operands = [w for w in plain[1:] if not w.startswith("-")]
+    if writes:
+        return False
+    if re.match(r"^(?:python[\d.]*|py)$", prog):
+        return plain[1:3] == ["-m", "json.tool"] and len(operands) == 2  # `json.tool` and the one file it reads
+    if prog != "cp" or len(operands) < 2 or not all(re.match(r"^-[afprRv]+$", w) for w in plain[1:] if w not in operands):
+        return False
+    to = operands[-1]
+    if not re.match(r"/|~/|[A-Za-z]:[/\\]", to):  # a relative name or a variable: where it is, is not known here
+        return False
+    full = gate._resolve(cwd or os.sep, to)
+    return not any(_SETTINGS.search(p) or any(h.is_file(p) for h in homes)
+                   for p in (full, os.path.join(full, "hooks.json")))
+
+
 def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
     """A command that turns Foreman off in Codex: Codex's hooks feature switched off (`codex features disable
     hooks`, a `codex --disable hooks` session), Foreman's plugin removed, or Codex's settings rewritten to drop or
@@ -65,7 +85,10 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
         text = " ".join(words)
         if prog in CLI and (_FEATURE_OFF.search(text) or (_PLUGIN_REMOVE.search(text) and _FOREMAN.search(text))):
             return True
-        if prog == "git" or core.only_reads(prog, words):  # git records a path or a message: it edits no settings
+        # git that records a path or a message edits no settings
+        if core.git_records(words) if prog == "git" else core.only_reads(prog, words):
+            continue
+        if not entered and _reads_settings(prog, words, cwd, homes):
             continue
         if _SETTINGS.search(text) and (_HOOKS_WORD.search(text) or _FOREMAN.search(text)):
             return True
@@ -170,7 +193,7 @@ def _fresh_session(env):
             os.mkdir(work)
             # The shell, command and image tools are switched off: the read-only sandbox stops writes and the
             # network, not reads, so a session with a shell could read any file of the person's (seen).
-            argv = [shutil.which("codex", path=env.get("PATH")) or "codex", "exec", "--ephemeral", "--ignore-user-config",
+            argv = [core.harness_program("codex", env), "exec", "--ephemeral", "--ignore-user-config",
                     "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json",
                     "--output-schema", schema_file, "-c", 'web_search="disabled"']
             for feature in TOOLS_OFF:

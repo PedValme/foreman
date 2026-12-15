@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest import mock
 
+import tests_support  # noqa: F401  first: it puts plugin/ and adapters/ on sys.path
 from foreman_hosts import neutral, opencode
 from test_hosts_opencode import OpenCodeCase
 

@@ -23,7 +23,7 @@ from . import core
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
-SHELL_TOOLS = {"Bash", "PowerShell"}
+SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}  # Monitor runs a `command` too (one that follows a socket has none)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the installed plugin
 
 # `claude plugin disable foreman`, and `claude plugin marketplace remove foreman-gate`, which uninstalls the
@@ -47,7 +47,8 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
         text = " ".join(words)
         if prog in CLI and _PLUGIN_OFF.search(text) and _FOREMAN.search(text):
             return True
-        if prog == "git" or core.only_reads(prog, words):  # git records a path or a message: it edits no settings
+        # git that records a path or a message edits no settings
+        if core.git_records(words) if prog == "git" else core.only_reads(prog, words):
             continue
         if _SETTINGS.search(text) and (_HOOKS_WORD.search(text) or _FOREMAN.search(text)):
             return True
@@ -103,9 +104,8 @@ def _fresh_session(env):
     asks for. It starts in an empty directory and reads only that directory's local settings, so neither the
     project's instructions nor anyone's hooks or plugins are part of it; it uses the login Claude Code already has."""
     def run(system: str, prompt: str, schema: dict, model: str, effort: str, seconds: float) -> core.Answer:
-        import shutil
         import tempfile
-        program = env.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude", path=env.get("PATH")) or "claude"
+        program = env.get("CLAUDE_CODE_EXECPATH") or core.harness_program("claude", env)
         argv = [program, "-p", "--output-format", "json", "--json-schema", json.dumps(schema), "--tools", "",
                 "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "local",
                 "--system-prompt", system]

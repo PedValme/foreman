@@ -172,6 +172,10 @@ Limits in Codex:
   asked to do it declined. The commit gate in CI still sees what it commits.
 - **Subagents are not verified**: whether a subagent's prompt fires `UserPromptSubmit`, and what its hooks receive,
   was not tried.
+- **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
+  in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
+- **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
+  reviewed when you ask.
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
   (`examples/foreman-check.yml`). Codex's own documentation calls hooks "a useful guardrail, not a complete
   enforcement boundary".

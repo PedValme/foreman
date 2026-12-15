@@ -140,6 +140,12 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   and a pi started with `--no-extensions` (`-ne`; a subagent launcher may start one so) runs without Foreman.
 - Keep `foreman.ts` inside its clone: it finds `hook.py` and the gate from its own location (`../hook.py`), so a
   copy of the file alone in pi's extensions folder cannot run.
+- **pi checks all the tool calls of one message before it runs any of them**: a commit in the same message as the
+  edit before it is read before that edit is made. The push still reads it.
+- **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
+  in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
+- **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
+  reviewed when you ask.
 - Paths are read as pi's own tools read them (a leading `@` dropped, `~/` expanded, relative to the session's
   directory).
 - "A person is at the interface" is pi's `ctx.hasUI`: true in the terminal UI and in RPC mode, false in `-p` and

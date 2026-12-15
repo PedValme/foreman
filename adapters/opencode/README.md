@@ -276,6 +276,10 @@ Who reviews is yours: `/foreman reviewer [model]` (`default` to go back), a mode
 - **The agent's shell starts in the session's directory each time.** A `cd` in one call does not carry to the next,
   and the plugin judges each call in the directory OpenCode runs it in (the `workdir` argument against the session's
   directory).
+- **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
+  in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
+- **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
+  reviewed when you ask.
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
   (`examples/foreman-check.yml`). Foreman's plugin files and state are files: the dialect refuses the plain attempts
   to remove or rewrite them (`opencode plugin remove foreman`, `"-foreman"` or `"-*"` written to `opencode.json` or

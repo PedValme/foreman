@@ -196,7 +196,8 @@ Use a clone you are not working in: Foreman keeps the agent out of its own code 
 
 What it does there, each seen in a real session on Claude Code 2.1.331:
 
-- **Before the agent's shell command.** `git commit`, `git push` and `gh pr create` are inspected (the real diff,
+- **Before the agent's shell command** (`Bash`, `PowerShell`, and `Monitor`'s; the last one tested, not seen in a
+  session). `git commit`, `git push` and `gh pr create` are inspected (the real diff,
   not the command text) and denied with the file and line when the change skips, deletes or moves tests, edits what
   the check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is always denied. The denial holds
   in every permission mode, `bypassPermissions` included.
@@ -231,6 +232,10 @@ Limits to know:
 
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
   (`examples/foreman-check.yml`).
+- **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
+  in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
+- **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
+  reviewed when you ask.
 - Foreman's hooks and state are files. The adapter denies what names them (its installation, `~/.foreman`,
   `claude plugin disable foreman`, a settings write that disables hooks, also in a home moved with
   `CLAUDE_CONFIG_DIR` given as an absolute path, its entry point run by hand), which stops
