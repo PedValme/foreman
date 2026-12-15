@@ -418,8 +418,10 @@ def turn_end(host: core.Host, changed: list, session: str, attempt: int) -> Opti
     roots, blockers = [], []
     with bound(host, p, "finish"):
         try:
-            roots, blockers = gate._scan_changed(changed, time.monotonic() + gate.HOOK_BUDGET_SECONDS, session)
-            if roots and not blockers:
+            unread = {}
+            roots, blockers = gate._scan_changed(changed, time.monotonic() + gate.HOOK_BUDGET_SECONDS, session, unread)
+            # a diff the gate could not read does not reach the core's loop: a review of it would be paid and not read
+            if roots and not blockers and not isinstance(unread.get(roots[0]), gate.GitError):
                 loop._tool({"path": roots[0]}, session)  # the review of this exact diff: stored, or run now
         except Exception:
             logger.warning("foreman: the review at the end of the turn failed", exc_info=True)

@@ -2,11 +2,12 @@
 own syntax around a gated command, a fork and its parent, what the base branch already published, and a probe that
 ran out of time."""
 import os
+import time
 import unittest
 from unittest import mock
 
 from tests_support import GitRepoCase  # first: it puts plugin/ on sys.path
-from foreman import detector, gate, pipeline
+from foreman import detector, finish, gate, pipeline
 from test_gate import SKIP, _PushedBranch, terminal
 
 AWS = "AKIA" + "Q7RT5WZXLMNB4KPD"  # shaped like a key, and no one's
@@ -23,7 +24,8 @@ class WhatTheShellDoesNotRun(unittest.TestCase):
             words, _writes = gate._strip_redirs(gate.segments(command)[0])
             self.assertEqual(words, ["git", "push"], command)
         for command, last in (("git push origin 2 >log", "2"), ("git push origin v2>log", "v2"),
-                              ("git push origin '2'>log", "2"), ("git push origin \\2>log", "\\2")):
+                              ("git push origin '2'>log", "2"), ("git push origin \\2>log", "\\2"),
+                              ("git push origin 12>log", "12")):
             words, _writes = gate._strip_redirs(gate.segments(command)[0])
             self.assertEqual(words[-1], last, command)
 
@@ -31,22 +33,44 @@ class WhatTheShellDoesNotRun(unittest.TestCase):
         self.assertEqual(programs("# Let's go\ngit push # it's \"fine\ngit status"), [["git", "push"], ["git", "status"]])
         self.assertEqual(programs("git show a#b '#c' \\#d"), [["git", "show", "a#b", "#c", "\\#d"]])
 
-    def test_a_heredoc_body_is_not_read(self):
-        for opening, closing in (("<<EOF", "EOF"), ("<<'EOF'", "EOF"), ("<<-\"EOF\"", "\t\tEOF"), ("<< EOF", "EOF"),
-                                 ("<<\\EOF", "EOF"), ("<<EOF", "EOF\r")):
-            command = "cat %s > notes.md\nIt doesn't matter; git push\n%s\ngit status" % (opening, closing)
-            self.assertEqual(programs(command)[1:], [["git", "status"]], repr(opening))
-        two = "cat <<A <<B\nit's\nA\nisn't\nB\ngit status"
-        self.assertEqual(programs(two)[1:], [["git", "status"]])
-
-    def test_a_heredoc_that_may_be_a_script_or_never_closes_is_read(self):
-        for command in ("bash <<EOF\ngit push\nEOF", "cat <<EOF | sh\ngit push\nEOF", "cat <<EOF\ngit push\n",
-                        "echo $((1<<2))\ngit push"):
+    def test_a_comment_that_may_not_be_one_is_read(self):
+        for command in ("{#foo; git push", "echo fix #12 & git push"):
             self.assertIn(["git", "push"], programs(command), command)
+        self.assertEqual(programs("# commit, then git push\nls"), [["ls"]])
 
-    def test_many_heredocs_take_linear_time(self):
-        command = "".join("cat <<E%d\nx\n" % n for n in range(20000))
-        self.assertEqual(len(gate.segments(command)), 40000)
+    def test_a_quote_in_a_heredoc_hides_nothing_after_it(self):
+        for opening, closing in (("<<EOF", "EOF"), ("<<'EOF'", "EOF"), ("<<-\"EOF\"", "\t\tEOF"), ("<< EOF", "EOF"),
+                                 ("<<\\EOF", "EOF"), ("<<EOF", "EOF\r"), ("<<- EOF", "EOF"), ("<<- 'EOF'", "\tEOF"),
+                                 ("<< -EOF", "-EOF"), ("<<'-'", "-"), ("<<\"E F\"", "E F")):
+            command = "cat %s > notes.md\nIt doesn't matter\n\n%s\ngit push" % (opening, closing)
+            self.assertEqual(programs(command)[-1], ["git", "push"], repr(opening))
+            self.assertNotIn([closing.strip()], programs(command), repr(opening))
+        self.assertEqual(programs("cat <<A <<B\nit's\nA\nisn't\nB\ngit push")[-1], ["git", "push"])
+
+    def test_a_heredocs_body_is_read_whoever_runs_it(self):
+        for command in ("bash <<EOF\n%s\nEOF", "cat <<EOF | sh\n%s\nEOF", "cat <<'EOF' |\n%s\nEOF\nbash",
+                        "cat > c.sh <<'EOF'\n%s\nEOF\nbash c.sh", "source /dev/stdin <<EOF\n%s\nEOF",
+                        "(cat <<EOF\n%s\nEOF\n) | bash", "cat <<EOF\n%s\n", "bash <<A\nbash <<B\n# it's\n%s\nB\nA"):
+            self.assertIn(["git", "push"], programs(command % "git push"), command)
+            self.assertIn(["git", "push"], programs(command % "# it's time\ngit push"), command)
+
+    def test_arithmetic_is_no_heredoc(self):
+        self.assertIn(["git", "push"], programs("echo $((1<<2))\ngit push\n2"))
+
+    def test_a_substitution_in_double_quotes_is_text_to_its_end(self):
+        body = "$(cat <<'EOF'\nFixes \"issue #12\" :) it's\nEOF\n)"
+        self.assertEqual(programs('gh pr create --body "%s" && gh pr merge 5' % body),
+                         [["gh", "pr", "create", "--body", body], ["gh", "pr", "merge", "5"]])
+        for before in ('N="$(grep -c "^x #" app.py)"', 'N="$(echo ")" "$(echo \')\')" # it\'s )\n)"',
+                       'N="a \\$( b"', 'N="$(never closed"'):
+            self.assertEqual(programs(before + "; git push")[-1], ["git", "push"], before)
+
+    def test_long_commands_take_linear_time(self):
+        for command in ("".join("cat <<E%d\nx\n" % n for n in range(20000)), 'echo "' + "$(" * 50000,
+                        'echo "' + "$(a)" * 50000 + '"', "# it's; git push\n" * 10000, "cat <<A\n" * 20000):
+            start = time.monotonic()
+            gate.segments(command)
+            self.assertLess(time.monotonic() - start, 10, command[:20])
 
 
 class CommandsAsAgentsWriteThem(_PushedBranch):
@@ -56,8 +80,10 @@ class CommandsAsAgentsWriteThem(_PushedBranch):
         for before in ("# Let's commit the change\n", "cat > notes.md <<'EOF'\nIt doesn't matter\nEOF\n"):
             d = terminal(before + "git commit -m x", self.root)
             self.assertEqual((d or {}).get("action"), "block", before)
-        d = terminal("# it's approved\ngh pr merge 5 --squash", self.root)
-        self.assertIn("/foreman merge 5", d["message"])
+        for command in ("# it's approved\ngh pr merge 5 --squash",
+                        'gh pr create --title t --body "$(cat <<\'EOF\'\nFixes "issue #12"\nEOF\n)" && gh pr merge 5',
+                        "cat > m.sh <<'EOF'\ngh pr merge 5\nEOF\nbash m.sh"):
+            self.assertIn("/foreman merge 5", (terminal(command, self.root) or {}).get("message", ""), command)
 
     def test_a_comment_before_a_clean_commit_is_no_reason_to_refuse_it(self):
         self.write("app.py", "x = 3\n")
@@ -153,6 +179,16 @@ class WhatTheBaseAlreadyPublished(_PushedBranch):
         self.git("rebase", "-q", "origin/main")
         self.assertIsNone(terminal("git push --force-with-lease", self.root))
 
+    def test_a_message_of_the_base_is_read_where_it_would_be_published_now(self):
+        public = os.path.join(self.tmp, "public.git")
+        self.git("init", "-q", "--bare", public, cwd=self.tmp)
+        self.git("remote", "add", "public", public)
+        self.git("push", "-q", "public", "feature")
+        self.secret_message_on_the_base()
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        self.assertEqual((terminal("git push public feature", self.root) or {}).get("action"), "block")
+        self.assertIsNone(terminal("git push origin feature", self.root))
+
     def test_a_message_of_the_branch_still_is(self):
         self.secret_message_on_the_base()
         self.git("merge", "-q", "--no-edit", "origin/main")
@@ -170,8 +206,9 @@ class WhatTheBaseAlreadyPublished(_PushedBranch):
         self.git("tag", "v1")
         for command in ("git push origin v1", "git push origin tag v1", "git push origin refs/tags/v1"):
             self.assertIsNone(terminal(command, self.root), command)
-        # sent to a branch it is not a tag any more, and is read as before
-        self.assertIsNotNone(terminal("git push origin v1:refs/heads/feature", self.root))
+        # sent to a branch, which `v1:v1` is where the remote has one, it is read as before
+        for command in ("git push origin v1:refs/heads/feature", "git push origin v1:v1"):
+            self.assertIsNotNone(terminal(command, self.root), command)
         self.git("tag", "-a", "v2", "-m", "key " + AWS)
         self.assertEqual(terminal("git push origin v2", self.root)["action"], "block")
 
@@ -208,6 +245,18 @@ class WhatCouldNotBeRead(_PushedBranch):
         stage = pipeline.stage_of(item, "gate")
         self.assertEqual(stage["status"], "pending")
         self.assertIn("INCOMPLETE: index is locked", stage["detail"])
+
+    def test_a_report_that_is_not_there_does_not_stop_the_review_loop(self):
+        path = self.write("app.py", "x = 7\n")
+        with mock.patch.object(pipeline, "level", return_value="finish"), \
+                mock.patch.object(finish, "step", return_value={"action": "continue"}) as step:
+            report = detector.Report(self.root, "worktree", findings=[])
+            report.errors = ["the report scan.sarif is not there"]
+            with mock.patch.object(detector, "scan_worktree", return_value=report):
+                self.assertIsNotNone(gate.on_pre_verify(coding=True, attempt=0, changed_paths=[path], session_id="s"))
+            with mock.patch.object(detector, "scan_worktree", side_effect=detector.GitError("locked")):
+                self.assertIsNone(gate.on_pre_verify(coding=True, attempt=0, changed_paths=[path], session_id="s"))
+        self.assertEqual(step.call_count, 1)
 
     def test_an_always_answer_covers_one_destination(self):
         for name in ("one", "two"):

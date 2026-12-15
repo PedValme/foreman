@@ -40,8 +40,10 @@ _MAX_READ_BYTES = 2 * 1024 * 1024
 # command that names git many times without a verb (a 260 KB heredoc took 98 s, past Hermes's hook timeout).
 _QUICK_TOOL = re.compile(r"\b(?:git|gh)(?:\.exe)?\b", re.I)
 _QUICK_VERB = re.compile(r"\b(?:commit|push|pr|config|api)\b", re.I)
+_NUMBER_REF = re.compile(r"#\d+(?=\s|$)")
 _REDIR = re.compile(r">>?(?:&(?:\d+|-))?")
-_REDIR_IN = re.compile(r"<(?:<<?|&(?:\d+|-)|>)?")  # `< file`, `<<EOF`, `<<< text`, `<&3`, `<> file`
+_REDIR_IN = re.compile(r"<(?:<<|<-?|&(?:\d+|-)|>)?")  # `< file`, `<<EOF`, `<<-EOF`, `<<< text`, `<&3`, `<> file`
+_DELIMITER = re.compile(r"[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;|&()<>'\"\\])+)")
 
 
 def _quick(command: str) -> bool:
@@ -92,17 +94,103 @@ class _Redir(str):
     """An unquoted output redirection (``>``, ``>>``, ``>&2``); its target, if any, is the next word."""
 
 
-def tokenize(command: str) -> list:
+def _heredoc(command: str, i: int) -> Optional[tuple]:
+    """(delimiter, whether ``<<-`` ignores tabs before it) of the heredoc whose ``<<`` is at ``i``; None when there
+    is no delimiter there."""
+    i += 2
+    tabs = command[i:i + 1] == "-"
+    m = _DELIMITER.match(command, i + tabs)
+    if not m or not m.group(1):
+        return None
+    return re.sub(r"['\"\\]", "", m.group(1)), tabs
+
+
+class _Lines:
+    """Where each line of a command starts again, by its text: finds a heredoc's end without rescanning."""
+
+    def __init__(self, command: str):
+        self.ends, pos = {}, 0
+        for line in command.split("\n"):
+            start, pos = pos, pos + len(line) + 1
+            line = line.rstrip("\r")
+            self.ends.setdefault((False, line), []).append((start, pos))
+            self.ends.setdefault((True, line.lstrip("\t")), []).append((start, pos))
+
+    def close(self, heredoc: tuple, at: int) -> Optional[tuple]:
+        """(where the closing line starts, where the next one does) for a body that starts at ``at``, or None."""
+        delimiter, tabs = heredoc
+        places = self.ends.get((tabs, delimiter), [])
+        p = bisect.bisect_left(places, (at, 0))
+        return places[p] if p < len(places) else None
+
+
+def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[int]:
+    """Where the ``$(`` at ``i`` ends (after its ``)``), read as a shell does: quotes, substitutions, comments and
+    heredocs inside it are its own. None when it does not."""
+    stack, n, heredocs, i = [")"], len(command), [], i + 2
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+        elif command.startswith("$(", i):
+            stack.append(")")
+            i += 2
+        elif stack[-1] == '"':
+            if c == '"':
+                stack.pop()
+            i += 1
+        elif c == "'":
+            i = command.find("'", i + 1) + 1
+            if not i:
+                return None
+        elif c == ")":
+            stack.pop()
+            i += 1
+            if not stack:
+                return i
+        elif c == "\n":
+            i += 1
+            for heredoc in heredocs:
+                closing = lines.close(heredoc, i)
+                i = closing[1] if closing else i
+            heredocs = []
+        elif c == "#" and command[i - 1] in " \t\n;|&(":
+            i = command.find("\n", i)
+            if i < 0:
+                return None
+        elif command.startswith("<<", i):
+            if command.startswith("<<<", i):
+                i += 3
+                continue
+            heredoc = _heredoc(command, i)
+            if heredoc:
+                heredocs.append(heredoc)
+            i += 2
+        else:
+            if c in '("':
+                stack.append(")" if c == "(" else '"')
+            i += 1
+    return None
+
+
+_MAX_NESTED_BODIES = 4
+
+
+def tokenize(command: str, _depth: int = 0) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
-    except before a quote, a space or another backslash, so Windows paths survive. What the shell does not run is not
-    read: a comment, the body of a heredoc (unless its line runs a shell or a runner, whose script it may be), and
-    the descriptor of a redirection (the ``2`` of ``2>&1``). Found in a review: an apostrophe in a comment opened a
-    quote that hid every command after it, and ``git push 2>&1`` read as a push to a remote named ``2``."""
+    except before a quote, a space or another backslash, so Windows paths survive.
+
+    Each part is read on its own, so a quote in one cannot hide the next (found in a review: an apostrophe in a
+    comment or a heredoc opened a quote that swallowed every command after it). A heredoc's body is read as commands:
+    a shell may get it, on this line or as the file it writes. A comment is left out, unless it holds a gated command
+    after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text. The
+    descriptor of a redirection (the ``2`` of ``2>&1``) is no word."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
     n = len(command)
     braces = 0  # command groups opened with `{` and not yet closed
     plain = True  # nothing in the current word was quoted or escaped
-    line_start, heredocs, ends = 0, [], None  # this line's first token; its `<<`, by token index; where each line is
+    line_start, heredocs, lines = 0, [], None  # this line's first token, and the heredocs it opened
+    unclosed = False  # a `$(` with no end: the next ones are not looked for either (linear time)
 
     def flush():
         nonlocal buf, has_word, plain
@@ -110,30 +198,10 @@ def tokenize(command: str) -> list:
             tokens.append("".join(buf))
         buf, has_word, plain = [], False, True
 
-    def after_bodies(at):
-        """Where the command goes on after the bodies of this line's heredocs, which start at ``at``."""
-        nonlocal ends
-        if any(_prog(t) in _READS_A_SCRIPT for t in tokens[line_start:] if not isinstance(t, (_Op, _Redir))):
-            return at
-        for k in heredocs:
-            word = tokens[k + 1] if k + 1 < len(tokens) else None
-            if word is None or isinstance(word, (_Op, _Redir)):
-                return at
-            tabs = word.startswith("-")  # `<<-EOF`: tabs before the delimiter do not count
-            word = (word[1:] if tabs else word).lstrip("\\")
-            if ends is None:  # every line's text and where the next one starts, once for the whole command
-                ends, pos = {}, 0
-                for line in command.split("\n"):
-                    pos += len(line) + 1
-                    line = line.rstrip("\r")
-                    ends.setdefault((False, line), []).append(pos)
-                    ends.setdefault((True, line.lstrip("\t")), []).append(pos)
-            places = ends.get((tabs, word), [])
-            p = bisect.bisect_right(places, at)
-            if p == len(places):  # never closed: read as it is
-                return at
-            at = places[p]
-        return min(at, n)
+    def on_its_own(text):
+        tokens.append(_Op("\n"))
+        tokens.extend(tokenize(text, _depth + 1))
+        tokens.append(_Op("\n"))
 
     while i < n:
         c = command[i]
@@ -143,6 +211,13 @@ def tokenize(command: str) -> list:
             elif c == "\\" and quote == '"' and i + 1 < n and command[i + 1] in '"\\$`':
                 buf.append(command[i + 1])
                 i += 1
+            elif quote == '"' and not unclosed and command.startswith("$(", i):
+                lines = lines or _Lines(command)
+                end = _substitution_end(command, i, lines)
+                unclosed = end is None
+                buf.append(command[i:end] if end else c)
+                i = end or i + 1
+                continue
             else:
                 buf.append(c)
             i += 1
@@ -156,17 +231,26 @@ def tokenize(command: str) -> list:
             i += 1
         elif c == "#" and not has_word:
             end = command.find("\n", i)
-            i = n if end < 0 else end
+            end = n if end < 0 else end
+            number = _NUMBER_REF.match(command, i)
+            if number and "merge" in tokens[line_start:]:
+                tokens.append(number.group(0))  # `gh pr merge #42`: a comment to the shell, the number to who wrote it
+            text = command[i + 1:end]
+            if _depth < _MAX_NESTED_BODIES and re.search(r"[;&|]", text) and _quick(text):
+                on_its_own(text)
+            i = end
             continue
         elif c in " \t\r":
             flush()
         elif c in "<>":
-            if has_word and plain and all(ch in "0123456789" for ch in buf):
+            if has_word and plain and len(buf) == 1 and buf[0] in "0123456789":
                 buf, has_word = [], False
             flush()
             m = (_REDIR if c == ">" else _REDIR_IN).match(command, i)  # never command[i:]: quadratic
-            if m.group(0) == "<<":
-                heredocs.append(len(tokens))
+            if m.group(0) in ("<<", "<<-"):
+                heredoc = _heredoc(command, i)
+                if heredoc:
+                    heredocs.append(heredoc)
             tokens.append(_Redir(m.group(0)))
             i += len(m.group(0))
             continue
@@ -186,8 +270,12 @@ def tokenize(command: str) -> list:
             tokens.append(_Op(op))
             i += len(op)
             if c == "\n":
-                if heredocs:
-                    i = after_bodies(i)
+                for heredoc in heredocs if _depth < _MAX_NESTED_BODIES else ():
+                    lines = lines or _Lines(command)
+                    closing = lines.close(heredoc, i)
+                    if closing:  # else never closed: read on as it is
+                        on_its_own(command[i:closing[0]])
+                        i = closing[1]
                 line_start, heredocs = len(tokens), []
             continue
         else:
@@ -339,10 +427,6 @@ _READERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "man", "info", "help", 
 # Programs that run a script given to them as one quoted argument.
 _RUNNERS = {"eval", "su", "runuser", "script", "watch", "flock", "parallel", "invoke-expression", "iex", "start-process",
             "wsl", "busybox", "entr", "systemd-run", "retry"}
-
-
-# Programs that may run what a heredoc gives them: its body is read as commands.
-_READS_A_SCRIPT = _SHELLS | _POWERSHELLS | _RUNNERS | {"cmd", "ssh"}
 
 
 def _script_after(words: list, idx: Optional[int]) -> Optional[str]:
@@ -1213,8 +1297,8 @@ def _tag_annotation_findings(repo: Repo, act: Action, found: list) -> None:
 def _names_a_tag(repo: Repo, refspec: str) -> bool:
     """Whether a refspec sends a tag to a tag: ``refs/tags/v1``, ``v1`` with no branch of that name."""
     src, dst = _src(refspec), _spec(refspec).rpartition(":")[2]
-    if dst != src and not dst.startswith("refs/tags/"):
-        return False
+    if ":" in _spec(refspec) and not dst.startswith("refs/tags/"):
+        return False  # `v1:v1` moves a branch v1 where the remote has one
     if src.startswith("refs/tags/"):
         return True
     return (repo.try_git("show-ref", "--verify", "-q", "refs/tags/" + src) is not None
@@ -1340,10 +1424,10 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         if elsewhere:
             tip, tip_label = elsewhere
             if tip:
-                return _published_push_report(repo, head, tip, tip_label)
+                return _published_push_report(repo, head, tip, tip_label, tip_label)
             # the remote it goes to has none of it: read below as a branch with no upstream
         else:
-            return _published_push_report(repo, head, upstream)
+            return _published_push_report(repo, head, upstream, "", upstream_ref[len("refs/remotes/"):])
     base, label = repo.base_ref(head)
     return detector.scan_range(repo, base, head, scope="push", base_label=label)
 
@@ -1459,13 +1543,13 @@ def _follows_the_base_report(repo: Repo, args: list, positional: list, head: str
     if remote in (repo.try_git("remote") or "").split():
         tip = repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst))
     if tip:
-        return _published_push_report(repo, head, tip, "%s/%s" % (remote, dst))
+        return _published_push_report(repo, head, tip, "%s/%s" % (remote, dst), "%s/%s" % (remote, dst))
     if forced:
         return None
     return detector.scan_range(repo, fork, head, scope="push", base_label=label)
 
 
-def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = ""):
+def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str, goes_to: str):
     """What a push of ``head`` changes, for a branch the remote already has at ``tip`` (its upstream).
 
     A push is read against what the remote has of the branch: ``tip..head``. That holds while the base branch (the
@@ -1476,7 +1560,8 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
     commits did not touch: a test the branch had already pushed and dropped on the way is one of those.
 
     A commit's message is read only from where the branch leaves the base: every commit the base does not have is in
-    that range, and one it has is published, someone else's, and nothing the agent can undo.
+    that range, and one it has is published, someone else's, and nothing the agent can undo. Not so when the push
+    ``goes_to`` a remote the base is not on (a private ``origin``, a public mirror): there it would be published now.
 
     The base branch is read from the remote's branches only (never a local branch, which the agent can move). When
     none can be named the old range stands. The old range is never replaced: it is added to, and a finding leaves
@@ -1495,8 +1580,11 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
     if left:
         theirs.update(repo.git("diff", "--no-renames", "--name-only", left, fork).splitlines())
     seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+    remotes = (repo.try_git("remote") or "").split()
+    parent = repo.parent_remote(remotes)
+    published = any(label.startswith(r + "/") and (r == parent or goes_to.startswith(r + "/")) for r in remotes)
     report.findings += [f for f in before.findings
-                        if f.file not in theirs and not detector.in_commit_message(f) and (f.rule, f.file, f.line, f.message) not in seen]
+                        if f.file not in theirs and not (published and detector.in_commit_message(f)) and (f.rule, f.file, f.line, f.message) not in seen]
     report.errors += [e for e in before.errors if e not in report.errors]
     return report
 
@@ -2094,7 +2182,7 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
         _pipeline_verify(roots, blockers, deadline, unread)
         if blockers:
             return None if attempt else _blockers_directive(roots, blockers)
-        if not roots or not finish_level or roots[0] in unread:
+        if not roots or not finish_level or isinstance(unread.get(roots[0]), GitError):
             return None
         from . import finish
         return finish.step(roots[0], sid, attempt, deadline)
@@ -2135,7 +2223,8 @@ def verify_worktrees(changed_paths: list, budget: float = HOOK_BUDGET_SECONDS, s
 
 def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", unread: Optional[dict] = None) -> tuple:
     """(repository roots of the changed paths, at most 3; [(root, blocking finding)] of their uncommitted changes).
-    ``unread`` gets, for a root whose changes could not be read whole, why."""
+    ``unread`` gets, for a root whose changes could not be read whole, why: a ``GitError`` when its diff was not read,
+    the text of the first problem when only a report its configuration names was not."""
     unread = unread if unread is not None else {}
     cwd = session_cwd(session_id) or os.getcwd()
     roots = []
@@ -2163,10 +2252,12 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", un
         try:
             report = detector.scan_worktree(repo)
         except GitError as e:
-            unread[root] = str(e)
+            unread[root] = e
             continue
-        if report.errors or repo.timed_out:
-            unread[root] = (report.errors or [repo.timed_out])[0]
+        if repo.timed_out:
+            unread[root] = GitError(repo.timed_out)
+        elif report.errors:
+            unread[root] = report.errors[0]
         blockers += [(root, f) for f in report.blockers]
     return roots, blockers
 
