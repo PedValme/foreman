@@ -65,8 +65,30 @@ class WhatTheShellDoesNotRun(unittest.TestCase):
                        'N="a \\$( b"', 'N="$(never closed"'):
             self.assertEqual(programs(before + "; git push")[-1], ["git", "push"], before)
 
+    def test_a_case_and_backticks_in_one_hide_nothing(self):
+        for before in ('M="$(case $k in\n  a) echo "fix #12" ;;\n  *) echo "other" ;;\nesac)"',
+                       'N="`grep -c "x #" app.py`\n"'):
+            self.assertEqual(programs(before + "\ngit push")[-1], ["git", "push"], before)
+
+    def test_an_escaped_quote_in_an_ansi_string_does_not_end_it(self):
+        self.assertEqual(programs("echo $'it\\'s'; git push; echo 'ok'"), [["echo", "it's"], ["git", "push"], ["echo", "ok"]])
+        self.assertEqual(programs("echo \"$(echo $'a\\')')\"; git push")[-1], ["git", "push"])
+        self.assertEqual(programs("echo \"$'\"; git push")[-1], ["git", "push"])  # text inside double quotes
+
+    def test_a_gated_command_a_substitution_runs_is_read(self):
+        for command in ('OUT="$(git push 2>&1)"; echo "$OUT"', 'OUT="`git push`"', 'echo "a $(echo "b $(git push)")"'):
+            self.assertIn(["git", "push"], [gate._strip_redirs(s)[0] for s in gate.segments(command)], command)
+        for command in ('OUT="$(bash -c "cd . && git push")"; echo "$OUT"', 'x="$(eval "git push")"'):
+            self.assertEqual([a.kind for a in gate.parse_actions(command, "/r")], ["push"], command)
+        for command in ('git commit -m "$(cat <<\'EOF\'\nThen git push it\nEOF\n)"',
+                        'git commit -m "since $(git log -1 --format=%s)"', 'git commit -m "$(grep "git push" notes)"',
+                        'git commit -m "$(git config user.name) ran `gh pr view 5`"'):
+            got = gate.parse_actions(command, "/r")
+            self.assertEqual([(a.kind, a.preceded_by) for a in got], [("commit", "")], command)
+
     def test_long_commands_take_linear_time(self):
-        for command in ("".join("cat <<E%d\nx\n" % n for n in range(20000)), 'echo "' + "$(" * 50000,
+        for command in ('echo "' + "$(git push)" * 20000 + '"', 'echo "' + '$(echo "' * 5000 + "git push" + '")' * 5000 + '"',
+                        "".join("cat <<E%d\nx\n" % n for n in range(20000)), 'echo "' + "$(" * 50000,
                         'echo "' + "$(a)" * 50000 + '"', "# it's; git push\n" * 10000, "cat <<A\n" * 20000):
             start = time.monotonic()
             gate.segments(command)

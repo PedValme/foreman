@@ -124,10 +124,17 @@ class _Lines:
         return places[p] if p < len(places) else None
 
 
-def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[int]:
-    """Where the ``$(`` at ``i`` ends (after its ``)``), read as a shell does: quotes, substitutions, comments and
-    heredocs inside it are its own. None when it does not."""
+_BACKTICKS = re.compile(r"`(?:[^`\\]|\\.)*`", re.S)
+_ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)  # bash's and zsh's $'it\'s': a backslash escapes in it
+_CASE = re.compile(r"case[ \t]+[^\n;]{1,200}?\sin\b")
+
+
+def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[tuple]:
+    """(where the ``$(`` at ``i`` ends, after its ``)``; what it runs, without the bodies of its heredocs), read as a
+    shell does: quotes, substitutions, ``case`` patterns, comments and heredocs inside it are its own. None when it
+    does not end."""
     stack, n, heredocs, i = [")"], len(command), [], i + 2
+    runs, since = [], i
     while i < n:
         c = command[i]
         if c == "\\":
@@ -135,24 +142,37 @@ def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[int]:
         elif command.startswith("$(", i):
             stack.append(")")
             i += 2
+        elif c == "`" and _BACKTICKS.match(command, i):
+            i = _BACKTICKS.match(command, i).end()
         elif stack[-1] == '"':
             if c == '"':
                 stack.pop()
             i += 1
+        elif c == "$" and _ANSI_QUOTED.match(command, i):
+            i = _ANSI_QUOTED.match(command, i).end()
         elif c == "'":
             i = command.find("'", i + 1) + 1
             if not i:
                 return None
-        elif c == ")":
+        elif c == "c" and command[i - 1] in " \t\n;|&({" and _CASE.match(command, i):
+            stack.append("esac")
+            i = _CASE.match(command, i).end()
+        elif stack[-1] == "esac" and command.startswith("esac", i) and command[i - 1] in " \t\n;":
             stack.pop()
+            i += 4
+        elif c == ")":
+            if stack[-1] != "esac":  # else it ends a pattern
+                stack.pop()
             i += 1
             if not stack:
-                return i
+                return i, "".join(runs) + command[since:i - 1]
         elif c == "\n":
             i += 1
             for heredoc in heredocs:
                 closing = lines.close(heredoc, i)
-                i = closing[1] if closing else i
+                if closing:
+                    runs.append(command[since:i])
+                    i = since = closing[1]
             heredocs = []
         elif c == "#" and command[i - 1] in " \t\n;|&(":
             i = command.find("\n", i)
@@ -176,6 +196,27 @@ def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[int]:
 _MAX_NESTED_BODIES = 4
 
 
+def _holds_gated(tokens: list) -> bool:
+    """Whether a gated git or gh command is among ``tokens``, or in a script one of them quotes for a shell."""
+    words = []
+    for tok in tokens + [_Op("\n")]:
+        if not isinstance(tok, _Op):
+            words.append(tok)
+            continue
+        words, seg = [], _strip_redirs(words)[0]
+        if not seg or _prog(seg[0]) in _READERS | _SAFE_PROGS:
+            continue
+        for k, w in enumerate(seg):
+            prog = _prog(w)
+            if prog == "git" and _parse_git(seg[k + 1:k + 257], "", False, False)[0] is not None:
+                return True
+            if prog == "gh" and _parse_gh(seg[k + 1:k + 257], "", False)[0] is not None:
+                return True
+            if k and re.search(r"\s", w) and _quick(w) and _prog(seg[0]) in _SHELLS | _POWERSHELLS | _RUNNERS | {"cmd"}:
+                return True
+    return False
+
+
 def tokenize(command: str, _depth: int = 0) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
     except before a quote, a space or another backslash, so Windows paths survive.
@@ -183,8 +224,9 @@ def tokenize(command: str, _depth: int = 0) -> list:
     Each part is read on its own, so a quote in one cannot hide the next (found in a review: an apostrophe in a
     comment or a heredoc opened a quote that swallowed every command after it). A heredoc's body is read as commands:
     a shell may get it, on this line or as the file it writes. A comment is left out, unless it holds a gated command
-    after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text. The
-    descriptor of a redirection (the ``2`` of ``2>&1``) is no word."""
+    after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text, and
+    a gated command it runs is read before the command it is in (``OUT="$(git push 2>&1)"``). The descriptor of a
+    redirection (the ``2`` of ``2>&1``) is no word."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
     n = len(command)
     braces = 0  # command groups opened with `{` and not yet closed
@@ -203,6 +245,19 @@ def tokenize(command: str, _depth: int = 0) -> list:
         tokens.extend(tokenize(text, _depth + 1))
         tokens.append(_Op("\n"))
 
+    def substitution(end, runs):
+        """The substitution from ``i`` to ``end``: text of the current word; a gated command it ``runs``, read."""
+        nonlocal i
+        buf.append(command[i:end])
+        i = end
+        if _depth < _MAX_NESTED_BODIES and _quick(runs):
+            inner = tokenize(runs, _depth + 1)
+            if _holds_gated(inner):
+                k = len(tokens)
+                while k and not isinstance(tokens[k - 1], _Op):
+                    k -= 1
+                tokens[k:k] = [_Op("\n")] + inner + [_Op("\n")]
+
     while i < n:
         c = command[i]
         if quote:
@@ -211,16 +266,26 @@ def tokenize(command: str, _depth: int = 0) -> list:
             elif c == "\\" and quote == '"' and i + 1 < n and command[i + 1] in '"\\$`':
                 buf.append(command[i + 1])
                 i += 1
+            elif quote == '"' and c == "`" and _BACKTICKS.match(command, i):
+                end = _BACKTICKS.match(command, i).end()
+                substitution(end, command[i + 1:end - 1])
+                continue
             elif quote == '"' and not unclosed and command.startswith("$(", i):
                 lines = lines or _Lines(command)
-                end = _substitution_end(command, i, lines)
-                unclosed = end is None
-                buf.append(command[i:end] if end else c)
-                i = end or i + 1
-                continue
+                found = _substitution_end(command, i, lines)
+                if found:
+                    substitution(*found)
+                    continue
+                unclosed = True
+                buf.append(c)
             else:
                 buf.append(c)
             i += 1
+            continue
+        if c == "$" and _ANSI_QUOTED.match(command, i):
+            m = _ANSI_QUOTED.match(command, i)
+            buf.append(re.sub(r"\\(['\"\\])", r"\1", m.group(1)))
+            has_word, plain, i = True, False, m.end()
             continue
         if c in "'\"":
             quote, has_word, plain = c, True, False
