@@ -40,7 +40,7 @@ other commands to show; nothing reads it to grant, merge or unblock anything. It
      "deterministic": {"blocked": bool, "findings": [{"rule", "location", "message"}], "note": "...",
                        "verdict": "CLEAN" | "BLOCKED" | "INCOMPLETE" | "NEEDS YOUR OK", "errors": [...]},
      "findings": [{"severity", "file", "line", "title", "why", "evidence", "fix"}],   # verified only
-     "dropped_unverified": <int>, "summary": "<the model's summary>", "model_verdict": "<ignored>",
+     "dropped_unverified": <int>, "summary": "<the model's summary>", "model_verdict": "<what it said: never clears a finding>",
      "coverage": {"complete": bool, "files": <int>, "reviewed": [...], "partial": [...],
                   "skipped": {"<path>": "<reason>"}, "note": "..."},
      "error": "<why the model review could not run>" | null}
@@ -819,8 +819,9 @@ def _subjects(repo: Repo, rev_range: str) -> str:
 
 def _is_empty_file(root: str, path: str) -> bool:
     """Nothing in it to review (a new ``__init__.py``): not a file the review left out."""
+    full = os.path.join(root, *path.split("/"))
     try:
-        return os.path.getsize(os.path.join(root, *path.split("/"))) == 0
+        return os.path.isfile(full) and os.path.getsize(full) == 0
     except OSError:
         return False
 
@@ -1038,10 +1039,17 @@ def _final_verdict(record: dict, det_blocked: bool, complete: bool) -> str:
             or record["deterministic"].get("verdict") == INCOMPLETE \
             or _model_verdict(record.get("model_verdict")) != "PASS":
         # An unverifiable finding is not a pass either: the diff may have steered the model into bad quotes. Nor is
-        # a model that asked to block, or had concerns, and gave nothing that can be checked; nor a stored record
-        # with no verdict of the model's (0.2.1 kept an answer that was not a review as one that found nothing).
+        # a model that asked to block, or had concerns, and gave nothing that can be checked.
         return "PASS WITH NOTES"
     return "PASS"
+
+
+def bounded(diff: str, omitted: dict):
+    """What a review of ``diff`` sends and what it leaves out, with the changed files that are not in it."""
+    b = bound(split_diff(diff))
+    b.skipped.update(omitted)
+    b.total += len(omitted)
+    return b
 
 
 def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None, ctx: Any = None,
@@ -1067,10 +1075,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         target = pr_target(root, ref, pr_view) if kind == "pr" else local_target(root, ref, keys, platform)
     except GitError as e:
         return {"verdict": "ERROR", "message": str(e)}
-    files = split_diff(target.diff)
-    b = bound(files)
-    b.skipped.update(target.omitted)
-    b.total += len(target.omitted)
+    b = bounded(target.diff, target.omitted)
     cfg = hermes_config()
     choice = choose_model(ctx, cfg)
     key = cache_key(target.diff, reviewer_key(choice, cfg))
@@ -1082,12 +1087,10 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         # The same diff by the same reviewer: the stored result, never a new model call. A failed call is retried
         # automatically once; after that only a person's --fresh runs it again.
         stored = dict(stored, deterministic=deterministic, cached=True)  # the detector's part is always current
-        # What was left out is not in the diff, so it is read now: a binary file added since the stored review was
-        # reviewed by nobody. A review that left something out of this same diff stays incomplete.
-        if not b.complete:
-            stored["coverage"] = b.to_dict()
-        stored["verdict"] = _final_verdict(stored, target.det_blocked, (stored.get("coverage") or {}).get(
-            "complete", b.complete))
+        # What was left out is not in the diff, so the coverage is always today's: a binary file added since the
+        # stored review was reviewed by nobody, and one removed since is missing from nothing.
+        stored["coverage"] = b.to_dict()
+        stored["verdict"] = _final_verdict(stored, target.det_blocked, b.complete)
         stored.pop("saved", None)
         if target.head and stored.get("head") != target.head and stored.get("diff_sha") == diff_sha(target.diff):
             # the same diff at a new head (GitHub's "Update branch", a rebase): the review covers it as it is
@@ -1210,7 +1213,12 @@ def cache_load(key: str) -> Optional[dict]:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and data.get("schema") == SCHEMA_VERSION else None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA_VERSION:
+        return None
+    if not (data.get("error") or data.get("findings") or data.get("dropped_unverified")) \
+            and _model_verdict(data.get("model_verdict")) not in VERDICTS:
+        return None  # up to 0.2.1 an answer that was not a review was stored as one that found nothing
+    return data
 
 
 def cache_save(key: str, record: dict) -> None:
@@ -1283,7 +1291,7 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
         if r["error"].startswith("nothing to review"):
             lines.append("Model review: nothing to review (the diff is empty).")
         else:
-            lines.append("Model review could not run: %s" % r["error"])
+            lines.append("Model review could not run: %s" % _one_line(r["error"]))
     else:
         if r["findings"]:
             lines.append("Model findings (each quote checked against the diff):")

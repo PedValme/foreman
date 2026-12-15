@@ -6,7 +6,7 @@ import time
 from unittest import mock
 
 from tests_support import GitRepoCase  # first: it puts plugin/ on sys.path
-from foreman import board, pipeline, review
+from foreman import board, finish, pipeline, review
 from test_review import FakeCtx, FakeLlm, answer
 
 
@@ -33,6 +33,10 @@ class Answers(GitRepoCase):
         r = self.review(answer([], verdict="CONCERNS"))
         self.assertEqual(r["verdict"], "PASS WITH NOTES")
         self.assertIn("The model had concerns without verifiable evidence", review.format_review(r))
+        for said in ("CONCERNS", "BLOCK"):  # nor on the pipeline, in the finish loop or in a merge's question
+            status, detail, _model = pipeline.review_status(dict(r, model_verdict=said))
+            self.assertEqual((status, detail), ("notes", "the model answered %s and quoted nothing" % said))
+        self.assertEqual(pipeline.review_status(dict(r, model_verdict="PASS"))[0], "pass")
         self.assertEqual(self.review(answer(), fresh=True)["verdict"], "PASS")
 
     def test_a_finding_whose_quote_is_not_in_the_diff_is_not_a_clean_pass(self):
@@ -49,6 +53,37 @@ class Answers(GitRepoCase):
         self.assertEqual(self.llm.calls, [])  # the same diff: the stored review
         self.assertEqual(r["verdict"], "PASS WITH NOTES")
         self.assertIn("blob.bin", review.format_review(r))
+        self.commit_only("app.py")  # the same diff at a new head: stored again
+        self.assertEqual(self.review(answer())["verdict"], "PASS WITH NOTES")
+        os.remove(os.path.join(self.root, "blob.bin"))
+        r = self.review(answer())  # and a file that is gone is missing from nothing
+        self.assertEqual((self.llm.calls, r["verdict"]), ([], "PASS"))
+
+    def commit_only(self, path):
+        self.git("add", path)
+        self.git("commit", "-q", "-m", "x")
+
+    def test_the_finish_loop_records_what_the_tool_records(self):
+        with mock.patch.object(pipeline, "level", return_value="finish"):
+            first = self.review(answer())
+            with open(os.path.join(self.root, "blob.bin"), "wb") as fh:
+                fh.write(b"\0\1\2\3")
+            ref = pipeline.local_ref(self.root)
+            pipeline.record_review(ref, first)
+            for _ in range(3):
+                with mock.patch.object(review, "current_cache_key", return_value=first["cache_key"]):
+                    self.assertIsNone(finish.step(self.root, "s", 0))
+                pipeline.record_review(ref, self.review(answer()))
+        item = pipeline.get(ref.id)
+        self.assertEqual(pipeline.stage_of(item, "review")["detail"], "partial")
+        self.assertEqual(sum("Review passed" in e["text"] for e in item["events"]), 2)  # the pass, then the notes
+
+    def test_an_answer_an_older_version_stored_as_a_review_is_asked_again(self):
+        r = self.review(answer())
+        review.cache_save(r["cache_key"], dict(r, model_verdict=""))
+        self.assertIsNone(review.cache_load(r["cache_key"]))
+        self.assertEqual(self.review(answer())["verdict"], "PASS")
+        self.assertEqual(len(self.llm.calls), 1)
 
     def test_an_empty_new_file_is_not_left_out(self):
         self.write("pkg/__init__.py", "")
@@ -63,9 +98,11 @@ class Answers(GitRepoCase):
         r["findings"] = [{"severity": "HIGH", "file": forged, "line": 1, "title": "t", "why": "w", "evidence": "e",
                           "fix": "f"}]
         r["verdict"] = "BLOCKED"
-        text = review.format_review(r)
-        self.assertNotIn("\x1b", text)
-        self.assertEqual([l for l in text.split("\n") if l.startswith("Foreman review:")], ["Foreman review: BLOCKED"])
+        for record in (r, dict(r, error="nothing reviewable: " + forged)):
+            text = review.format_review(record)
+            self.assertNotIn("\x1b", text)
+            self.assertEqual([l for l in text.split("\n") if l.startswith("Foreman review:")],
+                             ["Foreman review: BLOCKED"])
 
     def test_a_fresh_review_of_the_same_diff_is_its_own_event(self):
         ref = pipeline.Ref("acme/widgets", self.root, "pr", 7)
@@ -105,12 +142,15 @@ class ProbesOfOnePath(GitRepoCase):
         answers = []
         threads = [threading.Thread(target=lambda: answers.append(board._probe_all([self.root])[self.root][0]))
                    for _ in range(2)]
-        for t in threads:
-            t.start()
-        time.sleep(0.1)
-        self.gate.set()
-        for t in threads:
-            t.join(10)
+        with mock.patch.object(board, "PROBE_SECONDS", 10):
+            threads[0].start()
+            while self.root not in board._live:
+                time.sleep(0.01)
+            threads[1].start()  # the first one's probe is still waiting on the disk
+            time.sleep(0.1)
+            self.gate.set()
+            for t in threads:
+                t.join(15)
         self.assertEqual(answers, [True, True])
 
     def test_a_late_answer_counts_when_it_arrives(self):

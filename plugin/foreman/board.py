@@ -1391,7 +1391,7 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
     """The second model's review of the pull request's exact head, from the store when the same diff was reviewed
     by the same reviewer, else run now. {"pre": lines to show first, "notes": lines for the question, "unreviewed":
     why the review could not run or "", "refuse": lines when verified BLOCKING findings refuse the merge}."""
-    from . import review
+    from . import pipeline, review
     out = {"pre": [], "notes": [], "unreviewed": "", "refuse": None, "refuse_detail": ""}
     try:
         rec = review.run_review(str(number), keys, platform, where=root, pr_view=v)
@@ -1451,6 +1451,8 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         notes.append("  ... and %d more (`/foreman review %d`)" % (len(rec["findings"]) - 4, number))
     if rec.get("dropped_unverified"):
         notes.append("  %d finding(s) dropped: their quote is not in the diff" % rec["dropped_unverified"])
+    if pipeline.unquoted_concerns(rec):
+        notes.append("  %s (`/foreman review %d`)" % (pipeline.unquoted_concerns(rec), number))
     cov = rec.get("coverage") or {}
     if cov and not cov.get("complete", True):
         notes.append("  partly reviewed: %s" % trim(cov.get("note"), WIDTH - 20))
