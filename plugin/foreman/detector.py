@@ -750,6 +750,14 @@ def message_secrets(messages: Iterable[tuple], deadline: Optional[float] = None)
     return found
 
 
+_COMMIT_MESSAGE = re.compile(r"^commit [0-9a-f]+ message$")
+
+
+def in_commit_message(f: Finding) -> bool:
+    """A secret ``_range_messages`` showed: its place is a commit's message, not a file."""
+    return bool(_COMMIT_MESSAGE.match(f.file or ""))
+
+
 def _range_messages(repo: "Repo", rev_range: str) -> list:
     """(``commit <short id> message``, its message) for each commit of ``rev_range``. Records end with a NUL
     (``-z``), which a git message cannot hold, so no message text can split one."""
@@ -1401,13 +1409,18 @@ class Repo:
         self.root = root
         self.deadline = deadline if deadline is not None else (time.monotonic() + budget if budget else None)
         self._empty_tree = None
+        self.timed_out = ""  # the first git call that ran out of time: ``try_git`` answers None to that too
+
+    def _timeout(self, message: str) -> "GitTimeout":
+        self.timed_out = self.timed_out or message
+        return GitTimeout(message)
 
     def git(self, *args: str, ok_codes=(0,), stdin: bytes = b"") -> str:
         timeout = None
         if self.deadline is not None:
             timeout = self.deadline - time.monotonic()
             if timeout <= 0:
-                raise GitTimeout("time budget exhausted before `git %s`" % args[0])
+                raise self._timeout("time budget exhausted before `git %s`" % args[0])
         env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
         kwargs = {}
         if os.name == "nt":
@@ -1420,7 +1433,7 @@ class Repo:
                                cwd=self.root, input=stdin,
                                capture_output=True, timeout=timeout, env=env, **kwargs)
         except subprocess.TimeoutExpired:
-            raise GitTimeout("`git %s` timed out" % args[0])
+            raise self._timeout("`git %s` timed out" % args[0])
         except OSError as e:
             raise GitError("cannot run git: %s" % e)
         if r.returncode not in ok_codes:
@@ -1460,23 +1473,56 @@ class Repo:
         """(merge-base sha, label) with the remote's default branch; falls back to a local main/master, unless
         ``remote_only`` (a local branch is the agent's to move). (None, None) when there is no base: a repository
         with no remote and no main branch, or no commits; with ``remote_only``, also one whose remotes have no
-        HEAD, ``main`` or ``master`` this clone knows."""
+        HEAD, ``main`` or ``master`` this clone knows.
+
+        In a fork (``gh repo fork`` names the fork ``origin`` and its parent ``upstream``) a branch leaves from the
+        parent's default branch while the fork's own is behind: the later of the two places counts, or the parent's
+        commits in between would read as the branch's."""
         remotes = (self.try_git("remote") or "").split()
         remotes.sort(key=lambda r: r != "origin")
-        candidates = []
-        for remote in remotes:
+
+        def first(refs):
+            for ref in refs:
+                sha = self.try_git("merge-base", head, ref)
+                if sha:
+                    return sha, ref
+            return None, None
+
+        def defaults(remote):
             head_ref = self.try_git("symbolic-ref", "-q", "refs/remotes/%s/HEAD" % remote)
-            if head_ref:
-                candidates.append(head_ref)
-            candidates += ["refs/remotes/%s/main" % remote, "refs/remotes/%s/master" % remote]
-        if not remote_only:
-            candidates += ["refs/heads/main", "refs/heads/master"]
-        for ref in candidates:
+            return ([head_ref] if head_ref else []) + ["refs/remotes/%s/main" % remote, "refs/remotes/%s/master" % remote]
+        sha, ref = first(r for remote in remotes for r in defaults(remote))
+        parent = self.parent_remote(remotes) if sha else None
+        if parent and not ref.startswith("refs/remotes/%s/" % parent):
+            other = first(defaults(parent))[1]
+            if other:
+                sha, ref = self.nearest_base(head, [ref, other])
+        if not sha and not remote_only:
+            sha, ref = first(["refs/heads/main", "refs/heads/master"])
+        return (sha, ref.replace("refs/remotes/", "").replace("refs/heads/", "")) if sha else (None, None)
+
+    def parent_remote(self, remotes: Optional[list] = None) -> Optional[str]:
+        """The remote of the repository this one's ``origin`` was forked from: ``upstream``, or the one gh notes as
+        the base (``remote.<name>.gh-resolved``). Any other remote (a backup, a deploy target) is not a base: what
+        was pushed there was not merged anywhere."""
+        remotes = remotes if remotes is not None else (self.try_git("remote") or "").split()
+        if len(remotes) < 2:
+            return None
+        if "upstream" in remotes:
+            return "upstream"
+        return next((r for r in remotes if r != "origin"
+                     and self.try_git("config", "--get", "remote.%s.gh-resolved" % r) == "base"), None)
+
+    def nearest_base(self, head: str, refs: list) -> tuple:
+        """(merge-base, ref) of the ref ``head`` left last: the one whose merge-base descends from the others'; the
+        first on a tie or when neither descends from the other. (None, None) when none shares a commit."""
+        best, best_ref = None, None
+        for ref in refs:
             sha = self.try_git("merge-base", head, ref)
-            if sha:
-                label = ref.replace("refs/remotes/", "").replace("refs/heads/", "")
-                return sha, label
-        return None, None
+            if sha and (best is None or (sha != best and self.try_git("merge-base", "--is-ancestor", best, sha)
+                                         is not None)):
+                best, best_ref = sha, ref
+        return best, best_ref
 
 
 def find_repo(path: str, deadline: Optional[float] = None) -> Optional[str]:
