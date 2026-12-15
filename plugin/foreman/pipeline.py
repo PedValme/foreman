@@ -520,8 +520,9 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
         s.update(status=status, detail=_one_line(detail, 200), model=model, at=at)
         # The same stored review recorded again for this head (the review tool, then the finish loop reading it
         # back; a turn that ended without changing the diff) adds no event: the line already says it. A review
-        # that could not run is always recorded (each try is news), and so is a bounce counted now.
-        seen = "%s|%s|%s" % (key, status, item.get("head") or "")
+        # that could not run is always recorded (each try is news), and so is a bounce counted now. A person's
+        # `--fresh` is another review of the same diff: its own time tells it apart.
+        seen = "%s|%s|%s|%s" % (key, status, item.get("head") or "", record.get("time") or "")
         again = bool(key) and status in ("pass", "notes", "fail") and meta["last_review"].get(item["id"]) == seen
         meta["last_review"][item["id"]] = seen
         counted_now = []

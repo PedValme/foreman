@@ -33,7 +33,7 @@ def _finding_lines(findings: list) -> list:
     out = []
     for f in findings[:MAX_LISTED]:
         where = "%s:%d" % (f.get("file"), f["line"]) if f.get("line") else str(f.get("file"))
-        out.append("- [%s] %s - %s" % (f.get("severity"), where, f.get("title")))
+        out.append("- [%s] %s - %s" % (f.get("severity"), review._one_line(where), f.get("title")))
         if f.get("why"):
             out.append("  Why: %s" % f["why"])
         if f.get("fix"):
