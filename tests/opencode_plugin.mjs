@@ -164,13 +164,17 @@ if (scenario === "gate") {
   out.shellDelays = delays.length
   await tool("shell", { command: "ls" })
   out.shellDelay = delays[delays.length - 1]
-  out.unknown = await command("reviewer p/m")                  // the person's choice, saved in the state directory
+  // The person's choice is saved from the TUI part, which says somebody is attending; this server command cannot.
+  const choose = (args) => module.ask({ event: "command", args, cwd: repo, session: "s1", attended: true })
+  out.unknown = await command("reviewer p/m")
   out.unknownDelay = delays[delays.length - 1]
+  out.notSaved = (await command("reviewer")).error
+  await choose("reviewer p/m")
   out.unknownShown = (await command("reviewer")).error
   sessionModel = { providerID: "p", id: "m" }
   out.sameShown = (await command("reviewer")).error
   sessionModel = { providerID: "p", id: "m", variant: "high" }
-  out.variantShown = (await command("reviewer p/m#high")).error
+  out.variantShown = (await choose("reviewer p/m#high")).reply
   out.variantAgain = (await command("reviewer")).error
   sessionModel = undefined                                     // the record says nothing: the latest answer does
   answerModel = { providerID: "p", id: "m", variant: "high" }

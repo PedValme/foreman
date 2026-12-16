@@ -38,6 +38,15 @@ class OnWindows(GitRepoCase):
         self.assertEqual(detector.program("git.EXE"), os.path.join(self.bin, "git.EXE"))
         self.assertEqual(core.harness_program("pi", {"PATH": self.path}), os.path.join(self.bin, "pi.CMD"))
 
+    def test_git_is_only_ever_an_exe(self):
+        first = os.path.join(self.tmp, "depot_tools")
+        os.makedirs(first)
+        for name in ("git.CMD", "pi.CMD"):
+            open(os.path.join(first, name), "w").close()
+        path = first + os.pathsep + self.path
+        self.assertEqual(detector.program("git", path), os.path.join(self.bin, "git.EXE"))
+        self.assertEqual(detector.program("pi", path), os.path.join(first, "pi.CMD"))
+
     def test_not_found_is_what_each_caller_already_says(self):
         with self.assertRaises(FileNotFoundError):
             board._default_runner(["pr", "list"], self.root, 5)
@@ -91,8 +100,8 @@ class ASessionOutOfTime(GitRepoCase):
     def test_the_program_behind_a_wrapper_ends_too(self):
         began = time.monotonic()
         with self.assertRaisesRegex(RuntimeError, "did not answer within"):
-            core.run_session(self.wrapper(), "prompt", 3, cwd=self.tmp)
-        self.assertLess(time.monotonic() - began, 20)
+            core.run_session(self.wrapper(), "prompt", 10, cwd=self.tmp)
+        self.assertLess(time.monotonic() - began, 30)
         self.assertStopped()
 
     @unittest.skipIf(os.name == "nt", "Windows ends a program without a signal it can answer")

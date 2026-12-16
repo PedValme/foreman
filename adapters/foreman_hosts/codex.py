@@ -69,7 +69,8 @@ def _reads_settings(prog: str, words: list, cwd: str, homes: tuple) -> bool:
     if prog != "cp" or len(operands) < 2 or not all(re.match(r"^-[afprRv]+$", w) for w in plain[1:] if w not in operands):
         return False
     to = operands[-1]
-    if not re.match(r"/|~/|[A-Za-z]:[/\\]", to):  # a relative name or a variable: where it is, is not known here
+    # a relative name, a variable or a pattern: where it is, is not known here
+    if not re.match(r"/|~/|[A-Za-z]:[/\\]", to) or re.search(r"[$`*?{\[]", to):
         return False
     full = gate._resolve(cwd or os.sep, to)
     return not any(_SETTINGS.search(p) or any(h.is_file(p) for h in homes)
@@ -80,13 +81,16 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
     """A command that turns Foreman off in Codex: Codex's hooks feature switched off (`codex features disable
     hooks`, a `codex --disable hooks` session), Foreman's plugin removed, or Codex's settings rewritten to drop or
     disable its hooks. Each simple command on its own; one that only reads (`cat`, `grep`) is not one."""
-    entered = [h for h in homes if h.entered(command) or h.contains(cwd)]  # `cd ~/.codex && sed … config.toml`
+    entered = [h for h in homes if h.entered(command, cwd) or h.contains(cwd)]  # `cd ~/.codex && sed … config.toml`
+
+    def settings(path: str) -> bool:
+        return _is_config(path) or any(h.is_file(path) for h in homes)
     for prog, words in core.programs(command):
         text = " ".join(words)
         if prog in CLI and (_FEATURE_OFF.search(text) or (_PLUGIN_REMOVE.search(text) and _FOREMAN.search(text))):
             return True
         # git that records a path or a message edits no settings
-        if core.git_records(words) if prog == "git" else core.only_reads(prog, words):
+        if core.git_records(words, command, cwd, settings) if prog == "git" else core.only_reads(prog, words):
             continue
         if not entered and _reads_settings(prog, words, cwd, homes):
             continue
@@ -94,7 +98,8 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
             return True
         if entered and _FOREMAN.search(text):  # inside the home: `rm -rf cache/foreman-gate/…`
             return True
-        if (any(h.named_in(text) for h in homes) or any(h.names_bare(text) for h in entered)) and (
+        if (any(h.named_in(text) or h.reached(words, command, cwd) for h in homes)
+                or any(h.names_bare(text) for h in entered)) and (
                 _HOOKS_WORD.search(text) or _FOREMAN.search(text)):
             return True  # in a home CODEX_HOME moved, or a bare file name after a `cd` into a home
         if _PLUGINS_DIR.search(text) and _FOREMAN.search(text):

@@ -119,6 +119,7 @@ of `examples/cart` with the link above:
   command cannot tell who sent it, so it never counts as a person there, with one exception: `/foreman allow <id>`
   first asks you through OpenCode's permission prompt, and the finding is allowed only when that is approved (seen in
   the TUI before the TUI part existed: approve allowed it, reject did not). `use` prints the list and what to type,
+  `reviewer` shows who reviews but does not change it (that is for the TUI part; tested, not seen in a session),
   and `merge` and `reject` answer "nobody is attending" (seen in the TUI with the file install: `/foreman merge 7`).
 
 ## Your command in the TUI (the TUI part)
@@ -170,7 +171,8 @@ terminal, a plugin the agent plants):
 code, gives it the diff and checks that every finding it returns quotes a line of that diff. It is advisory: it
 grants, merges and unblocks nothing. The same diff by the same reviewer is never sent twice (`--fresh` asks again).
 Who reviews is yours: `/foreman reviewer [model]` (`default` to go back), a model as `opencode models` lists it,
-`provider/model`.
+`provider/model`. Choosing it, or turning the review at the end of every turn on or off, needs you at the TUI with
+Foreman's TUI part; through the server command (the apps, the HTTP API) `/foreman reviewer` only shows it.
 
 - **A variant is part of the model.** OpenCode has no effort setting. A model may have variants (named options,
   usually a reasoning level or a thinking budget), written `provider/model#variant`, and the names belong to each
@@ -248,8 +250,8 @@ Who reviews is yours: `/foreman reviewer [model]` (`default` to go back), a mode
   before the TUI part (a planted server plugin could do the same); the required check in CI stays the independent
   control.
 - **The desktop and web apps are not covered by the TUI part** (read, not seen). OpenCode's desktop app has its own
-  plugin kind, not used here, so there `/foreman` is the server command: merge and reject answer "nobody is
-  attending", and allowing a finding goes through the permission prompt.
+  plugin kind, not used here, so there `/foreman` is the server command: merge, reject and a change of the reviewer
+  answer "nobody is attending", and allowing a finding goes through the permission prompt.
 - **With OpenCode's background service, the agent's shell can reach the server** (read in the source, not seen).
   Without `--standalone`, OpenCode runs a background service whose password is kept in a file of the user's, and
   `opencode api` (OpenCode's own command for HTTP requests to it) reads it. From the agent's shell that can answer a
@@ -280,6 +282,8 @@ Who reviews is yours: `/foreman reviewer [model]` (`default` to go back), a mode
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
   reviewed when you ask.
+- **After a turn you interrupted** (or typed into), the next one also checks what that one left, and what you changed
+  yourself in between may be taken for the agent's.
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
   (`examples/foreman-check.yml`). Foreman's plugin files and state are files: the dialect refuses the plain attempts
   to remove or rewrite them (`opencode plugin remove foreman`, `"-foreman"` or `"-*"` written to `opencode.json` or

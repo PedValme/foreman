@@ -176,6 +176,8 @@ Limits in Codex:
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
   reviewed when you ask.
+- **After a turn you interrupted** (or typed into), the next one also checks what that one left, and what you changed
+  yourself in between may be taken for the agent's.
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
   (`examples/foreman-check.yml`). Codex's own documentation calls hooks "a useful guardrail, not a complete
   enforcement boundary".

@@ -1349,7 +1349,10 @@ def program(name: str, path: Optional[str] = None) -> str:
     absolute folders (``path``, or this process's), and FileNotFoundError when none has it. Elsewhere, the name."""
     if os.name != "nt":
         return name
-    return _windows_program(name, os.environ.get("PATH", "") if path is None else path, os.environ.get("PATHEXT", ""))
+    # git.exe only: a git.bat (some tool sets ship one) goes through cmd.exe, which would read a branch's or a file's
+    # name as more than an argument
+    pathext = ".EXE" if name == "git" else os.environ.get("PATHEXT", "")
+    return _windows_program(name, os.environ.get("PATH", "") if path is None else path, pathext)
 
 
 @functools.lru_cache(maxsize=64)  # a program not found is not remembered: it may be installed later

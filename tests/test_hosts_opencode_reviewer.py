@@ -176,7 +176,7 @@ class FreshSession(OpenCodeCase):
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
-            request = {"event": "command", "args": "reviewer p/m", "cwd": self.root}
+            request = {"event": "command", "args": "reviewer p/m", "cwd": self.root, "attended": True}
             self.assertIn("reviewer set", neutral.answer(opencode.host(request), request)["reply"].lower())
             request = {"event": "command", "args": "review", "cwd": self.root, "model": "p/m"}
             reply = neutral.answer(opencode.host(request), request)["reply"]
@@ -202,7 +202,7 @@ class FreshSession(OpenCodeCase):
         self.assertIn("/foreman reviewer", reply)
         shown = self.ask("command", args="reviewer")["reply"]
         self.assertIn("Effort levels: none in OpenCode", shown)
-        self.assertIn("effort", self.ask("command", args="reviewer p/m high")["reply"])  # not an OpenCode level
+        self.assertIn("effort", self.ask("command", args="reviewer p/m high", attended=True)["reply"])  # not an OpenCode level
 
 
 

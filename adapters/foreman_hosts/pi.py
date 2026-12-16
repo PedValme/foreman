@@ -67,7 +67,8 @@ def _switches_off(env):
                 if verbs and verbs[0] == "config":  # pi's own screen for switching extensions on and off
                     return True
             # git that records a path or a message edits no settings
-            if core.git_records(words) if prog == "git" else core.only_reads(prog, words):
+            if core.git_records(words, command, cwd, lambda p: _is_settings(p, env)) if prog == "git" \
+                    else core.only_reads(prog, words):
                 continue
             if _is_settings(text, env) and (_FOREMAN.search(text) or _RESOURCES.search(text)):
                 return True

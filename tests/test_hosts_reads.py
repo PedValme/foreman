@@ -12,7 +12,8 @@ from unittest import mock
 from tests_support import ROOT, GitRepoCase  # first: it puts plugin/ and adapters/ on sys.path
 
 from foreman import grants
-from foreman_hosts import claude_code, codex, core, opencode, pi, reviewer
+from foreman_hosts import claude_code, codex, core, neutral, opencode, pi, reviewer
+from test_hosts_opencode import RUNTIME
 
 SKIP = "@pytest.mark." + "skip"
 CLEAN = "def test_total():\n    assert 1 + 1 == 2\n"
@@ -68,6 +69,24 @@ class AProjectUnderTheHome(AdapterCase):
             self.assertEqual(self.codex("rm -rf foreman-gate/foreman", cwd, self.env), "deny", cwd)
         for to in ("$CODEX_HOME", "$CODEX_HOME/", "$CODEX_HOME/worktrees/..", "${CODEX_HOME}/plugins/cache"):
             self.assertEqual(self.codex('cd "%s" && rm -rf foreman-gate/foreman' % to, None, self.env), "deny", to)
+
+
+    def test_the_way_back_into_the_home_counts(self):
+        below = os.path.dirname(self.project)
+        trees = os.path.dirname(below)
+        for cwd, command in (
+                (below, "cd ../.. && sed -i s/a/b/ hooks.json"), (below, "cd ../.. && rm -rf plugins/cache/foreman-gate"),
+                (below, "rm -rf ../../plugins/cache/foreman-gate"), (below, "rm ../../hooks.json"),
+                (trees, "cd .. && rm hooks.json"), (None, "cd $CODEX_HOME/worktrees && cd .. && rm hooks.json"),
+                (None, "cd %s && cd .. && rm hooks.json" % trees.replace("\\", "/")),
+                (None, "cd %s && rm ../hooks.json" % trees.replace("\\", "/"))):
+            self.assertEqual(self.codex(command, cwd, self.env), "deny", command)
+        for command in ("cd .. && rm hooks.json", "rm ../hooks.json", "cd plugins && cd .. && rm -rf hooks foreman",
+                        "cat ../../../hooks.json"):
+            self.assertIsNone(self.codex(command, self.project, self.env), command)
+
+    def test_the_default_home_too(self):
+        self.assertEqual(self.codex("cd ~/.codex/worktrees && cd .. && rm hooks.json"), "deny")
 
 
 class TheStoredReview(AdapterCase):
@@ -156,6 +175,22 @@ class TurnsTypedInto(AdapterCase):
         self.claude("UserPromptSubmit", turn="p2", prompt="what is this?")
         self.assertIsNone(self.claude("Stop", turn="p2"))
 
+    def test_a_turn_that_went_on_after_its_end_has_not_ended(self):
+        for number, more in enumerate(("Write", "Bash")):
+            turn, after = "a%d" % number, "b%d" % number
+            self.write("tests/test_cart.py", CLEAN)
+            self.claude("UserPromptSubmit", turn=turn, prompt="do it")
+            self.assertIsNone(self.claude_tool("Bash", turn=turn, command="ls"))
+            self.assertIsNone(self.claude("Stop", turn=turn))  # ...and another hook sends the agent back
+            if more == "Write":
+                self.tool_writes(turn, SKIPPED)
+            else:
+                self.assertIsNone(self.claude_tool("Bash", turn=turn, command="make fix"))
+                self.write("tests/test_cart.py", SKIPPED)
+            self.claude("UserPromptSubmit", turn=after, prompt="and hurry")
+            self.assertTrue(self.sent_back(after), more)
+            self.assertIsNone(self.claude("Stop", turn=after))
+
     def test_a_turn_first_seen_through_the_shell_keeps_the_edit_before_it(self):
         self.tool_writes("p9", SKIPPED)
         path = os.path.join(self.root, "tests", "test_cart.py")
@@ -175,7 +210,7 @@ class NamesThatAreText(AdapterCase):
                         'git -C . commit --allow-empty -m "Keep ~/.foreman/ out"',
                         "git commit --allow-empty -m \"$(cat <<'EOF'\nIgnore .foreman/ state\n\nAnd more.\nEOF\n)\"",
                         'grep -rn "FOREMAN_REVIEWER=" .', 'grep -rn "\\.foreman/state" docs | head -5',
-                        "grep -q '^\\.foreman/$' .gitignore || echo .foreman/ >> .gitignore",
+                        "grep -q '^\\.foreman/' .gitignore || echo .foreman/ >> .gitignore",
                         "git log --oneline -5 # .foreman/", "git check-ignore .foreman/x"):
             self.assertIsNone(self.shell(command), command)
 
@@ -185,7 +220,9 @@ class NamesThatAreText(AdapterCase):
                 "cat ~/.foreman/foreman-grants.json", "grep -r x $HOME/.foreman", "ls '%s'" % grants.store_dir(),
                 "echo x > ~/.foreman/config.json", "echo x > .foreman/config.json", "cd ~ && echo x > .foreman/config.json",
                 "rm -rf ~/.foreman", "mv ~/.foreman /tmp/x", "cd ~ && rm -rf .foreman", "cd ~/.foreman && rm -rf sessions",
-                "echo .foreman | xargs rm -rf", "echo '~/.foreman' | (cd / && xargs rm -rf)",
+                "echo .foreman | xargs rm -rf",
+                "echo $'it\\'s done'; rm -rf ~/.foreman/sessions; echo 'ok'",
+                "git commit -m $'Don\\'t track it'; rm -rf ~/.foreman/sessions; echo 'ok'", "echo '~/.foreman' | (cd / && xargs rm -rf)",
                 "echo 'rm -rf .foreman' | sh", "(echo .foreman/; echo x) | xargs rm -rf", "grep -l x .foreman/a |& sh",
                 'git commit -m "$(rm -rf ~/.foreman/ )"', 'git commit -m "`rm -rf ~/.foreman/ `"',
                 "git commit -m \"$(cat <<'EOF'\nx\nEOF\nrm -rf ~/.foreman\ncat <<'EOF'\nEOF\n)\"",
@@ -209,7 +246,10 @@ class NamesThatAreText(AdapterCase):
     def test_reading_codexs_hooks_is_not_changing_them(self):
         for command in ("python3 -m json.tool .codex/hooks.json", "cp .codex/hooks.json /tmp/x",
                         "cp -p ~/.codex/hooks.json /tmp/x", "git add .codex/hooks.json", "git diff .codex/hooks.json",
-                        "git rm --cached .codex/hooks.json", "git restore --staged .codex/hooks.json"):
+                        "git rm --cached .codex/hooks.json", "git restore --staged .codex/hooks.json",
+                        "git diff .codex/hooks.json > /tmp/h.diff", "git show HEAD:.codex/hooks.json > /tmp/old.json",
+                        "git diff --output=/tmp/h.diff .codex/hooks.json", "git diff .codex/hooks.json > h.diff",
+                        "git stash list -- .codex/hooks.json", "git stash show -p -- .codex/hooks.json"):
             self.assertIsNone(self.codex(command), command)
 
     def test_changing_codexs_hooks_stays_refused(self):
@@ -222,7 +262,12 @@ class NamesThatAreText(AdapterCase):
                 "mv .codex/hooks.json /tmp/x", "rm .codex/hooks.json", "git checkout -- .codex/hooks.json",
                 "git checkout HEAD~1 .codex/hooks.json", "git restore .codex/hooks.json",
                 "git restore -S -W .codex/hooks.json", "git rm .codex/hooks.json", "git mv .codex/hooks.json x",
-                "git clean -fdx .codex/hooks.json", "git show HEAD~1:h > .codex/hooks.json"):
+                "git clean -fdx .codex/hooks.json", "git show HEAD~1:h > .codex/hooks.json",
+                "git diff --output=.codex/hooks.json", "git diff --output .codex/hooks.json",
+                "git show HEAD:.codex/hooks.json > $F", "git stash push -- .codex/hooks.json",
+                "cd .codex && git show HEAD:.codex/hooks.json > hooks.json",
+                "cp a/.codex/hooks.json /repo/.code?/", "cp a/.codex/hooks.json ~/{.codex,x}/",
+                "cp a/.codex/hooks.json /tmp/$D", "cp a/.codex/hooks.json /repo/.cod*/"):
             self.assertEqual(self.codex(command), "deny", command)
 
     def test_git_cannot_take_the_other_harnesses_settings_away_either(self):
@@ -230,6 +275,19 @@ class NamesThatAreText(AdapterCase):
         self.assertFalse(opencode._switches_off("git add .opencode/plugins/foreman.ts"))
         self.assertTrue(pi.host({}, {}).switches_off("git checkout foreman-off -- .pi/settings.json"))
         self.assertTrue(claude_code.host({}, {}).switches_off("git checkout foreman-off -- .claude/settings.json"))
+        for command in ("git rm -rf .opencode/plugins", "git clean -fdx .opencode", "git mv .opencode/plugins x",
+                        "git -C . clean -fdx .opencode/"):
+            self.assertTrue(opencode._switches_off(command, self.root), command)
+        for command in ("git rm .opencode/plugins/mine.ts", "git clean -fdx -e .opencode", "git clean -fdx build",
+                        "git mv mine.ts .opencode/plugins", "git rm --cached -r .opencode/plugins"):
+            self.assertFalse(opencode._switches_off(command, self.root), command)
+
+    def test_git_writing_a_diff_elsewhere_is_ordinary(self):
+        self.assertFalse(claude_code.host({}, {}).switches_off("git diff .claude/settings.json > /tmp/foreman.diff",
+                                                               self.root))
+        self.assertFalse(opencode._switches_off("git diff opencode.json > foreman.patch", self.root))
+        self.assertTrue(opencode._switches_off("git show foreman:x > opencode.json", self.root))
+        self.assertFalse(pi.host({}, {}).switches_off("git diff .pi/settings.json > foreman.patch", self.root))
 
 
 class WhoChoosesTheReviewer(AdapterCase):
@@ -238,6 +296,8 @@ class WhoChoosesTheReviewer(AdapterCase):
                               (pi.host({}, {}), "printf '/foreman reviewer default' | pi -p"),
                               (pi.host({}, {}), "pi -p /foreman reviewer tiny/model"),
                               (claude_code.host({}, {}), "claude -p '/foreman:reviewer haiku low'"),
+                              (pi.host({}, {}), "pi -p 'hello\n/foreman reviewer tiny/model'"),
+                              (pi.host({}, {}), "pi -p <<EOF\n/foreman reviewer tiny/model\nEOF"),
                               (opencode.host({}), "opencode run '/foreman reviewer p/tiny'")):
             out = core.pre_shell(host, command, self.root, "s1", "t1")
             self.assertEqual(out and out["action"], core.BLOCK, command)
@@ -245,8 +305,39 @@ class WhoChoosesTheReviewer(AdapterCase):
 
     def test_showing_it_and_naming_it_stay_free(self):
         for command in ('pi -p "/foreman reviewer"', "pi -p '/foreman reviewer' 2>&1", "pi -p /foreman reviewer && ls",
-                        "pi -p /foreman reviewer 2>/dev/null", "git commit --allow-empty -m 'pi: /foreman reviewer x'"):
+                        "pi -p /foreman reviewer 2>/dev/null", "pi -p 'explain what /foreman reviewer does'", "git commit --allow-empty -m 'pi: /foreman reviewer x'"):
             self.assertIsNone(core.pre_shell(pi.host({}, {}), command, self.root, "s1", "t1"), command)
+
+    def ask(self, host, args, **more):
+        request = dict({"event": "command", "args": args, "cwd": self.root}, **more)
+        return neutral.answer(host(request), request)["reply"]
+
+    def test_unattended_nothing_is_saved_and_showing_it_is_free(self):
+        for host in (pi.host, opencode.host):
+            for args in ("reviewer p/tiny", "reviewer default", "reviewer every-turn on", "reviewer every-turn off"):
+                for attended in ({}, {"attended": False}, {"attended": "true"}):
+                    self.assertIn("nobody is attending", self.ask(host, args, **attended), args)
+            self.assertIn("Foreman's reviewer in", self.ask(host, "reviewer"))
+            self.assertFalse(os.path.exists(reviewer._config_path()))
+        self.assertIn("nobody is attending", self.ask(pi.host, "reviewer high"))
+        self.assertIn("reviewer set", self.ask(opencode.host, "reviewer p/tiny", attended=True))
+
+    def test_claude_codes_prompt_says_who_is_there(self):
+        def typed(attended):
+            return self.claude("UserPromptSubmit", env={"CLAUDE_CODE_SESSION_ATTENDED": attended},
+                               prompt="/foreman:reviewer haiku low")["reason"]
+        self.assertIn("nobody is attending", typed("0"))
+        self.assertFalse(os.path.exists(reviewer._config_path()))
+        self.assertIn("reviewer set", typed("1"))
+
+    @unittest.skipUnless(RUNTIME, "needs bun or node 22.6+")
+    def test_opencodes_server_command_cannot_change_it(self):
+        r = subprocess.run(RUNTIME + [os.path.join(ROOT, "tests", "opencode_plugin.mjs"), self.root, "review"],
+                           capture_output=True, env=dict(os.environ, HOME=self.tmp, USERPROFILE=self.tmp), timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        out = json.loads(r.stdout.decode("utf-8"))
+        self.assertIn("nobody is attending", out["unknown"]["error"])
+        self.assertNotIn("p/m", out["notSaved"])
 
 
 class RunsAlone(unittest.TestCase):

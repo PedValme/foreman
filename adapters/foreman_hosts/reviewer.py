@@ -479,6 +479,12 @@ def configure(host: core.Host, args: str) -> str:
         lines[0] = lines[0].replace("Reviewer: ", "Foreman's reviewer in %s: " % host.label, 1)
         return "\n".join(lines + ["Effort levels: %s. `%s default` goes back to the default."
                                   % (levels, host.person("reviewer")), when(host)])
+    # The person picks (rule 25), as they allow (rule 24). A harness that cannot tell who is there (Codex) answers
+    # this command itself and never comes here with a change.
+    if host.attended is not core._never and not host.attended() and [w.lower() for w in words] != [EACH_TURN]:
+        return ("Foreman: choosing who reviews and when needs a person at the session, and nobody is attending this "
+                "one. Nothing was changed. Type `%s` in %s." % (host.person("reviewer " + " ".join(words)[:80]),
+                                                               core.attend_here(host)))
     if words[0].lower() == EACH_TURN:
         if not host.turn_review:
             return ("Foreman: the review at the end of every turn is not available in %s yet: its end-of-turn hook "

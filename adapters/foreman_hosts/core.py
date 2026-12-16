@@ -192,7 +192,7 @@ _STATE_DIR = re.compile(r"(?:^|[\s\"'=:/\\~])\.foreman(?=$|[/\\\s\"'])")
 _ALLOW_WORDS = re.compile(r"(?i)\bforeman\W{1,3}allow\b")
 _WRITE_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:%s)\b" % "|".join(BOARD_WRITES))
 _EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W{1,3}reviewer\W{1,3}every-turn\b")
-_SET_REVIEWER_WORDS = re.compile(r"(?i)/foreman\W{1,3}reviewer[ \t]+(?!\d*[<>])[^\s\"'|&;)-]")  # with an argument: it sets
+_SETS_WHO = re.compile(r"(?im)(?:^|\\n)\s*/foreman(?::|\s)\s*reviewer[ \t]+\S")  # with an argument: it sets
 _PERSON_WHO = ("Foreman blocked this command: who reviews the agent's work is the user's decision, typed by them (%s). "
                "If another reviewer would be better, tell the user why.")
 _PERSON_WHEN = ("Foreman blocked this command: whether Foreman reviews at the end of every turn is the user's "
@@ -312,13 +312,39 @@ def only_reads(prog: str, words: list) -> bool:
 _GIT_REWRITES = {"checkout", "checkout-index", "restore", "rm", "mv", "clean", "stash", "apply"}
 
 
-def git_records(words: list) -> bool:
+def places(command: str, cwd: str, variables: Optional[dict] = None) -> list:
+    """The directories a command line runs in: ``cwd``, then where each `cd` in it leads."""
+    out = [cwd if cwd and os.path.isabs(cwd) else os.sep]
+    for prog, words in programs(command or ""):
+        if prog not in gate._CD or "-" in words[1:]:
+            continue
+        to = next((w for w in words[1:] if not w.startswith("-")), "~")
+        for name, value in (variables or {}).items():
+            for spelt in ("${%s}" % name, "$env:" + name, "$" + name, "%%%s%%" % name):
+                to = to.replace(spelt, value)
+        out.append(gate._resolve(out[-1], os.path.expandvars(to)))
+    return out
+
+
+def git_records(words: list, command: str, cwd: str, is_settings: Callable[[str], bool]) -> bool:
     """True for a git command that records or shows a file it names (`git add`, `git commit -m …`), False for one
-    that can write, move or delete it in the working tree (`git checkout -- .codex/hooks.json`, `git rm`, `git
-    show … > file`)."""
-    if gate._strip_redirs(words)[1]:
-        return False
+    that can write, move or delete it in the working tree (`git checkout -- .codex/hooks.json`, `git rm`), or whose
+    output goes to a settings file or to a path that cannot be placed (`> "$F"`)."""
+    targets = [t for r, t in zip(words, words[1:]) if isinstance(r, gate._Redir) and r[0] != "<" and "&" not in r]
+    for i, word in enumerate(words):
+        if re.match(r"--ou(?:t(?:p(?:ut?)?)?)?(?:=|$)", word):
+            targets.append(word.split("=", 1)[1] if "=" in word else "".join(words[i + 1:i + 2]))
+    ran_in = places(command, cwd) if targets else []
+    for target in targets:
+        if target.lower() in gate._HARMLESS_TARGETS:
+            continue
+        if re.search(r"[$`*?{\[]", target) or not (cwd or os.path.isabs(os.path.expanduser(target))):
+            return False
+        if any(is_settings(gate._resolve(place, target)) for place in ran_in):
+            return False
     _act, sub = gate._parse_git(words[1:], os.sep, False, True)
+    if sub == "stash" and words[words.index("stash") + 1:][:1] in (["list"], ["show"]):
+        return True
     if sub == "rm":
         return "--cached" in words
     if sub == "restore":
@@ -332,13 +358,11 @@ class MovedHome:
     (nothing matches) when the variable is unset, or relative: the harness resolves that from where it started,
     which a hook cannot know, and guarding the wrong folder would refuse a project's own files."""
 
-    _CD = ("cd", "pushd", "chdir", "set-location", "sl")
-
     def __init__(self, env, var: Optional[str], files: tuple, path: str = ""):
         home = path or (env or {}).get(var or "") or ""
         self.files = ()
         self.text = self.home = self.bare = None
-        self.root = ""
+        self.root, self.var = "", var
         home = os.path.expanduser(home.strip())
         if not home or not os.path.isabs(home):
             return
@@ -377,14 +401,30 @@ class MovedHome:
         """``text`` (one simple command) names one of those files or the plugins folder."""
         return bool(self.text and self.text.search(text or ""))
 
-    def entered(self, command: str) -> bool:
-        """``command`` moves into the home or its plugins folder (`cd "$CODEX_HOME/plugins" && …`), after which a
-        bare name is one of its."""
+    def entered(self, command: str, cwd: str = "") -> bool:
+        """``command``, run in ``cwd``, moves into the home or its plugins folder (`cd "$CODEX_HOME/plugins" && …`,
+        `cd ../..` from a project below it), after which a bare name is one of its."""
         if not self.home:
             return False
-        return any(prog in self._CD and any(self.home.match(posixpath.normpath(w.replace("\\", "/")))
+        return any(prog in gate._CD and any(self.home.match(posixpath.normpath(w.replace("\\", "/")))
                                             for w in words[1:])
-                   for prog, words in programs(command or ""))
+                   for prog, words in programs(command or "")) \
+            or any(self.contains(place) for place in self._places(command, cwd)[1:])
+
+    def _places(self, command: str, cwd: str) -> list:
+        return places(command, cwd, {self.var: self.root} if self.var else None)
+
+    def reached(self, words: list, command: str, cwd: str) -> bool:
+        """One of ``words`` climbs (`../../hooks.json`) to a settings file or into the plugins folder, from a place
+        ``command`` runs in."""
+        if not self.root:
+            return False
+        climbs = [w.split("=")[-1] for w in words if ".." in w]
+        for path in (gate._resolve(place, w) for place in (self._places(command, cwd) if climbs else ())
+                     for w in climbs):
+            if self.is_file(path) or (self.contains(path) and os.path.normcase(os.path.realpath(path)) != self.root):
+                return True
+        return False
 
     def contains(self, cwd: str) -> bool:
         """``cwd`` (where the shell command runs) is the home, or its plugins folder or inside that."""
@@ -409,6 +449,24 @@ def _person_only(host: Host, command: str, words=_ALLOW_WORDS) -> bool:
     if not host.cli or not words.search(command or ""):
         return False
     return any(prog in host.cli for prog, _words in programs(command))
+
+
+def _types_a_reviewer(host: Host, command: str) -> bool:
+    """The agent starting its own harness to choose who reviews (`pi -p "/foreman reviewer tiny/model"`): the command
+    at the start of a prompt or of a line, not a question that mentions it."""
+    if "reviewer" not in (command or "").lower():
+        return False
+    lines = programs(command)
+    if not any(prog in host.cli for prog, _words in lines):
+        return False
+    for _prog, words in lines:
+        words = gate._strip_redirs(words)[0]
+        for i, word in enumerate(words):
+            rest = [w for w in words[i:i + 3] if not w.startswith("-")]
+            if _SETS_WHO.search(word) or (word.lower().startswith("/foreman") and not re.search(r"\s", word)
+                                          and _SETS_WHO.search(" ".join(rest))):
+                return True
+    return False
 
 
 _PYTHON = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|py|hook\.py)$")
@@ -478,8 +536,9 @@ def _only_mentions(host: Host, command: str, cwd: str, names: Callable[[str], bo
     recording or showing (`git commit -m "Ignore .foreman/ state"`), or a program that prints (`echo .foreman/ >>
     .gitignore`, `grep -rn "FOREMAN_REVIEWER=" .`). False for a path to the state itself, a redirection into it,
     output piped to a program that could act on it, and whatever this reading cannot tell: a substitution, a
-    heredoc, an assignment, a wrapper, any other program."""
-    if _SUBSTITUTION.search(_LITERAL_TEXT.sub("", command)):
+    `$'…'` (a guard does not rest on reading its quotes right), a heredoc, an assignment, a wrapper, any other
+    program."""
+    if "$'" in command or _SUBSTITUTION.search(_LITERAL_TEXT.sub("", command)):
         return False
     here, ops, words, named_before = cwd or os.sep, "", [], False
     for token in gate.tokenize(command) + [gate._Op(";")]:
@@ -535,7 +594,7 @@ def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
         return {"action": BLOCK, "message": _PERSON_WRITES % host.person("merge <pr>")}
     if host.fresh_session is not None and _person_only(host, command, _EACH_TURN_WORDS):
         return {"action": BLOCK, "message": _PERSON_WHEN % host.person("reviewer every-turn on|off")}
-    if host.fresh_session is not None and _person_only(host, command, _SET_REVIEWER_WORDS):
+    if host.fresh_session is not None and _types_a_reviewer(host, command):
         return {"action": BLOCK, "message": _PERSON_WHO % host.person("reviewer <model> [effort]")}
     return None
 
@@ -725,7 +784,9 @@ def pre_patch(host: Host, patch, cwd: str = "", session: str = "", turn: str = "
 # files that went through pre_write and exist changed since the turn began, and, when the agent used the shell,
 # whether the repository it ran in looks different at the end (HEAD, and the size and time of every file git
 # reports as changed) from how it looked before the turn's first command there. A turn that only talked is
-# therefore never sent back, and a prompt costs no git call.
+# therefore not sent back, unless it follows one that never came to its end: that one's files and repositories are
+# still to be checked, and what the person changed there in between cannot be told from the agent's. A prompt costs
+# no git call.
 
 def _session_file(host: Host, session: str, suffix: str) -> Optional[str]:
     state = _state_dir()
@@ -954,8 +1015,17 @@ def run_session(argv: list, prompt: str, seconds: float, env=None, cwd: Optional
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 
 
+def _goes_on(host: Host, session: str, turn: str) -> None:
+    """The agent works on in a turn that had ended (another hook sent it back): it has not ended after all."""
+    state = _load(host, session)
+    if state.get("ended") is True and state.get("turn") == (turn or ""):
+        state["ended"] = False
+        _save(host, session, state)
+
+
 def _touch(host: Host, session: str, turn: str, path: str) -> None:
     """Remember that this turn wrote ``path``: one appended line, so parallel tool calls cannot lose each other's."""
+    _goes_on(host, session, turn)
     target = _session_file(host, session, ".touched")
     if not target:
         return
@@ -1080,6 +1150,7 @@ def _note_shell(host: Host, cwd: str, session: str, turn: str) -> None:
     if not session or not isinstance(cwd, str) or not cwd:
         return
     try:
+        _goes_on(host, session, turn)
         state = _load(host, session)
         if not state or state.get("turn") != (turn or ""):
             # a turn whose start this adapter did not see: when it began is not known, and a write may have come first

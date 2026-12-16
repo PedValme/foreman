@@ -154,12 +154,15 @@ next review passed.
 | | Claude Code | Codex | pi | OpenCode |
 |---|---|---|---|---|
 | You ask with | `/foreman:review` | `foreman review` | `/foreman review` | `/foreman review` |
-| You choose who reviews with | `/foreman:reviewer` | a file (not from a prompt) | `/foreman reviewer` | `/foreman reviewer` |
-| At the end of every turn | `/foreman:reviewer every-turn on` | the same file | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` |
+| You choose who reviews with | `/foreman:reviewer` | a file (not from a prompt) | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
+| At the end of every turn | `/foreman:reviewer every-turn on` | the same file | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
 | With nothing chosen | the default model, one effort level up once the session's effort is known | the session's model | the session's model, one thinking level up | the session's model |
 | Does the harness say which model wrote the code | no | yes | yes | yes |
 | The answer's form is held by | the harness (a schema) | the harness (a schema) | a seal made for that request | a seal made for that request |
 | What the session can still see | nothing of yours | your global instructions; a few tools with no switch | maybe your own appended system text | your global instructions; your MCP servers start |
+
+Changing who reviews, or when, needs you at the session, like allowing a finding: with nobody attending nothing is
+saved. Showing it works from anywhere.
 
 The review says, in every case, who reviewed and what Foreman does and does not know about it: it never calls the
 reviewer "the model that wrote the code" unless the harness named that model, and never "another model" at all.
@@ -236,6 +239,8 @@ Limits to know:
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
   reviewed when you ask.
+- **After a turn you interrupted** (or typed into), the next one also checks what that one left, and what you changed
+  yourself in between may be taken for the agent's.
 - Foreman's hooks and state are files. The adapter denies what names them (its installation, `~/.foreman`,
   `claude plugin disable foreman`, a settings write that disables hooks, also in a home moved with
   `CLAUDE_CONFIG_DIR` given as an absolute path, its entry point run by hand), which stops
