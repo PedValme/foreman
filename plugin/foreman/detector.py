@@ -188,7 +188,7 @@ class Finding:
     @property
     def location(self) -> str:
         """Where it is, to show: one line, whatever the author of the change put in a file's name."""
-        name = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", self.file or "") or "?"
+        name = printable(self.file) or "?"
         return "%s:%d" % (name, self.line) if self.line else name
 
     @property
@@ -200,6 +200,11 @@ class Finding:
         d["location"] = self.location
         d["id"] = self.short_id
         return d
+
+
+def printable(text: Optional[str]) -> str:
+    """Text that may carry a file's name, to print: no line break and no control character its author chose."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text or "")
 
 
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
@@ -244,7 +249,7 @@ def fingerprint(rule: str, path: str, content: str = "", following: str = "", ve
 def finding(rule: str, path: str, line: int, detail: str = "", allowed: bool = False, content: str = "",
             following: str = "", version: str = "") -> Finding:
     message, fix = FIXES[rule]
-    return Finding(rule, path or "", line, message + (" (%s)" % detail if detail else ""), fix, allowed=allowed,
+    return Finding(rule, path or "", line, message + (" (%s)" % printable(detail) if detail else ""), fix, allowed=allowed,
                    fingerprint=fingerprint(rule, path, content or detail, following, version))
 
 

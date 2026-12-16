@@ -141,7 +141,7 @@ def format_verdict(v: dict) -> str:
         lines += [_format_finding(d, with_id=True) for d in v["allowed_by_user"]]
     if v.get("errors"):
         lines.append("Could not inspect (do not treat this as clean; approve only after you have checked it yourself):")
-        lines += ["  " + e for e in v["errors"]]
+        lines += ["  " + detector.printable(e) for e in v["errors"]]
     if v.get("notes"):
         shown = "; ".join("%s: %s" % (n["location"], n["message"]) for n in v["notes"][:2])
         lines.append("SARIF: %d note(s), not blocking: %s%s" % (len(v["notes"]), shown,

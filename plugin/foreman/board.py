@@ -140,7 +140,7 @@ def gh_json(args: list, cwd: str, timeout: float = GH_TIMEOUT):
 # ─── Text helpers ────────────────────────────────────────────────────────────
 
 def trim(text, width: int) -> str:
-    one = " ".join(str(text or "").split())
+    one = " ".join(detector.printable(str(text or "")).split())
     return one if len(one) <= width else one[:max(1, width - 3)].rstrip() + "..."
 
 
@@ -801,7 +801,7 @@ def branch_verdict(root: str, branch: str, keys: tuple = ()) -> dict:
 
 def wrap(text: str, indent: str = "", first: str = "") -> str:
     """``text`` folded at the board's width: ``first`` starts the first line, ``indent`` the others."""
-    return textwrap.fill(" ".join(str(text).split()), width=WIDTH, initial_indent=first, subsequent_indent=indent,
+    return textwrap.fill(" ".join(detector.printable(str(text)).split()), width=WIDTH, initial_indent=first, subsequent_indent=indent,
                          break_long_words=False, break_on_hyphens=False)
 
 
