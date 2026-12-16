@@ -1384,14 +1384,17 @@ def _names_a_tag(repo: Repo, refspec: str) -> bool:
 _MAX_TAG_CHAIN = 8
 _MAX_ANNOTATION_BYTES = 1 << 20
 _SIGNATURE_START = re.compile(r"^-----BEGIN (PGP|SSH) SIGNATURE-----\s*$")
+_SIGNATURE_END = re.compile(r"^-----END (PGP|SSH) SIGNATURE-----\s*$")
 
 
 def _without_signature(lines: list) -> list:
-    """A tag message without its signature block, whose armoured text can match a secret's pattern."""
-    for i, line in enumerate(lines):
-        if _SIGNATURE_START.match(line):
-            return lines[:i]
-    return lines
+    """A tag message without the signature block git put at its end, whose armoured text can match a secret's
+    pattern. Any other block is the message's own text, and so is what follows it."""
+    start = next((i for i in range(len(lines) - 1, -1, -1) if _SIGNATURE_START.match(lines[i])), None)
+    if start is None:
+        return lines
+    end = next((i for i in range(start, len(lines)) if _SIGNATURE_END.match(lines[i])), len(lines))
+    return lines if any(line.strip() for line in lines[end + 1:]) else lines[:start]
 
 
 def _push_report(repo: Repo, act: Action, out: Outcome):

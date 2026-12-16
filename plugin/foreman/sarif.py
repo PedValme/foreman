@@ -209,17 +209,31 @@ def _tool_name(run: dict) -> str:
     return _one_line(name, 60).replace(" ", "-") if isinstance(name, str) and name.strip() else "unknown"
 
 
-def _rule_for(result: dict, rules: list) -> dict:
-    index = result.get("ruleIndex")
-    if not isinstance(index, int) or isinstance(index, bool):
-        index = _dict(result.get("rule")).get("index")
-    if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(rules):
-        return _dict(rules[index])
-    wanted = result.get("ruleId") or _dict(result.get("rule")).get("id")
-    for r in rules:
+def _index(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else -1
+
+
+def _rule_for(result: dict, rules: list, extensions: list = ()) -> dict:
+    """The rule of a result: in the driver's list, or in the extension its ``rule.toolComponent`` names (a tool's
+    rule packs; their severity was lost and the result read as a warning). An index is trusted only when the rule
+    there has the result's id; another rule's is the last resort."""
+    ref = _dict(result.get("rule"))
+    wanted = result.get("ruleId") or ref.get("id")
+    component = _dict(ref.get("toolComponent"))
+    where = _index(component.get("index"))
+    if where < 0 and component.get("name"):
+        where = next((i for i, e in enumerate(extensions) if _dict(e).get("name") == component["name"]), -1)
+    packs = [_list(_dict(e).get("rules")) for e in extensions]
+    first = packs[where] if 0 <= where < len(packs) else rules
+    index = _index(result.get("ruleIndex"))
+    index = index if index >= 0 else _index(ref.get("index"))
+    indexed = _dict(first[index]) if 0 <= index < len(first) else {}
+    if indexed and (not wanted or indexed.get("id") == wanted):
+        return indexed
+    for r in (r for pack in [first, rules] + packs for r in pack):
         if isinstance(r, dict) and wanted and r.get("id") == wanted:
             return r
-    return {}
+    return indexed
 
 
 def _read_json(path: str) -> dict:
@@ -267,6 +281,9 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
         run = _dict(run)
         tool = _tool_name(run)
         rules = _list(_dict(_dict(run.get("tool")).get("driver")).get("rules"))
+        extensions = _list(_dict(run.get("tool")).get("extensions"))
+        if any(_dict(i).get("executionSuccessful") is False for i in _list(run.get("invocations"))):
+            out.errors.append((name, "it is of a run that failed, as %s says in it (executionSuccessful: false)" % tool))
         for raw in _list(run.get("results")):
             seen += 1
             if seen % _DEADLINE_EVERY == 0:
@@ -276,7 +293,7 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
                 continue
             if result.get("kind") not in (None, "fail"):  # pass, review, open, informational, notApplicable
                 continue
-            rule = _rule_for(result, rules)
+            rule = _rule_for(result, rules, extensions)
             rule_id = next((x for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"), rule.get("id"))
                             if isinstance(x, str) and x.strip()), "unknown").strip()
             score, why = severity_of(result, rule)
@@ -326,6 +343,8 @@ def collect(paths, root: str = "", threshold: float = DEFAULT_THRESHOLD, newest:
             part = parse_file(path, root, threshold, label, changed, deadline)
             total.blockers += part.blockers
             total.notes += part.notes
+            for where, reason in part.errors:  # what it did find still counts
+                fail(where, reason)
             if newest is not None and newest - os.path.getmtime(path) > stale_margin:
                 total.notes.append(note("sarif:stale", label, STALE))
         except GitTimeout:
