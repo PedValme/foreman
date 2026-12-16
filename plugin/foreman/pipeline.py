@@ -38,7 +38,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import grants
+from . import detector, grants
 
 logger = logging.getLogger(__name__)
 
@@ -409,7 +409,7 @@ def _event(item: dict, text: str, at: str) -> None:
 
 
 def _one_line(text: str, limit: int) -> str:
-    one = " ".join(str(text or "").split())
+    one = " ".join(detector.printable(str(text or "")).split())
     return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
 
 

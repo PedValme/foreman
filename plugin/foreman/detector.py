@@ -187,7 +187,9 @@ class Finding:
 
     @property
     def location(self) -> str:
-        return "%s:%d" % (self.file, self.line) if self.line else (self.file or "?")
+        """Where it is, to show: one line, whatever the author of the change put in a file's name."""
+        name = printable(self.file) or "?"
+        return "%s:%d" % (name, self.line) if self.line else name
 
     @property
     def short_id(self) -> str:
@@ -198,6 +200,11 @@ class Finding:
         d["location"] = self.location
         d["id"] = self.short_id
         return d
+
+
+def printable(text: Optional[str]) -> str:
+    """Text that may carry a file's name, to print: no line break and no control character its author chose."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text or "")
 
 
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
@@ -242,7 +249,7 @@ def fingerprint(rule: str, path: str, content: str = "", following: str = "", ve
 def finding(rule: str, path: str, line: int, detail: str = "", allowed: bool = False, content: str = "",
             following: str = "", version: str = "") -> Finding:
     message, fix = FIXES[rule]
-    return Finding(rule, path or "", line, message + (" (%s)" % detail if detail else ""), fix, allowed=allowed,
+    return Finding(rule, path or "", line, message + (" (%s)" % printable(detail) if detail else ""), fix, allowed=allowed,
                    fingerprint=fingerprint(rule, path, content or detail, following, version))
 
 
@@ -1470,9 +1477,9 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
 
 # Names of text: a NUL in one (a dump, a string in a source) does not make it a binary nobody reads.
 _TEXT_NAME = re.compile(r"(?i)(^|/)\.env(\.[^/]*)?$|\.(sql|log|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|conf|properties|"
-                        r"env|txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
+                        r"txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
                         r"kts?|scala|swift|cs|fs|c|h|cc|cpp|hpp|m|mm|php|pl|lua|sh|bash|zsh|ps1|bat|cmd|tf|gradle|lock|"
-                        r"patch|diff|pem|key|crt)$")
+                        r"patch|diff|pem|key|crt|env)$")
 
 
 def _named_as_text(path: str) -> bool:

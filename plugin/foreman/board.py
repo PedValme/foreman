@@ -140,7 +140,7 @@ def gh_json(args: list, cwd: str, timeout: float = GH_TIMEOUT):
 # ─── Text helpers ────────────────────────────────────────────────────────────
 
 def trim(text, width: int) -> str:
-    one = " ".join(str(text or "").split())
+    one = " ".join(detector.printable(str(text or "")).split())
     return one if len(one) <= width else one[:max(1, width - 3)].rstrip() + "..."
 
 
@@ -801,7 +801,7 @@ def branch_verdict(root: str, branch: str, keys: tuple = ()) -> dict:
 
 def wrap(text: str, indent: str = "", first: str = "") -> str:
     """``text`` folded at the board's width: ``first`` starts the first line, ``indent`` the others."""
-    return textwrap.fill(" ".join(str(text).split()), width=WIDTH, initial_indent=first, subsequent_indent=indent,
+    return textwrap.fill(" ".join(detector.printable(str(text)).split()), width=WIDTH, initial_indent=first, subsequent_indent=indent,
                          break_long_words=False, break_on_hyphens=False)
 
 
@@ -1366,7 +1366,8 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
 
 
 def _review_line(f: dict) -> str:
-    return "  %s %s%s — %s" % (f.get("severity"), f.get("file"), ":%d" % f["line"] if f.get("line") else "",
+    from .review import _one_line  # a file's name is its author's words too
+    return "  %s %s%s — %s" % (f.get("severity"), _one_line(f.get("file")), ":%d" % f["line"] if f.get("line") else "",
                                trim(f.get("title"), 50))
 
 
@@ -1429,7 +1430,7 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         elif m and m.get("same_as_author") is None and m.get("ran") and not rec.get("error"):
             out["notes"].append("  " + (review.TASK_UNSURE if m.get("source") == "task" else review.ROUTED_MODEL))
     if verdict == "COULD NOT RUN":
-        out["unreviewed"] = rec.get("error") or "unknown reason"
+        out["unreviewed"] = review._one_line(rec.get("error") or "unknown reason")
         return out
     blocking = [f for f in rec.get("findings") or [] if f.get("severity") == "BLOCKING"]
     if verdict == "BLOCKED":
