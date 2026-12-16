@@ -187,7 +187,9 @@ class Finding:
 
     @property
     def location(self) -> str:
-        return "%s:%d" % (self.file, self.line) if self.line else (self.file or "?")
+        """Where it is, to show: one line, whatever the author of the change put in a file's name."""
+        name = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", self.file or "") or "?"
+        return "%s:%d" % (name, self.line) if self.line else name
 
     @property
     def short_id(self) -> str:
