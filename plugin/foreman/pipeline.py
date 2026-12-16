@@ -473,6 +473,15 @@ def record_gate(ref: Ref, status: str, detail: str = "", event: str = "") -> Non
     _mutate(apply)
 
 
+def unquoted_concerns(record: dict) -> str:
+    """Why a review with no finding is not a clean pass although every quote it gave was checked: the model's own
+    verdict was not PASS and it named nothing. "" for any other review."""
+    said = str(record.get("model_verdict") or "").strip().upper()
+    if record.get("error") or record.get("findings") or said not in ("CONCERNS", "BLOCK"):
+        return ""
+    return "the model answered %s and quoted nothing" % said
+
+
 def review_status(record: dict) -> tuple:
     """(status, detail, model) of a stored review record."""
     verdict = record.get("verdict")
@@ -483,6 +492,8 @@ def review_status(record: dict) -> tuple:
     parts = ["%d %s" % (counts[k], k.lower()) for k in ("BLOCKING", "HIGH", "MEDIUM") if counts.get(k)]
     if record.get("dropped_unverified"):
         parts.append("%d unverified" % record["dropped_unverified"])
+    if unquoted_concerns(record):
+        parts.append(unquoted_concerns(record))
     cov = record.get("coverage") or {}
     if cov and not cov.get("complete", True):
         parts.append("partial")
@@ -520,8 +531,9 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
         s.update(status=status, detail=_one_line(detail, 200), model=model, at=at)
         # The same stored review recorded again for this head (the review tool, then the finish loop reading it
         # back; a turn that ended without changing the diff) adds no event: the line already says it. A review
-        # that could not run is always recorded (each try is news), and so is a bounce counted now.
-        seen = "%s|%s|%s" % (key, status, item.get("head") or "")
+        # that could not run is always recorded (each try is news), and so is a bounce counted now. A person's
+        # `--fresh` is another review of the same diff: its own time tells it apart.
+        seen = "%s|%s|%s|%s" % (key, status, item.get("head") or "", record.get("time") or "")
         again = bool(key) and status in ("pass", "notes", "fail") and meta["last_review"].get(item["id"]) == seen
         meta["last_review"][item["id"]] = seen
         counted_now = []
