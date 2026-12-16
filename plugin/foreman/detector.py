@@ -812,13 +812,20 @@ def _one_line_finding(path, line, text, history, new_files, before, after, versi
 
 
 def _secret_values(text: str, path: Optional[str]) -> set:
-    """The values ``has_secret`` finds in an added line, whatever stands around them (a marker, its comment)."""
-    found = {m.group(0) for r in SECRET_FORMATS + (BEARER,) for m in r.finditer(text)}
-    rules = [SECRET_KEY_VALUE, CREDENTIAL_URL]
+    """The values ``has_secret`` counts in an added line, whatever stands around them (a marker, its comment): not a
+    placeholder, nor a made-up password of a test, which can change on the line with no secret behind it."""
+    found = {m.group(0) for r in SECRET_FORMATS for m in r.finditer(text)}
+    if path and TEST_PATH.search(path):
+        return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
+    found |= {m.group(0) for m in BEARER.finditer(text)}
+    found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
+    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if plausible_secret(m.group("value"))}
+    rules = []
     rules += [SECRET_YAML, SECRET_LIST] if path and IS_YAML.search(path) else []
     rules += [SECRET_CONFIG] if path and IS_CONFIG.search(path) else []
     rules += SECRET_SHELL if path and IS_SHELL.search(path) else ()
-    return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)}
+    return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)
+                     if plausible_secret(m.group("value"), allow_spaces=True)}
             | {m.group(0) for m in _jwt_matches(text)})
 
 
@@ -1462,10 +1469,14 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
 
 
 # Names of text: a NUL in one (a dump, a string in a source) does not make it a binary nobody reads.
-_TEXT_NAME = re.compile(r"(?i)(^|/)[^/.]+$|(^|/)\.env(\.[^/]*)?$|\.(sql|log|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|conf|properties|"
+_TEXT_NAME = re.compile(r"(?i)(^|/)\.env(\.[^/]*)?$|\.(sql|log|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|conf|properties|"
                         r"env|txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
                         r"kts?|scala|swift|cs|fs|c|h|cc|cpp|hpp|m|mm|php|pl|lua|sh|bash|zsh|ps1|bat|cmd|tf|gradle|lock|"
                         r"patch|diff|pem|key|crt)$")
+
+
+def _named_as_text(path: str) -> bool:
+    return is_test_code(path) or bool(_TEXT_NAME.search(path))
 
 
 def _blob_is_large_binary(repo: "Repo", spec: str) -> bool:
@@ -1475,20 +1486,36 @@ def _blob_is_large_binary(repo: "Repo", spec: str) -> bool:
     return "\0" in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
 
 
-def _only_large_binaries(repo: "Repo", path: str, rev_range: str) -> bool:
-    """Whether every version of ``path`` the range publishes is one ``_is_large_binary`` leaves out."""
-    if is_test_path(path) or _TEXT_NAME.search(path):
-        return False
-    raw = repo.git("--literal-pathspecs", "log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", rev_range,
-                   "--", path)
-    blobs = {row.split()[3] for row in lines_of(raw) if row.startswith(":")} - {"0" * 40, "0" * 64}
-    return bool(blobs) and all(_blob_is_large_binary(repo, blob) for blob in sorted(blobs))
+_RAW_ENTRY = re.compile(r":\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0")
+
+
+def _only_large_binaries(repo: "Repo", paths: Iterable[str], rev_range: str) -> set:
+    """Those of ``paths`` whose every version the range publishes is one ``_is_large_binary`` leaves out. One call to
+    git lists the versions and one their sizes, however many files there are; only a large one is opened."""
+    paths, versions = {p for p in paths if not _named_as_text(p)}, {}
+    if not paths:
+        return set()
+    raw = repo.git("log", "-m", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", rev_range)
+    for m in _RAW_ENTRY.finditer(raw):
+        if m.group(2) in paths and m.group(1).strip("0"):
+            versions.setdefault(m.group(2), set()).add(m.group(1))
+    blobs = sorted(set().union(*versions.values())) if versions else []
+    sizes = repo.git("cat-file", "--batch-check", stdin="".join(b + "\n" for b in blobs).encode()) if blobs else ""
+    large = {row.split()[0] for row in lines_of(sizes) if row.split()[1:2] == ["blob"]
+             and int(row.split()[2]) > _TEXT_REREAD_MAX_BYTES}
+    binary = {}
+
+    def left_out(blob):
+        if blob in large and blob not in binary:
+            binary[blob] = _blob_is_large_binary(repo, blob)
+        return binary.get(blob, False)
+    return {p for p, blobs in versions.items() if all(left_out(b) for b in blobs)}
 
 
 def _is_large_binary(repo: "Repo", path: str, revs: tuple) -> bool:
     """Whether the published side of ``path`` is over 1 MB and binary by its content, under a name that does not say
     it is text: reading one as text takes the hook past its time. False for what is not there."""
-    if is_test_path(path) or _TEXT_NAME.search(path):
+    if _named_as_text(path):
         return False
     if "--cached" not in revs and len(revs) < 2:
         try:
@@ -1967,8 +1994,8 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     diff = repo.git("diff", "-M", *_DIFF_OPTS, diff_from, head)
     history = repo.git("log", "-p", "--cc", *_DIFF_OPTS, "--format=", rev_range)
     # The same in the history: a secret added and removed again in a file git shows as binary.
-    hidden = sorted({p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)
-                     and not _only_large_binaries(repo, p, rev_range)})
+    hidden = {p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)}
+    hidden = sorted(hidden - _only_large_binaries(repo, hidden, rev_range))
     if hidden:
         history += "\n" + repo.git("log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range, "--", *hidden)
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
