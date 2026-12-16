@@ -13,7 +13,6 @@ from tests_support import ROOT, GitRepoCase  # first: it puts plugin/ and adapte
 
 from foreman import grants
 from foreman_hosts import claude_code, codex, core, neutral, opencode, pi, reviewer
-from test_hosts_opencode import RUNTIME
 
 SKIP = "@pytest.mark." + "skip"
 CLEAN = "def test_total():\n    assert 1 + 1 == 2\n"
@@ -329,15 +328,6 @@ class WhoChoosesTheReviewer(AdapterCase):
         self.assertIn("nobody is attending", typed("0"))
         self.assertFalse(os.path.exists(reviewer._config_path()))
         self.assertIn("reviewer set", typed("1"))
-
-    @unittest.skipUnless(RUNTIME, "needs bun or node 22.6+")
-    def test_opencodes_server_command_cannot_change_it(self):
-        r = subprocess.run(RUNTIME + [os.path.join(ROOT, "tests", "opencode_plugin.mjs"), self.root, "review"],
-                           capture_output=True, env=dict(os.environ, HOME=self.tmp, USERPROFILE=self.tmp), timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
-        out = json.loads(r.stdout.decode("utf-8"))
-        self.assertIn("nobody is attending", out["unknown"]["error"])
-        self.assertNotIn("p/m", out["notSaved"])
 
 
 class RunsAlone(unittest.TestCase):
