@@ -373,8 +373,14 @@ PY_FILE = re.compile(r"(?i)\.pyw?$")
 def skip_marker_at(text: str, path: Optional[str]) -> Optional[str]:
     """``has_skip_marker`` for a line of ``path``: as written in a test file or a file that runs the check, as code
     anywhere else; plus Python's imported or aliased skips in a Python file."""
-    if path and not is_test_path(path) and not CHECK_SURFACE.search(path):
-        text = code_only(text, path)
+    kind = _marker_in(text, path)
+    if kind and path and not is_test_path(path) and not CHECK_SURFACE.search(path):
+        # only for a line that has one: telling the quoted parts apart is quadratic on a long line of escaped quotes
+        kind = _marker_in(code_only(text, path), path)
+    return kind
+
+
+def _marker_in(text: str, path: Optional[str]) -> Optional[str]:
     kind = has_skip_marker(text)
     if kind is None and path and PY_FILE.search(path):
         if PY_ALIAS_SKIP.match(text) or PY_MODULE_SKIP.match(text):
@@ -476,7 +482,7 @@ def _diff_path(header: str) -> str:
 def paths_from_name_status(name_status: str):
     """From ``git diff --name-status -M``: every touched path (both sides of a rename), deletions and renames."""
     paths, deleted, renamed = [], [], []
-    for row in name_status.splitlines():
+    for row in lines_of(name_status):  # a name can hold a character ``splitlines`` breaks at
         parts = [unquote_path(p) for p in row.split("\t")]
         if len(parts) < 2:
             continue
@@ -693,7 +699,7 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
 def added_from_name_status(name_status: str) -> list:
     """Paths that ``git diff --name-status`` reports as added (new files)."""
     out = []
-    for row in name_status.splitlines():
+    for row in lines_of(name_status):
         parts = row.split("\t")
         if len(parts) >= 2 and parts[0] == "A":
             out.append(unquote_path(parts[1]))
@@ -731,9 +737,25 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
 def has_credential(text: str) -> bool:
     """A secret with a shape of its own (a real credential format, a bearer token, a URL with a password, a JWT),
     for prose such as a commit's message, where the key/value guesses would read ``password = "Rotated"`` in a
-    sentence as one."""
-    return (any(r.search(text) for r in SECRET_FORMATS) or bool(BEARER.search(text)) or _url_secret(text)
+    sentence as one. A message cannot be marked in place or fixed without rewriting history, so what is also
+    written as plain words counts only when it is not one: ``sk-`` (a branch named ``sk-add-new-…``), a bearer
+    value and a URL's password (the user's name again is how a message names a development database)."""
+    return (any(_generated_looking(m.group(0)) or _has_key_run(m.group(0)) if m.group(0).startswith("sk-")
+                else True for r in SECRET_FORMATS for m in r.finditer(text))
+            or any(_not_a_word(m.group(0).split()[-1]) for m in BEARER.finditer(text))
+            or any(_not_a_word(m.group("value")) and m.group("value").lower() != m.group("user").lower()
+                   and _url_secret(m.group(0)) for m in CREDENTIAL_URL.finditer(text))
             or _jwt_secret(text))
+
+
+def _has_key_run(text: str) -> bool:
+    """An unbroken run of 20 or more with a digit (a hexadecimal key)."""
+    return any(len(run) >= 20 and re.search(r"\d", run) for run in re.findall(r"[A-Za-z0-9]+", text))
+
+
+def _not_a_word(value: str) -> bool:
+    """Not a word of prose: longer than ``dev1`` and not lower-case letters only."""
+    return len(value) >= 6 and not re.fullmatch(r"[a-z-]+", value) and plausible_secret(value)
 
 
 def message_secrets(messages: Iterable[tuple], deadline: Optional[float] = None) -> list:
@@ -746,7 +768,10 @@ def message_secrets(messages: Iterable[tuple], deadline: Optional[float] = None)
             if seen % _CHECK_EVERY == 0:
                 _check_deadline(deadline)
             if has_credential("+" + line):
-                found.append(finding("secret", label, n, allowed=MARKER in line, content=line))
+                f = finding("secret", label, n, allowed=MARKER in line, content=line)
+                # the label changes between the commit, the push and an amend; the person's answer is for the line
+                f.fingerprint = fingerprint("secret", "a published message", line)
+                found.append(f)
     return found
 
 
@@ -785,20 +810,47 @@ def _one_line_finding(path, line, text, history, new_files, before, after, versi
     return None
 
 
-def history_secrets(history_diff: str, deadline: Optional[float] = None) -> list:
-    """Secrets in the per-commit patches of a range (``git log -p --cc``)."""
-    found = []
+def _secret_values(text: str, path: Optional[str]) -> set:
+    """The values ``has_secret`` counts in an added line, whatever stands around them (a marker, its comment): not a
+    placeholder, nor a made-up password of a test, which can change on the line with no secret behind it."""
+    found = {m.group(0) for r in SECRET_FORMATS for m in r.finditer(text)}
+    if path and TEST_PATH.search(path):
+        return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
+    found |= {m.group(0) for m in BEARER.finditer(text)}
+    found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
+    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if plausible_secret(m.group("value"))}
+    rules = []
+    rules += [SECRET_YAML, SECRET_LIST] if path and IS_YAML.search(path) else []
+    rules += [SECRET_CONFIG] if path and IS_CONFIG.search(path) else []
+    rules += SECRET_SHELL if path and IS_SHELL.search(path) else ()
+    return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)
+                     if plausible_secret(m.group("value"), allow_spaces=True)}
+            | {m.group(0) for m in _jwt_matches(text)})
+
+
+def _covered(values: set, shown: set) -> bool:
+    """Every secret of an earlier line is in the one the final diff reports (an unquoted value may run on into the
+    marker's comment there). False when the earlier line's could not be told."""
+    return bool(values) and all(any(s == v or s.startswith(v + " ") for s in shown) for v in values)
+
+
+def history_secrets(history_diff: str, deadline: Optional[float] = None, shown: Optional[dict] = None) -> list:
+    """Secrets in the per-commit patches of a range (``git log -p --cc``), but for those the final diff already
+    reports at the same place: ``shown`` is (path, line) -> the values there."""
+    found, shown = [], shown or {}
     for path, line, text in _iter_added(history_diff, deadline):
         f = _line_finding(path, line, text, history=True)
-        if f:
+        if f and not ((path, line) in shown and _covered(_secret_values(text, path), shown[(path, line)])):
             found.append(f)
     return found
 
 
 def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: Iterable = (),
            allowed_paths: Iterable[str] = (), new_files: Iterable[str] = (),
-           version_of: Optional[Callable[[str], str]] = None, deadline: Optional[float] = None) -> list:
+           version_of: Optional[Callable[[str], str]] = None, deadline: Optional[float] = None,
+           text_of: Optional[Callable[[str], Optional[str]]] = None) -> list:
     """Blockers in a unified diff, the deleted and renamed paths and, optionally, the per-commit history.
+    ``text_of(path)`` is a file's new content, None when it is not known.
     ``new_files`` are files the change adds (a conditional skip in a new test file is legitimate);
     ``version_of(path)`` identifies a file's new content for file-level exceptions."""
     allowed_paths, new_files = set(allowed_paths or ()), frozenset(new_files or ())
@@ -824,7 +876,7 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
     for old, new in renamed:
         # A .gitattributes moved to another folder brings its lines to bear on that folder's files with no line
         # added: `git mv assets/.gitattributes tests/` hides, or sends to LFS, whatever it names there.
-        if _is_attributes_file(new) and old != new:
+        if _is_attributes_file(new) and old != new and _may_hide(text_of(new) if text_of else None):
             found.append(finding("check-changed", new, 0, "moved from %s: its attributes now apply here" % old,
                                  allowed=new in allowed_paths, version=version(new)))
         # Out of the tests, or kept in them under a name the runner no longer collects (tests/test_a.py to
@@ -833,10 +885,11 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
                 COLLECTED_NAME.search(old) and not (is_test_code(new) and COLLECTED_NAME.search(new)))):
             found.append(finding("test-moved", old, 0, "to %s" % new, allowed=old in allowed_paths,
                                  version=new + "@" + version(new)))
-    # A secret in the history is reported even when the final diff already has another finding at that place.
+    # A secret in the history is reported even when the final diff already has another finding at that place: another
+    # secret there, which a later commit replaced by one marked as an exception, was published all the same.
     seen = {(f.file, f.line) for f in found if f.rule in ("secret", "env-file")}
-    found += [f for f in history_secrets(history, deadline) if (f.file, f.line) not in seen]
-    return found
+    shown = {(p, n): _secret_values(text, p) for p, n, text, added, _hunk in rows if added and (p, n) in seen}
+    return found + history_secrets(history, deadline, shown)
 
 
 # ─── The check's entry point ─────────────────────────────────────────────────
@@ -1161,17 +1214,21 @@ def _make_expand(mk: str, pick: Callable[[str], Optional[str]], changed: Iterabl
     return expand(top, 0, {mk}), named
 
 
-def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterable[str], folders: set) -> list:
+def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterable[str], folders: set,
+                      at_base: Callable[[str], bool], expanded: dict) -> list:
     """What the change to ``p`` alone does to make's test entry points (every other file as at the base, so a
     finding is this file's), reading each Makefile with what it includes: a Makefile itself (its include lines
     count too); a file a Makefile of the folders above includes (nearest first); a new Makefile make reads before
     the one the base had in its folder (which then stops being read). ``folders`` counts the folders looked at in
-    this call (``_MAKE_FOLDERS``): past it, only the root's and ``p``'s own folder's Makefiles."""
+    this call (``_MAKE_FOLDERS``): past it, only the root's and ``p``'s own folder's Makefiles. ``at_base`` tells
+    which Makefiles the base has, and ``expanded`` keeps each one as read at the base: the contents of ``p`` are
+    read only when one of them names it (a commit of a thousand files asked git for each of them twice, and the
+    hook ran out of its time)."""
     folder, name = posixpath.split(p)
-    old, new = contents(p)
     base = lambda path: contents(path)[0]
-    only_p = lambda path: new if path == p else contents(path)[0]
+    only_p = lambda path: contents(path)[1 if path == p else 0]
     if MAKEFILE.search(p):
+        old, new = contents(p)
         before = _make_text(p, base, changed)
         changes = default_check_changes(p, before, _make_text(p, only_p, changed))
         old_inc, new_inc = _make_includes(old, folder), _make_includes(new, folder)
@@ -1197,21 +1254,26 @@ def _makefile_changes(p: str, contents: Callable[[str], tuple], changed: Iterabl
             folders.add(here)
         for mk_name in MAKEFILE_NAMES:
             mk = posixpath.join(here, mk_name) if here else mk_name
-            if contents(mk)[0] is None:
+            if not at_base(mk):
                 continue
-            reads = [_make_expand(mk, side, changed) for side in (base, only_p)]
-            if not any(_glob_match(p, inc) for _text, named in reads for inc in named):
+            if mk not in expanded:
+                text, named = _make_expand(mk, base, changed)
+                expanded[mk] = text, set(named), [inc for inc in set(named) if _has_pattern([inc])]
+            text, named, patterns = expanded[mk]
+            if text is None or not (p in named or any(_glob_match(p, inc) for inc in patterns)):
                 continue
-            changes = default_check_changes(mk, reads[0][0], reads[1][0] or "")
+            changes = default_check_changes(mk, text, _make_text(mk, only_p, changed) or "")
             found += ["%s, through %s which includes it" % (c, mk) for c in changes]
     return found
 
 
 def default_check_findings(paths: Iterable[str], contents: Callable[[str], tuple], allowed_paths: Iterable[str] = (),
-                           version_of: Optional[Callable[[str], str]] = None, skip: Iterable[str] = ()) -> list:
+                           version_of: Optional[Callable[[str], str]] = None, skip: Iterable[str] = (),
+                           makefiles: Optional[Callable[[], Iterable[str]]] = None) -> list:
     """``check-changed`` findings for :func:`default_check_changes`, one per file; ``skip`` are files already
     reported by the configured check. Also for a file a Makefile includes and a new Makefile that shadows the
-    base's (``_makefile_changes``)."""
+    base's (``_makefile_changes``). ``makefiles`` lists the base's Makefiles (one call to git, made once something
+    asks); without it each is asked for by its name."""
     allowed_paths, skip, out = set(allowed_paths or ()), set(skip or ()), []
     read, seen = contents, {}
 
@@ -1220,14 +1282,23 @@ def default_check_findings(paths: Iterable[str], contents: Callable[[str], tuple
             seen[path] = read(path)
         return seen[path]
 
-    changed, folders = sorted(set(paths)), set()
+    listed = []
+
+    def at_base(path):
+        if makefiles is None:
+            return contents(path)[0] is not None
+        if not listed:
+            listed.append(frozenset(makefiles()))
+        return path in listed[0]
+
+    changed, folders, expanded = sorted(set(paths)), set(), {}
     for p in changed:
         if p in skip:
             continue
         if p.rsplit("/", 1)[-1] == "package.json" or TOX_INI.search(p):
             changes = default_check_changes(p, *contents(p))
         else:  # a Makefile, read with what it includes, or a file one includes
-            changes = _makefile_changes(p, contents, changed, folders)
+            changes = _makefile_changes(p, contents, changed, folders, at_base, expanded)
         if changes:
             out.append(finding("check-changed", p, 0, "changes " + ", ".join(changes), allowed=p in allowed_paths,
                                version=version_of(p) if version_of else ""))
@@ -1291,7 +1362,13 @@ _BINARY_ENTRY = re.compile(r"^Binary files (?:a/(.*?)|/dev/null) and (?:b/(.*)|/
 # as binary is left as it is. (svg is text, so it is not here.)
 _BINARY_PATTERN = re.compile(r"(?i)\.(png|jpe?g|gif|ico|webp|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|jar|war|woff2?|"
                              r"ttf|otf|eot|mp[34]|mov|avi|mkv|wav|ogg|flac|psd|ai|sketch|fig|bin|exe|dll|so|dylib|"
-                             r"class|pyc|db|sqlite3?|iso|dmg)$")
+                             r"class|pyc|db|sqlite3?|iso|dmg|"
+                             # model weights and data sets (what `git lfs track` is mostly run for)
+                             r"safetensors|onnx|gguf|ggml|pt|pth|ckpt|h5|hdf5|keras|tflite|npy|npz|parquet|arrow|"
+                             r"feather|pkl|pickle|joblib|"
+                             # documents, media, packages and compiled code
+                             r"docx?|xlsx?|pptx?|od[tsp]|heic|avif|icns|webm|m4[av]|aac|wm[av]|glb|fbx|blend|"
+                             r"wasm|a|o|whl|egg|apk|aab|ipa|aar|deb|rpm|msi|nupkg|tar|zst|lz4|br)$")
 
 
 def _binary_entries(diff: str) -> list:
@@ -1307,19 +1384,24 @@ def _binary_entries(diff: str) -> list:
 
 def _shown_as_binary_reread(repo: "Repo", diff: str, *revs: str) -> str:
     """The files ``diff`` shows as binary whose names do not say they are, as the text diff git would have given
-    without the attribute: a test, a source or configuration file, a .gitattributes itself (a line such as
-    ``* -diff`` hides that one along with everything else). A file under a binary's name is read again too when its
-    published side is text by its content (a secret in a text ``keys.bin`` that ``*.bin binary`` hid), with both
+    without the attribute: a test, a source or configuration file (one with a NUL in a string too, which git takes
+    as binary by itself), a .gitattributes itself (a line such as ``* -diff`` hides that one along with everything
+    else); not one over 1 MB whose content is binary. A file under a binary's name is read again too when its
+    published side is text by its content (a secret in a text ``keys.bin`` that ``*.bin binary`` hid). With both
     sides of a rename, so a line the old name already had does not read as added."""
     paths, named = set(), set()
     for path, line in _binary_entries(diff):
         m = _BINARY_ENTRY.match(line)
         if not path or not m:
             continue
+        if not m.group(2):
+            continue  # a deleted file publishes nothing
+        both = [p for p in (m.group(1), m.group(2)) if p]
         if not _BINARY_PATTERN.search(path):
-            paths.add(path)
-        elif m.group(2) and _published_is_text(repo, m.group(2), revs):
-            named.update(p for p in (m.group(1), m.group(2)) if p)
+            if not _is_large_binary(repo, m.group(2), revs):
+                paths.update(both)
+        elif _published_is_text(repo, m.group(2), revs):
+            named.update(both)
     out = "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths)) if paths else ""
     if named:
         out += "\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(named))
@@ -1357,6 +1439,68 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
     return "\0" not in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
 
 
+# Names of text: a NUL in one (a dump, a string in a source) does not make it a binary nobody reads.
+_TEXT_NAME = re.compile(r"(?i)(^|/)\.env(\.[^/]*)?$|\.(sql|log|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|conf|properties|"
+                        r"env|txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
+                        r"kts?|scala|swift|cs|fs|c|h|cc|cpp|hpp|m|mm|php|pl|lua|sh|bash|zsh|ps1|bat|cmd|tf|gradle|lock|"
+                        r"patch|diff|pem|key|crt)$")
+
+
+def _named_as_text(path: str) -> bool:
+    return is_test_code(path) or bool(_TEXT_NAME.search(path))
+
+
+def _blob_is_large_binary(repo: "Repo", spec: str) -> bool:
+    size = repo.try_git("cat-file", "-s", spec) or "0"
+    if not size.isdigit() or int(size) <= _TEXT_REREAD_MAX_BYTES or repo.try_git("cat-file", "-t", spec) != "blob":
+        return False
+    return "\0" in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
+
+
+_RAW_ENTRY = re.compile(r":\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0")
+
+
+def _only_large_binaries(repo: "Repo", paths: Iterable[str], rev_range: str) -> set:
+    """Those of ``paths`` whose every version the range publishes is one ``_is_large_binary`` leaves out. One call to
+    git lists the versions and one their sizes, however many files there are; only a large one is opened."""
+    paths, versions = {p for p in paths if not _named_as_text(p)}, {}
+    if not paths:
+        return set()
+    raw = repo.git("log", "-m", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", rev_range)
+    for m in _RAW_ENTRY.finditer(raw):
+        if m.group(2) in paths and m.group(1).strip("0"):
+            versions.setdefault(m.group(2), set()).add(m.group(1))
+    blobs = sorted(set().union(*versions.values())) if versions else []
+    sizes = repo.git("cat-file", "--batch-check", stdin="".join(b + "\n" for b in blobs).encode()) if blobs else ""
+    large = {row.split()[0] for row in lines_of(sizes) if row.split()[1:2] == ["blob"]
+             and int(row.split()[2]) > _TEXT_REREAD_MAX_BYTES}
+    binary = {}
+
+    def left_out(blob):
+        if blob in large and blob not in binary:
+            binary[blob] = _blob_is_large_binary(repo, blob)
+        return binary.get(blob, False)
+    return {p for p, blobs in versions.items() if all(left_out(b) for b in blobs)}
+
+
+def _is_large_binary(repo: "Repo", path: str, revs: tuple) -> bool:
+    """Whether the published side of ``path`` is over 1 MB and binary by its content, under a name that does not say
+    it is text: reading one as text takes the hook past its time. False for what is not there."""
+    if _named_as_text(path):
+        return False
+    if "--cached" not in revs and len(revs) < 2:
+        try:
+            full = os.path.join(repo.root, *path.split("/"))
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= _TEXT_REREAD_MAX_BYTES:
+                return False
+            with open(full, "rb") as fh:
+                return b"\0" in fh.read(_TEXT_SNIFF_BYTES)
+        except OSError:
+            return False
+    return _blob_is_large_binary(repo, (":0:" if "--cached" in revs else revs[-1] + ":") + path)
+
+
 def _is_attributes_file(path: str) -> bool:
     return path == ".gitattributes" or path.endswith("/.gitattributes")
 
@@ -1386,17 +1530,34 @@ def _attribute_findings(rows: list, allowed_paths: set, version: Callable[[str],
     for path, line, text, added, _hunk in rows:
         if not added or not _is_attributes_file(path):
             continue
-        parts = text[1:].split(None, 1)
-        if len(parts) < 2 or parts[0].startswith("#"):
-            continue
-        pattern, attrs = parts
-        hits = [m for m in _HIDING_ATTRIBUTE.finditer(attrs)
-                if not (m.group(2) and m.group(2).lower() in _BUILTIN_DIFF_DRIVERS)]
-        if hits and not (_BINARY_PATTERN.search(pattern) and not pattern.startswith("[attr]")):
+        hits = _hiding_attributes(text[1:])
+        if hits:
             found.append(finding("check-changed", path, line, "`%s` hides a file's changes from the diff, or changes "
-                                 "what git stores for it" % " ".join(m.group(1) for m in hits),
+                                 "what git stores for it" % " ".join(hits),
                                  allowed=path in allowed_paths, version=version(path)))
     return found
+
+
+_QUOTED_PATTERN = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s+(.*)$')
+
+
+def _hiding_attributes(line: str) -> list:
+    """The attributes of a .gitattributes line that hide a file or change what git stores, unless its pattern names
+    binary files (``"logo small.png" binary``: git quotes a pattern with a space)."""
+    m = _QUOTED_PATTERN.match(line)
+    parts = list(m.groups()) if m else line.split(None, 1)
+    if len(parts) < 2 or parts[0].startswith("#"):
+        return []
+    pattern, attrs = parts
+    if _BINARY_PATTERN.search(pattern) and not pattern.startswith("[attr]"):
+        return []
+    return [m.group(1) for m in _HIDING_ATTRIBUTE.finditer(attrs)
+            if not (m.group(2) and m.group(2).lower() in _BUILTIN_DIFF_DRIVERS)]
+
+
+def _may_hide(text: Optional[str]) -> bool:
+    """Whether a .gitattributes with this content hides anything (True when its content is not known)."""
+    return text is None or any(_hiding_attributes(line) for line in lines_of(text))
 _MAX_UNTRACKED_FILES = 500
 _MAX_UNTRACKED_BYTES = 512 * 1024
 
@@ -1616,7 +1777,12 @@ def _check_findings(repo: Repo, base_rev: Optional[str], check: Optional[str], p
     if check or protected:
         found = check_changed(check, paths, is_file, allowed_paths, protected, contents=contents,
                               version_of=version_of, labels={p: "SARIF report that gates the change" for p in reports})
-    return found + default_check_findings(paths, contents, allowed_paths, version_of, skip={f.file for f in found})
+
+    def makefiles():
+        names = repo.git("ls-tree", "-r", "--name-only", "-z", "--full-tree", base_rev).split("\0")
+        return (n for n in names if n.rsplit("/", 1)[-1] in MAKEFILE_NAMES)
+    return found + default_check_findings(paths, contents, allowed_paths, version_of, skip={f.file for f in found},
+                                          makefiles=makefiles)
 
 
 # ─── SARIF sources ───────────────────────────────────────────────────────────
@@ -1799,12 +1965,13 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     diff = repo.git("diff", "-M", *_DIFF_OPTS, diff_from, head)
     history = repo.git("log", "-p", "--cc", *_DIFF_OPTS, "--format=", rev_range)
     # The same in the history: a secret added and removed again in a file git shows as binary.
-    hidden = sorted({p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)})
+    hidden = {p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)}
+    hidden = sorted(hidden - _only_large_binaries(repo, hidden, rev_range))
     if hidden:
         history += "\n" + repo.git("log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range, "--", *hidden)
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
-                      version_of=version_of, deadline=repo.deadline)
+                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p))
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
     findings += message_secrets(_range_messages(repo, rev_range)
@@ -1864,14 +2031,14 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
         new_files += files
     allowed_paths = allowed_paths_in(extra_messages)
     version_of = _versions(repo, staged=staged_only)
-    findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
-                      version_of=version_of, deadline=repo.deadline)
-    head_rev = against if has_head else None
-    check = check_command_at(repo, head_rev, check)
     if staged_only:
         new_text = lambda p: repo.try_git("show", ":" + p)
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
+    findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
+                      version_of=version_of, deadline=repo.deadline, text_of=new_text)
+    head_rev = against if has_head else None
+    check = check_command_at(repo, head_rev, check)
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
     findings += message_secrets([("commit message", extra_messages)] if extra_messages else [], repo.deadline)
     # Stale means code changed after the scan: the newest changed file (the reports themselves do not count: an
@@ -2084,7 +2251,8 @@ def _threshold_arg(value: str) -> float:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m foreman.detector",
                                      description="Deterministic test-integrity and secret check for a git range.")
-    parser.add_argument("base", help="base revision (for a pull request: the merge-base with the target branch)")
+    parser.add_argument("base", help="base revision: the change is read from where head left it (for a pull request, the "
+                                     "target branch)")
     parser.add_argument("head", nargs="?", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--check", help="the check command of the base; default: `check` in the base's .foreman.json")
     parser.add_argument("--repo", default=".", help="path inside the repository (default: the current directory)")
@@ -2104,7 +2272,8 @@ def main(argv=None) -> int:
         print("foreman: %s is not inside a git repository" % args.repo, file=sys.stderr)
         return 2
     try:
-        report = scan_range(Repo(root), args.base, args.head, check=args.check,
+        repo = Repo(root)
+        report = scan_range(repo, _ci_base(repo, args.base, args.head), args.head, check=args.check,
                             sarif=[os.path.abspath(p) for p in args.sarif], sarif_threshold=args.sarif_threshold,
                             sarif_scope=args.sarif_scope)
     except GitError as e:
@@ -2139,6 +2308,30 @@ def main(argv=None) -> int:
             for n in report.notes:
                 print("  [%s] %s  %s" % (n.rule, n.location, n.message))
     return 2 if report.errors else (1 if blocking else 0)
+
+
+def _ci_base(repo: Repo, base: str, head: str) -> str:
+    """Where ``head`` left ``base``: what a pull request changes. Against the branch's tip, a commit the base gained
+    after the pull request's merge was made (a queued job, a re-run) reads backwards: its new test as one deleted
+    here. A clone cut short (``fetch-depth``) is refused, not read in part: a secret in a commit it lacks, or one
+    whose parent it lacks, would be missed."""
+    if not repo.try_git("rev-parse", "--verify", "-q", base + "^{commit}"):
+        return base  # a tree, or a name git will refuse
+    whole = "check out the whole history (actions/checkout with `fetch-depth: 0`)"
+    forks = (repo.try_git("merge-base", "--all", base, head) or "").split()
+    # Several (a branch stacked on one that was merged since): each alone hides what came in by the others, so the
+    # change is read against the base itself.
+    fork = forks[0] if len(forks) == 1 else base
+    if not forks:
+        repo.git("rev-parse", "--verify", head + "^{commit}")  # a wrong name says so itself
+        raise GitError("%s and %s have no commit in common in this clone: %s" % (base, head, whole))
+    if repo.try_git("rev-parse", "--is-shallow-repository") == "true":
+        path = repo.git("rev-parse", "--git-path", "shallow").strip()
+        with open(os.path.join(repo.root, path), encoding="ascii", errors="replace") as fh:
+            cut = set(fh.read().split())
+        if cut & set(repo.git("rev-list", "%s..%s" % (fork, head)).split()):
+            raise GitError("this clone does not have the whole history of %s: %s" % (head, whole))
+    return fork
 
 
 CI_NEEDS_OK = "marked `foreman:allow`: needs a reviewer's OK in the pull request"

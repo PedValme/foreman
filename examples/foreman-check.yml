@@ -22,9 +22,9 @@
 # The check command (and with it `check-changed`) and the optional SARIF reports come from `.foreman.json` at the
 # PR's base, so the pull request cannot redefine them. You can also pass `--check "<command>"` below.
 #
-# On a pull_request event, actions/checkout checks out the merge of the PR into its base, so
-# `origin/<base> .. HEAD` is exactly what the PR changes. The base branch name goes through `env`, never straight
-# into the script, so a branch name cannot inject shell.
+# On a pull_request event, actions/checkout checks out the merge of the PR into its base; the detector reads it from
+# where it leaves `origin/<base>`, which is exactly what the PR changes, also when the base has moved on since. The
+# base branch name goes through `env`, never straight into the script, so a branch name cannot inject shell.
 
 name: foreman
 
