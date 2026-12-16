@@ -479,7 +479,7 @@ def unquoted_concerns(record: dict) -> str:
     said = str(record.get("model_verdict") or "").strip().upper()
     if record.get("error") or record.get("findings") or said not in ("CONCERNS", "BLOCK"):
         return ""
-    return "the model answered %s and quoted nothing" % said
+    return "the model answered %s and gave nothing that could be checked" % said
 
 
 def review_status(record: dict) -> tuple:

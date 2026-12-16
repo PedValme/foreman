@@ -8,7 +8,7 @@ this way, in [docs/decisions/](docs/decisions/). Code, documents, commits and me
 ## Layout
 - `plugin/` is the Hermes plugin and the only part Hermes installs (catalog `subdir: plugin`): `plugin.yaml`,
   `__init__.py` (registration), the `foreman/` package (detector, gate, review, board), `desktop/`, `dashboard/`,
-  its `README.md` (the full one) and `LICENSE`. Python 3.11+, standard library only, plus git. Nothing in it reads
+  its `README.md` (the full one) and `LICENSE`. Python 3.11+ in Hermes, 3.9+ for the check in CI and the adapters; standard library only, plus git. Nothing in it reads
   outside `plugin/`. Requires Hermes >= 0.22.6.
 - `adapters/` holds the other harnesses' adapters (its README says what each file is): `foreman_hosts/core.py` is
   the host-neutral half, one module per harness is its dialect, `neutral.py` is the protocol a harness's own

@@ -554,7 +554,7 @@ class MergeWithReview(PipelineCase):
         ctx, _out = self.merge(FakeLlm(parsed=answer(verdict="CONCERNS")), choice="merge")
         question = ctx.asked[0][0]
         self.assertTrue(question.startswith("Review notes:\n"), question)
-        self.assertIn("the model answered CONCERNS and quoted nothing", " ".join(question.split()))
+        self.assertIn("the model answered CONCERNS and gave nothing that could be checked", " ".join(question.split()))
 
     def test_another_host_says_who_reviewed_and_the_board_drops_its_own_words(self):
         llm = FakeLlm(parsed=answer())
