@@ -210,7 +210,7 @@ class NamesThatAreText(AdapterCase):
                         'git -C . commit --allow-empty -m "Keep ~/.foreman/ out"',
                         "git commit --allow-empty -m \"$(cat <<'EOF'\nIgnore .foreman/ state\n\nAnd more.\nEOF\n)\"",
                         'grep -rn "FOREMAN_REVIEWER=" .', 'grep -rn "\\.foreman/state" docs | head -5',
-                        "grep -q '^\\.foreman/' .gitignore || echo .foreman/ >> .gitignore",
+                        "grep -q '^\\.foreman/$' .gitignore || echo .foreman/ >> .gitignore",
                         "git log --oneline -5 # .foreman/", "git check-ignore .foreman/x"):
             self.assertIsNone(self.shell(command), command)
 

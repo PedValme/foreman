@@ -518,6 +518,7 @@ _RUNS_OR_WRITES = re.compile(r"^(?:-[A-Za-z]*O|--op|--ou|--pre(?:=|$)|--hostname
 # `"$(cat <<'EOF' … EOF)"`, how a message of several lines is given: the quoted delimiter makes its body plain text.
 _LITERAL_TEXT = re.compile(r"\$\(cat <<-?[ \t]*'(\w+)'[ \t]*\n(?:(?![ \t]*\1[ \t]*(?:\n|$))[^\n]*\n)*"
                            r"[ \t]*\1[ \t]*\n[ \t]*\)")
+_ANSI_STRING = re.compile(r"(?:^|[\s=;|&(])\$'")  # one that opens a word, not the end of a pattern (`'^x/$'`)
 _SUBSTITUTION = re.compile(r"\$\(|`|[<>]\(")
 
 
@@ -538,7 +539,7 @@ def _only_mentions(host: Host, command: str, cwd: str, names: Callable[[str], bo
     output piped to a program that could act on it, and whatever this reading cannot tell: a substitution, a
     `$'…'` (a guard does not rest on reading its quotes right), a heredoc, an assignment, a wrapper, any other
     program."""
-    if "$'" in command or _SUBSTITUTION.search(_LITERAL_TEXT.sub("", command)):
+    if _ANSI_STRING.search(command) or _SUBSTITUTION.search(_LITERAL_TEXT.sub("", command)):
         return False
     here, ops, words, named_before = cwd or os.sep, "", [], False
     for token in gate.tokenize(command) + [gate._Op(";")]:
