@@ -365,12 +365,13 @@ export default {
     // nothing else, so Foreman's reply travels as that error. In the TUI with Foreman's TUI part installed, the
     // person's `/foreman` runs there instead (`tui.ts`); this one serves the apps, the HTTP API, the SDK and a TUI
     // without that part. A server command cannot tell who sent it, so `attended` is true only for `allow <id>`, after
-    // the person answered OpenCode's own question in its interface: merge and reject find nobody attending here.
+    // the person answered OpenCode's own question in its interface: merge, reject and a change of
+    // the reviewer find nobody attending here.
     await ctx.command.transform((editor: any) => {
       editor.add({
         name: "foreman",
         description: "Foreman: the board | verdict [pr|branch] | pipeline | prs | issues | use [path|n] | status [path] | "
-                     + "allow [id] | review [target] [--fresh] | reviewer [model] | help (merge, reject: in the TUI)",
+                     + "allow [id] | review [target] [--fresh] | reviewer | help (merge, reject, choosing the reviewer: in the TUI)",
         execute: async (input: any) => {
           const args = commandArgs(input?.prompt)
           let attended = false

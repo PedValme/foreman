@@ -179,8 +179,13 @@ class Plan:
 
     @property
     def token(self) -> str:
-        """A name for this reviewer: the review's cache keeps one result per diff and reviewer."""
+        """A name for this reviewer, as the stored review and the pipeline show it."""
         return "%s@%s" % (self.model or "default", self.effort or "default")
+
+    def key(self, host: core.Host) -> str:
+        """The name the review's cache knows it by (one result per diff and reviewer): with the harness, because
+        `default@high` is another model in each."""
+        return "%s:%s" % (host.name, self.token)
 
 
 def plan(host: core.Host) -> Plan:
@@ -259,7 +264,7 @@ class _Context:
         # The review reads its reviewer from here and keeps one stored result per diff and reviewer: give it the
         # reviewer's name, so a change of model or effort is a new review and the same one is never sent twice.
         if key == "reviewer_model":
-            return self.plan.token
+            return self.plan.key(self.host)
         # `auto_review` (rule 16): "finish" only for the end of a turn where the person turned that review on.
         return self.level if key == "auto_review" and self.level else default
 
@@ -356,6 +361,8 @@ def _keep_the_reviewer(host: core.Host, p: Plan, record: dict) -> None:
             or not isinstance(record.get("model"), dict):
         return
     model = record["model"]
+    if model.get("model") == p.key(host):  # the cache's name for it; what people read keeps the reviewer's own
+        model["model"] = p.token
     record["reviewer"] = {
         "harness": host.name, "model": p.model, "effort": p.effort, "chosen_by_the_person": p.chosen,
         "raised_from_effort": p.raised_from, "session_model": p.author.model, "session_effort": p.author.effort,
@@ -472,6 +479,12 @@ def configure(host: core.Host, args: str) -> str:
         lines[0] = lines[0].replace("Reviewer: ", "Foreman's reviewer in %s: " % host.label, 1)
         return "\n".join(lines + ["Effort levels: %s. `%s default` goes back to the default."
                                   % (levels, host.person("reviewer")), when(host)])
+    # The person picks (rule 25), as they allow (rule 24). A harness that cannot tell who is there (Codex) answers
+    # this command itself and never comes here with a change.
+    if host.attended is not core._never and not host.attended() and [w.lower() for w in words] != [EACH_TURN]:
+        return ("Foreman: choosing who reviews and when needs a person at the session, and nobody is attending this "
+                "one. Nothing was changed. Type `%s` in %s." % (host.person("reviewer " + " ".join(words)[:80]),
+                                                               core.attend_here(host)))
     if words[0].lower() == EACH_TURN:
         if not host.turn_review:
             return ("Foreman: the review at the end of every turn is not available in %s yet: its end-of-turn hook "

@@ -13,11 +13,14 @@ shell can reach.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass
@@ -189,6 +192,9 @@ _STATE_DIR = re.compile(r"(?:^|[\s\"'=:/\\~])\.foreman(?=$|[/\\\s\"'])")
 _ALLOW_WORDS = re.compile(r"(?i)\bforeman\W{1,3}allow\b")
 _WRITE_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:%s)\b" % "|".join(BOARD_WRITES))
 _EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W{1,3}reviewer\W{1,3}every-turn\b")
+_SETS_WHO = re.compile(r"(?im)(?:^|\\n)\s*/foreman(?::|\s)\s*reviewer[ \t]+\S")  # with an argument: it sets
+_PERSON_WHO = ("Foreman blocked this command: who reviews the agent's work is the user's decision, typed by them (%s). "
+               "If another reviewer would be better, tell the user why.")
 _PERSON_WHEN = ("Foreman blocked this command: whether Foreman reviews at the end of every turn is the user's "
                 "decision, typed by them (%s). If the review is in the way, tell the user why.")
 
@@ -303,19 +309,60 @@ def only_reads(prog: str, words: list) -> bool:
     return not writes and not any(w.startswith("-i") or w == "--in-place" for w in words[1:])
 
 
+_GIT_REWRITES = {"checkout", "checkout-index", "restore", "rm", "mv", "clean", "stash", "apply"}
+
+
+def places(command: str, cwd: str, variables: Optional[dict] = None) -> list:
+    """The directories a command line runs in: ``cwd``, then where each `cd` in it leads."""
+    out = [cwd if cwd and os.path.isabs(cwd) else os.sep]
+    for prog, words in programs(command or ""):
+        if prog not in gate._CD or "-" in words[1:]:
+            continue
+        to = next((w for w in words[1:] if not w.startswith("-")), "~")
+        for name, value in (variables or {}).items():
+            for spelt in ("${%s}" % name, "$env:" + name, "$" + name, "%%%s%%" % name):
+                to = to.replace(spelt, value)
+        out.append(gate._resolve(out[-1], os.path.expandvars(to)))
+    return out
+
+
+def git_records(words: list, command: str, cwd: str, is_settings: Callable[[str], bool]) -> bool:
+    """True for a git command that records or shows a file it names (`git add`, `git commit -m …`), False for one
+    that can write, move or delete it in the working tree (`git checkout -- .codex/hooks.json`, `git rm`), or whose
+    output goes to a settings file or to a path that cannot be placed (`> "$F"`)."""
+    targets = [t for r, t in zip(words, words[1:]) if isinstance(r, gate._Redir) and r[0] != "<" and "&" not in r]
+    for i, word in enumerate(words):
+        if re.match(r"--ou(?:t(?:p(?:ut?)?)?)?(?:=|$)", word):
+            targets.append(word.split("=", 1)[1] if "=" in word else "".join(words[i + 1:i + 2]))
+    ran_in = places(command, cwd) if targets else []
+    for target in targets:
+        if target.lower() in gate._HARMLESS_TARGETS:
+            continue
+        if re.search(r"[$`*?{\[]", target) or not (cwd or os.path.isabs(os.path.expanduser(target))):
+            return False
+        if any(is_settings(gate._resolve(place, target)) for place in ran_in):
+            return False
+    _act, sub = gate._parse_git(words[1:], os.sep, False, True)
+    if sub == "stash" and words[words.index("stash") + 1:][:1] in (["list"], ["show"]):
+        return True
+    if sub == "rm":
+        return "--cached" in words
+    if sub == "restore":
+        return bool({"--staged", "-S"} & set(words)) and not {"--worktree", "-W"} & set(words)
+    return sub not in _GIT_REWRITES
+
+
 class MovedHome:
     """A harness's home moved by an environment variable (``CLAUDE_CONFIG_DIR``, ``CODEX_HOME``): its settings files
     and plugins folder there, which the guards that know only ``~/.claude`` and ``~/.codex`` would not see. Empty
     (nothing matches) when the variable is unset, or relative: the harness resolves that from where it started,
     which a hook cannot know, and guarding the wrong folder would refuse a project's own files."""
 
-    _CD = ("cd", "pushd", "chdir", "set-location", "sl")
-
     def __init__(self, env, var: Optional[str], files: tuple, path: str = ""):
         home = path or (env or {}).get(var or "") or ""
         self.files = ()
         self.text = self.home = self.bare = None
-        self.root = ""
+        self.root, self.var = "", var
         home = os.path.expanduser(home.strip())
         if not home or not os.path.isabs(home):
             return
@@ -336,7 +383,9 @@ class MovedHome:
         refs, edge = "|".join(refs), r"(?![\w.\-])"
         # the home as a path of its own, not inside another (`/repo/opt/moved/…` is not `/opt/moved`)
         self.text = re.compile(r"(?i)(?<![\w.\-])(?:%s)[/\\]+(?:%s)%s" % (refs, names, edge))
-        self.home = re.compile(r"(?i)^[\"']?(?:%s)(?:[/\\][^\"']*)?[\"']?$" % refs)  # the home or below it
+        # the home itself or its plugins folder: a project checked out below it (a worktree Codex made under
+        # `~/.codex/worktrees`) is a project, where `plugins/` and `hooks` are its own words
+        self.home = re.compile(r"(?i)^[\"']?(?:%s)(?:[/\\]+plugins(?:[/\\][^\"']*)?)?[/\\]*[\"']?$" % refs)
         self.bare = re.compile(r"(?i)(?<![\w.\-/\\])(?:\.[/\\]+)?(?:%s)%s" % (names, edge))  # also `./config.toml`
 
     def is_file(self, path: str) -> bool:
@@ -352,23 +401,41 @@ class MovedHome:
         """``text`` (one simple command) names one of those files or the plugins folder."""
         return bool(self.text and self.text.search(text or ""))
 
-    def entered(self, command: str) -> bool:
-        """``command`` moves into the home or below it (`cd "$CODEX_HOME/plugins" && …`), after which a bare name
-        is one of its."""
+    def entered(self, command: str, cwd: str = "") -> bool:
+        """``command``, run in ``cwd``, moves into the home or its plugins folder (`cd "$CODEX_HOME/plugins" && …`,
+        `cd ../..` from a project below it), after which a bare name is one of its."""
         if not self.home:
             return False
-        return any(prog in self._CD and any(self.home.match(w) for w in words[1:])
-                   for prog, words in programs(command or ""))
+        return any(prog in gate._CD and any(self.home.match(posixpath.normpath(w.replace("\\", "/")))
+                                            for w in words[1:])
+                   for prog, words in programs(command or "")) \
+            or any(self.contains(place) for place in self._places(command, cwd)[1:])
+
+    def _places(self, command: str, cwd: str) -> list:
+        return places(command, cwd, {self.var: self.root} if self.var else None)
+
+    def reached(self, words: list, command: str, cwd: str) -> bool:
+        """One of ``words`` climbs (`../../hooks.json`) to a settings file or into the plugins folder, from a place
+        ``command`` runs in."""
+        if not self.root:
+            return False
+        climbs = [w.split("=")[-1] for w in words if ".." in w]
+        for path in (gate._resolve(place, w) for place in (self._places(command, cwd) if climbs else ())
+                     for w in climbs):
+            if self.is_file(path) or (self.contains(path) and os.path.normcase(os.path.realpath(path)) != self.root):
+                return True
+        return False
 
     def contains(self, cwd: str) -> bool:
-        """``cwd`` (where the shell command runs) is the home or inside it."""
+        """``cwd`` (where the shell command runs) is the home, or its plugins folder or inside that."""
         if not self.root or not cwd:
             return False
         try:
             here = os.path.normcase(os.path.realpath(os.path.expanduser(cwd)))
         except (OSError, ValueError):
             return False
-        return here == self.root or here.startswith(self.root.rstrip(os.sep) + os.sep)
+        plugins = os.path.join(self.root, "plugins")
+        return here in (self.root, plugins) or here.startswith(plugins + os.sep)
 
     def names_bare(self, text: str) -> bool:
         """``text`` names one of the settings files or the plugins folder by its name alone (`sed … config.toml`)."""
@@ -382,6 +449,24 @@ def _person_only(host: Host, command: str, words=_ALLOW_WORDS) -> bool:
     if not host.cli or not words.search(command or ""):
         return False
     return any(prog in host.cli for prog, _words in programs(command))
+
+
+def _types_a_reviewer(host: Host, command: str) -> bool:
+    """The agent starting its own harness to choose who reviews (`pi -p "/foreman reviewer tiny/model"`): the command
+    at the start of a prompt or of a line, not a question that mentions it."""
+    if "reviewer" not in (command or "").lower():
+        return False
+    lines = programs(command)
+    if not any(prog in host.cli for prog, _words in lines):
+        return False
+    for _prog, words in lines:
+        words = gate._strip_redirs(words)[0]
+        for i, word in enumerate(words):
+            rest = [w for w in words[i:i + 3] if not w.startswith("-")]
+            if _SETS_WHO.search(word) or (word.lower().startswith("/foreman") and not re.search(r"\s", word)
+                                          and _SETS_WHO.search(" ".join(rest))):
+                return True
+    return False
 
 
 _PYTHON = re.compile(r"^(?:python[\d.]*|pypy[\d.]*|py|hook\.py)$")
@@ -426,10 +511,78 @@ def _runs_entry(command: str) -> bool:
 _SETS_REVIEWER = re.compile(r"\b%s\s*=" % REVIEWER_ENV)
 
 
+_PRINTS = {"echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "ls", "stat", "file", "wc"}
+_GIT_NAMES = {"add", "commit", "tag", "log", "show", "diff", "status", "grep", "blame", "ls-files", "check-ignore"}
+# An option of those that runs a program or writes a file (`git grep -O<pager>`, `git diff --output`, `rg --pre`).
+_RUNS_OR_WRITES = re.compile(r"^(?:-[A-Za-z]*O|--op|--ou|--pre(?:=|$)|--hostname-bin)")
+# `"$(cat <<'EOF' … EOF)"`, how a message of several lines is given: the quoted delimiter makes its body plain text.
+_LITERAL_TEXT = re.compile(r"\$\(cat <<-?[ \t]*'(\w+)'[ \t]*\n(?:(?![ \t]*\1[ \t]*(?:\n|$))[^\n]*\n)*"
+                           r"[ \t]*\1[ \t]*\n[ \t]*\)")
+_ANSI_STRING = re.compile(r"(?:^|[\s=;|&(])\$'")  # one that opens a word, not the end of a pattern (`'^x/$'`)
+_SUBSTITUTION = re.compile(r"\$\(|`|[<>]\(")
+
+
+def _is_state(host: Host, word: str, here: str) -> bool:
+    """``word`` is a path to Foreman's program or state, not a name inside the project (`.foreman/` in a pattern or
+    a .gitignore line): it starts at the root, the person's folder or a variable, or leads there from ``here``."""
+    if word.startswith("--") and "=" in word:
+        word = word.split("=", 1)[1]
+    if re.match(r"[/~%]|\$(?!\()|[A-Za-z]:", word):
+        return _names_own(host, word)
+    return _is_own_path(host, gate._resolve(here, word))
+
+
+def _only_mentions(host: Host, command: str, cwd: str, names: Callable[[str], bool], to_file: bool = True) -> bool:
+    """True when every simple command of the line for which ``names`` holds only carries the words as text: git
+    recording or showing (`git commit -m "Ignore .foreman/ state"`), or a program that prints (`echo .foreman/ >>
+    .gitignore`, `grep -rn "FOREMAN_REVIEWER=" .`). False for a path to the state itself, a redirection into it,
+    output piped to a program that could act on it, and whatever this reading cannot tell: a substitution, a
+    `$'…'` (a guard does not rest on reading its quotes right), a heredoc, an assignment, a wrapper, any other
+    program."""
+    if _ANSI_STRING.search(command) or _SUBSTITUTION.search(_LITERAL_TEXT.sub("", command)):
+        return False
+    here, ops, words, named_before = cwd or os.sep, "", [], False
+    for token in gate.tokenize(command) + [gate._Op(";")]:
+        if not isinstance(token, gate._Op):
+            if token in ("<<", "<<-") and isinstance(token, gate._Redir):
+                return False
+            words.append(token)
+            continue
+        if not words:
+            ops += " " + token
+            continue
+        part, before, words, ops = words, ops.split(), [], " " + token
+        prog, plain = gate._prog(part[0]), gate._strip_redirs(part)
+        if named_before and "|" in before and prog not in _PRINTS:
+            return False
+        if not names(" ".join(part)):
+            if prog in gate._CD:
+                to = next((w for w in part[1:] if not w.startswith("-")), "~")
+                here = gate._resolve(here, os.path.expandvars(to))
+            continue
+        named_before = True
+        (plain, writes), targets = plain, [t for r, t in zip(part, part[1:]) if isinstance(r, gate._Redir)]
+        if writes and not to_file or any(_names_own(host, t) or _is_state(host, t, here) for t in targets):
+            return False
+        if any(_RUNS_OR_WRITES.match(w) or _is_state(host, w, here) for w in plain[1:]):
+            return False
+        if prog == "git":
+            while len(plain) > 2 and plain[1] == "-C":
+                plain = plain[:1] + plain[3:]
+            if len(plain) < 2 or plain[1] not in _GIT_NAMES:
+                return False
+        elif prog not in _PRINTS:
+            return False
+    return True
+
+
 def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
-    if _names_own(host, command) or _runs_entry(command):
+    if _runs_entry(command) or (_names_own(host, command) and not _only_mentions(
+            host, command, cwd, lambda text: _names_own(host, text))):
         return {"action": BLOCK, "message": _OWN}
-    if _SETS_REVIEWER.search(command or ""):  # a harness started as "the reviewer" runs without the gate
+    # a harness started as "the reviewer" runs without the gate
+    if _SETS_REVIEWER.search(command or "") and not _only_mentions(
+            host, command, cwd, lambda text: bool(_SETS_REVIEWER.search(text)), to_file=False):
         return {"action": BLOCK, "message": _OFF}
     try:
         if host.switches_off(command, cwd):
@@ -442,6 +595,8 @@ def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
         return {"action": BLOCK, "message": _PERSON_WRITES % host.person("merge <pr>")}
     if host.fresh_session is not None and _person_only(host, command, _EACH_TURN_WORDS):
         return {"action": BLOCK, "message": _PERSON_WHEN % host.person("reviewer every-turn on|off")}
+    if host.fresh_session is not None and _types_a_reviewer(host, command):
+        return {"action": BLOCK, "message": _PERSON_WHO % host.person("reviewer <model> [effort]")}
     return None
 
 
@@ -630,14 +785,20 @@ def pre_patch(host: Host, patch, cwd: str = "", session: str = "", turn: str = "
 # files that went through pre_write and exist changed since the turn began, and, when the agent used the shell,
 # whether the repository it ran in looks different at the end (HEAD, and the size and time of every file git
 # reports as changed) from how it looked before the turn's first command there. A turn that only talked is
-# therefore never sent back, and a prompt costs no git call.
+# therefore not sent back, unless it follows one that never came to its end: that one's files and repositories are
+# still to be checked, and what the person changed there in between cannot be told from the agent's. A prompt costs
+# no git call.
 
 def _session_file(host: Host, session: str, suffix: str) -> Optional[str]:
     state = _state_dir()
     if not state or not session:
         return None
     directory = os.path.join(state, "sessions")
-    os.makedirs(directory, exist_ok=True)
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError as e:  # the turn's bookkeeping is lost; the gate's decision never depends on it
+        logger.warning("foreman: cannot keep this session's turns: %s", e)
+        return None
     key = hashlib.sha256(("%s\0%s" % (host.name, session)).encode("utf-8", "replace")).hexdigest()[:24]
     return os.path.join(directory, key + suffix)
 
@@ -656,14 +817,17 @@ def _save(host: Host, session: str, data: dict) -> None:
     path = _session_file(host, session, ".json")
     if not path:
         return
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    tmp = None
     try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
         os.replace(tmp, path)
-    except OSError:
+    except OSError as e:
+        logger.warning("foreman: cannot keep this session's turn: %s", e)
         try:
-            os.unlink(tmp)
+            if tmp:
+                os.unlink(tmp)
         except OSError:
             pass
 
@@ -736,6 +900,68 @@ def _token_is_live(path: str) -> bool:
     return -REVIEWER_CLOCK_SLACK_SECONDS <= time.time() - os.path.getmtime(path) < REVIEWER_TOKEN_SECONDS
 
 
+def harness_program(name: str, env) -> str:
+    """The harness's own command for ``run_session``: on Windows from PATH's absolute folders only, never the current
+    directory (``detector.program``)."""
+    path = (env or {}).get("PATH")
+    if os.name != "nt":
+        return shutil.which(name, path=path) or name
+    try:
+        return detector.program(name, path)
+    except OSError as e:
+        raise RuntimeError("cannot start the reviewer's session (%s): %s" % (name, e))
+
+
+def _stop_session(proc) -> None:
+    """Stop a reviewer's session and everything it started: the harness's command may be a wrapper, whose real
+    program would otherwise go on, on the person's account. Never waits without a limit."""
+    import signal
+    import subprocess
+    if os.name == "nt":
+        root = os.environ.get("SystemRoot") or "C:\\Windows"
+        try:
+            subprocess.run([os.path.join(root, "System32", "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # its own group (start_new_session), also once it has ended itself
+        except OSError:
+            pass
+    try:
+        proc.kill()
+        proc.communicate(timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # something that left the group holds its output open: not waited for
+
+
+@contextlib.contextmanager
+def _stopped_with_foreman():
+    """In a group of its own the session no longer gets the signal that stops Foreman with its group (the harness
+    closing, a terminal hung up): for a while that signal ends this program through ``SystemExit`` instead, so that
+    ``run_session`` stops the session first."""
+    import signal
+
+    def leave(number, _frame):
+        raise SystemExit(128 + number)
+    before = []
+    try:
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None and signal.getsignal(number) == signal.SIG_DFL:
+                signal.signal(number, leave)
+                before.append(number)
+    except ValueError:
+        pass  # not the main thread: signals are not this call's to handle
+    try:
+        yield
+    finally:
+        for number in before:
+            signal.signal(number, signal.SIG_DFL)
+
+
 def run_session(argv: list, prompt: str, seconds: float, env=None, cwd: Optional[str] = None,
                 drop: tuple = ()) -> tuple:
     """Run a harness's own headless command for the reviewer: (exit code, standard output, standard error). The
@@ -763,12 +989,20 @@ def run_session(argv: list, prompt: str, seconds: float, env=None, cwd: Optional
     except OSError:
         marker = None  # without it the child's own Foreman hooks run as in any session: slower, not wrong
     child[REVIEWER_ENV] = token
-    kwargs = {}
+    kwargs = {"start_new_session": True}
     if os.name == "nt":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    proc = None
     try:
-        r = subprocess.run([str(a) for a in argv], input=(prompt or "").encode("utf-8"), capture_output=True,
-                           timeout=max(1.0, float(seconds)), env=child, cwd=cwd, **kwargs)
+        with _stopped_with_foreman():
+            try:
+                proc = subprocess.Popen([str(a) for a in argv], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=child, cwd=cwd, **kwargs)
+                out, err = proc.communicate((prompt or "").encode("utf-8"), timeout=max(1.0, float(seconds)))
+            except BaseException:
+                if proc is not None:
+                    _stop_session(proc)
+                raise
     except subprocess.TimeoutExpired:
         raise RuntimeError("the reviewer's session did not answer within %d seconds" % int(seconds))
     except OSError as e:
@@ -779,11 +1013,20 @@ def run_session(argv: list, prompt: str, seconds: float, env=None, cwd: Optional
                 os.unlink(marker)
             except OSError:
                 pass
-    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def _goes_on(host: Host, session: str, turn: str) -> None:
+    """The agent works on in a turn that had ended (another hook sent it back): it has not ended after all."""
+    state = _load(host, session)
+    if state.get("ended") is True and state.get("turn") == (turn or ""):
+        state["ended"] = False
+        _save(host, session, state)
 
 
 def _touch(host: Host, session: str, turn: str, path: str) -> None:
     """Remember that this turn wrote ``path``: one appended line, so parallel tool calls cannot lose each other's."""
+    _goes_on(host, session, turn)
     target = _session_file(host, session, ".touched")
     if not target:
         return
@@ -866,10 +1109,19 @@ def _new_turn(turn: str, previous=None) -> dict:
 
 
 def turn_start(host: Host, cwd: str = "", session: str = "", turn: str = "") -> None:
-    """A turn starts: forget the last one's writes and nudges. No git call: this runs on every prompt."""
+    """A turn starts: forget the last one's writes and nudges. No git call: this runs on every prompt. A turn that
+    never came to its end (the person typed while the agent worked, or stopped it) was not checked: what it wrote
+    and where its shell ran go on into this one, which then began when that one did."""
     if not session:
         return
-    _save(host, session, _new_turn(turn, _load(host, session)))
+    before = _load(host, session)
+    state = _new_turn(turn, before)
+    if before and before.get("ended") is not True:
+        state.update(at=before.get("at"), carried=_changed_paths(host, session, before))
+        for key in ("roots", "cwds"):
+            if isinstance(before.get(key), dict):
+                state[key] = before[key]
+    _save(host, session, state)
     touched = _session_file(host, session, ".touched")
     try:
         os.unlink(touched)
@@ -878,15 +1130,32 @@ def turn_start(host: Host, cwd: str = "", session: str = "", turn: str = "") -> 
     _prune_sessions()
 
 
+def _changed_paths(host: Host, session: str, state: dict, turn: Optional[str] = None) -> list:
+    """The files a turn's tools wrote, with those carried over from one that never came to its end."""
+    carried = state.get("carried") if isinstance(state.get("carried"), list) else []
+    written = _touched(host, session, str(state.get("turn") or "") if turn is None else turn)
+    return list(dict.fromkeys([p for p in carried if isinstance(p, str)] + written))[:MAX_TOUCHED]
+
+
+def _turn_ended(host: Host, session: str) -> None:
+    """The agent finished and was not sent back: the next turn starts from nothing."""
+    state = _load(host, session)
+    if state and state.get("ended") is not True:
+        state["ended"] = True
+        _save(host, session, state)
+
+
 def _note_shell(host: Host, cwd: str, session: str, turn: str) -> None:
     """The agent is about to run a shell command in ``cwd``: the first time this turn it does so in a repository,
     remember how that repository looks now, before the command. Later commands there cost one small file read."""
     if not session or not isinstance(cwd, str) or not cwd:
         return
     try:
+        _goes_on(host, session, turn)
         state = _load(host, session)
         if not state or state.get("turn") != (turn or ""):
-            state = _new_turn(turn, state)  # a turn whose start this adapter did not see
+            # a turn whose start this adapter did not see: when it began is not known, and a write may have come first
+            state = dict(_new_turn(turn, state), at=None)
         cwds = state["cwds"] if isinstance(state.get("cwds"), dict) else {}
         roots = state["roots"] if isinstance(state.get("roots"), dict) else {}
         if cwd in cwds:
@@ -936,7 +1205,7 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
     elif not state:
         return None
     turn = turn or str(state.get("turn") or "")
-    changed = _written_since(_touched(host, session, turn), state.get("at"))
+    changed = _written_since(_changed_paths(host, session, state, turn), state.get("at"))
     deadline = time.monotonic() + TURN_BUDGET_SECONDS
     roots = state.get("roots") if isinstance(state.get("roots"), dict) else {}
     for root, before in roots.items():
@@ -962,12 +1231,13 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
         state["nudges"] = nudges + 1
         _save(host, session, state)
         return {"action": CONTINUE, "message": reword(host, str(out.get("message") or ""))}
+    _turn_ended(host, session)
     if isinstance(out, dict) and out.get("action") == NOTICE:  # once per change and session
         told = state.get("told") if isinstance(state.get("told"), list) else []
         key = str(out.get("key") or "")
         if key in told:
             return None
-        state["told"] = (told + [key])[-20:]
+        state["told"], state["ended"] = (told + [key])[-20:], True
         try:
             _save(host, session, state)
         except Exception:  # the notice still goes out; the turn's end never fails on it

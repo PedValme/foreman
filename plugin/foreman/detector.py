@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import hashlib
 import json
 import os
@@ -1349,6 +1350,34 @@ def child_env(tool: str, extra: Optional[dict] = None, environ: Optional[dict] =
     return env
 
 
+def program(name: str, path: Optional[str] = None) -> str:
+    """What to start for the program ``name``. On Windows a bare name is looked for in the current directory before
+    PATH, so a clone with a ``git.exe`` at its root would have it run: there it is the absolute path found in PATH's
+    absolute folders (``path``, or this process's), and FileNotFoundError when none has it. Elsewhere, the name."""
+    if os.name != "nt":
+        return name
+    # git.exe only: a git.bat (some tool sets ship one) goes through cmd.exe, which would read a branch's or a file's
+    # name as more than an argument
+    pathext = ".EXE" if name == "git" else os.environ.get("PATHEXT", "")
+    return _windows_program(name, os.environ.get("PATH", "") if path is None else path, pathext)
+
+
+@functools.lru_cache(maxsize=64)  # a program not found is not remembered: it may be installed later
+def _windows_program(name: str, path: str, pathext: str) -> str:
+    endings = [e for e in pathext.split(";") if e.startswith(".")] or [".COM", ".EXE", ".BAT", ".CMD"]
+    if os.path.splitext(name)[1].lower() in [e.lower() for e in endings]:
+        endings = [""]
+    for folder in path.split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not os.path.isabs(folder):
+            continue
+        for ending in endings:
+            found = os.path.join(folder, name + ending)
+            if os.path.isfile(found):
+                return found
+    raise FileNotFoundError("%s was not found on PATH" % name)
+
+
 _DIFF_OPTS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
 # git answers "Binary files differ" for a file its attributes mark as having no diff (`tests/** -diff` in a
 # .gitattributes of the same change, of the base, or in .git/info/attributes), and a test switched off or a secret
@@ -1589,7 +1618,7 @@ class Repo:
         try:
             # --no-replace-objects: a `git replace` of the commit being read would show another commit's content,
             # while a push sends the real one.
-            r = subprocess.run(["git", "--no-replace-objects", "-c", "core.quotePath=false",
+            r = subprocess.run([program("git"), "--no-replace-objects", "-c", "core.quotePath=false",
                                 "-c", "log.showSignature=false", "-c", "color.ui=false", *args],
                                cwd=self.root, input=stdin,
                                capture_output=True, timeout=timeout, env=env, **kwargs)

@@ -92,7 +92,7 @@ class GhError(Exception):
 
 
 def _default_runner(args: list, cwd: str, timeout: float) -> tuple:
-    exe = shutil.which("gh")
+    exe = detector.program("gh") if os.name == "nt" else shutil.which("gh")  # never the current directory's
     if not exe:
         raise FileNotFoundError("gh")
     env = detector.child_env("gh", {"GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",

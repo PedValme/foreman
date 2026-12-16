@@ -144,8 +144,8 @@ def _switches_off(command: str, cwd: str = "") -> bool:
     that deletes, moves or empties (a glob) a folder where OpenCode finds plugins (the project's `.opencode` and its
     plugin folder, the user's `~/.config/opencode` or `$XDG_CONFIG_HOME/opencode` and its plugin folder), or a
     line whose command writes OpenCode's configuration file (redirection, `tee`, `mv`/`cp` destination, `sed -i`)
-    while the line holds an entry removing plugins (`"-*"`). One that only reads (`cat`, `grep`) or git (which
-    records a path or a message) is not one.
+    while the line holds an entry removing plugins (`"-*"`). One that only reads (`cat`, `grep`) or git that
+    records a path or a message is not one.
 
     Not judged: one other named file in a plugin folder (a project's own plugins), and a plain copy of another file
     over the configuration (`cp mine.json opencode.json`), whose content the command does not show; refusing every
@@ -158,15 +158,19 @@ def _switches_off(command: str, cwd: str = "") -> bool:
         text = " ".join(w for w in words if isinstance(w, str))
         if prog in CLI and _PLUGIN_OFF.search(text) and _FOREMAN.search(text):
             return True
-        if prog == "git" or core.only_reads(prog, words):
+        if core.git_records(words, command, cwd, _is_config) if prog == "git" else core.only_reads(prog, words):
             continue
         # Foreman named as a word, not as part of a folder's path (a clone or a project may be called foreman).
         named = any(_FOREMAN.search(w) for w in words[1:] if isinstance(w, str) and not re.search(r"[/\\]", w))
         if (_CONFIG_FILE.search(text) and named) or _OWN_PLUGIN.search(text):
             return True
-        if prog in _REMOVERS:
+        _act, sub = gate._parse_git(words[1:], os.sep, False, True) if prog == "git" else (None, "")
+        if prog in _REMOVERS or sub in ("rm", "clean", "mv"):
             operands = _operands(words)
-            targets = operands[:-1] if prog == "mv" else operands
+            if sub:  # what follows it, without what `git clean -e` leaves alone
+                operands = _operands([w for i, w in enumerate(words) if i >= words.index(sub)
+                                      and words[i - 1] not in ("-e", "--exclude")])
+            targets = operands[:-1] if "mv" in (prog, sub) else operands
             # The folder itself or a glob over it, not one other named file inside it (a project's own plugins).
             if any(_is_plugin_home(w) for w in targets):
                 return True
@@ -251,9 +255,8 @@ def _fresh_session(env=None):
     too: ``opencode run`` takes its directory from ``PWD`` before the process's own."""
     def run(system: str, prompt: str, schema: dict, model: str, effort: str, seconds: float) -> core.Answer:
         import secrets
-        import shutil
         base = dict(os.environ if env is None else env)
-        program = shutil.which(PROGRAM, path=base.get("PATH")) or PROGRAM
+        program = core.harness_program(PROGRAM, base)
         agent = "foreman-reviewer-" + secrets.token_hex(4)
         argv = [program, "run", "--standalone", "--archived", "--format", "json", "--agent", agent]
         if model:

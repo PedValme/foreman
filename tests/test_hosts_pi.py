@@ -237,11 +237,11 @@ class TheReviewersHost(PiCase):
         self.assertPiWords(reply)
 
     def test_choosing_a_reviewer_is_kept_and_checked_against_pis_levels(self):
-        self.assertIn("reviewer set", self.ask("command", args="reviewer some-model low")["reply"])
+        self.assertIn("reviewer set", self.ask("command", args="reviewer some-model low", attended=True)["reply"])
         shown = self.ask("command", args="reviewer", model="other/model", effort="medium")["reply"]
         self.assertIn("some-model at effort low", shown)
-        self.assertIn("is not an effort level of pi", self.ask("command", args="reviewer some-model fast")["reply"])
-        self.assertIn("back to the default", self.ask("command", args="reviewer default")["reply"])
+        self.assertIn("is not an effort level of pi", self.ask("command", args="reviewer some-model fast", attended=True)["reply"])
+        self.assertIn("back to the default", self.ask("command", args="reviewer default", attended=True)["reply"])
 
 
 

@@ -23,7 +23,7 @@ from . import core
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
-SHELL_TOOLS = {"Bash", "PowerShell"}
+SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}  # Monitor runs a `command` too (one that follows a socket has none)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the installed plugin
 
 # `claude plugin disable foreman`, and `claude plugin marketplace remove foreman-gate`, which uninstalls the
@@ -42,18 +42,23 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
     """`claude plugin disable foreman`, or a command that rewrites Claude Code's settings or its plugins folder to
     switch hooks or this plugin off. Each simple command on its own; one that only reads (`cat`, `grep`) is not
     one."""
-    entered = [h for h in homes if h.entered(command) or h.contains(cwd)]  # `cd ~/.claude && sed … settings.json`
+    entered = [h for h in homes if h.entered(command, cwd) or h.contains(cwd)]  # `cd ~/.claude && …`
+
+    def settings(path: str) -> bool:
+        return _is_config(path) or any(h.is_file(path) for h in homes)
     for prog, words in core.programs(command):
         text = " ".join(words)
         if prog in CLI and _PLUGIN_OFF.search(text) and _FOREMAN.search(text):
             return True
-        if prog == "git" or core.only_reads(prog, words):  # git records a path or a message: it edits no settings
+        # git that records a path or a message edits no settings
+        if core.git_records(words, command, cwd, settings) if prog == "git" else core.only_reads(prog, words):
             continue
         if _SETTINGS.search(text) and (_HOOKS_WORD.search(text) or _FOREMAN.search(text)):
             return True
         if entered and _FOREMAN.search(text):  # inside the home: `rm -rf cache/foreman-gate/…`
             return True
-        if (any(h.named_in(text) for h in homes) or any(h.names_bare(text) for h in entered)) and (
+        if (any(h.named_in(text) or h.reached(words, command, cwd) for h in homes)
+                or any(h.names_bare(text) for h in entered)) and (
                 _HOOKS_WORD.search(text) or _FOREMAN.search(text)):
             return True  # in a home CLAUDE_CONFIG_DIR moved, or a bare file name after a `cd` into a home
         if _PLUGINS_DIR.search(text) and _FOREMAN.search(text):
@@ -103,9 +108,8 @@ def _fresh_session(env):
     asks for. It starts in an empty directory and reads only that directory's local settings, so neither the
     project's instructions nor anyone's hooks or plugins are part of it; it uses the login Claude Code already has."""
     def run(system: str, prompt: str, schema: dict, model: str, effort: str, seconds: float) -> core.Answer:
-        import shutil
         import tempfile
-        program = env.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude", path=env.get("PATH")) or "claude"
+        program = env.get("CLAUDE_CODE_EXECPATH") or core.harness_program("claude", env)
         argv = [program, "-p", "--output-format", "json", "--json-schema", json.dumps(schema), "--tools", "",
                 "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "local",
                 "--system-prompt", system]
