@@ -1470,9 +1470,9 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
 
 # Names of text: a NUL in one (a dump, a string in a source) does not make it a binary nobody reads.
 _TEXT_NAME = re.compile(r"(?i)(^|/)\.env(\.[^/]*)?$|\.(sql|log|csv|tsv|jsonl?|ya?ml|toml|ini|cfg|conf|properties|"
-                        r"env|txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
+                        r"txt|md|rst|xml|html?|css|s?css|less|svg|py|pyi|ipynb|[cm]?[jt]sx?|vue|svelte|rb|go|rs|java|"
                         r"kts?|scala|swift|cs|fs|c|h|cc|cpp|hpp|m|mm|php|pl|lua|sh|bash|zsh|ps1|bat|cmd|tf|gradle|lock|"
-                        r"patch|diff|pem|key|crt)$")
+                        r"patch|diff|pem|key|crt|env)$")
 
 
 def _named_as_text(path: str) -> bool:
