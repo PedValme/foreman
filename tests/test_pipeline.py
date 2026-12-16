@@ -550,6 +550,12 @@ class MergeWithReview(PipelineCase):
         self.assertEqual(pipeline.get("acme/widgets#pr:7")["stage"], "merged")
         self.assertEqual([e["kind"] for e in self.sent], ["merged"])
 
+    def test_concerns_with_nothing_quoted_are_in_the_question(self):
+        ctx, _out = self.merge(FakeLlm(parsed=answer(verdict="CONCERNS")), choice="merge")
+        question = ctx.asked[0][0]
+        self.assertTrue(question.startswith("Review notes:\n"), question)
+        self.assertIn("the model answered CONCERNS and quoted nothing", " ".join(question.split()))
+
     def test_another_host_says_who_reviewed_and_the_board_drops_its_own_words(self):
         llm = FakeLlm(parsed=answer())
         ctx = FakeCtx(llm, choice="merge")

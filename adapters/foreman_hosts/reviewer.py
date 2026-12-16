@@ -131,8 +131,8 @@ def sealed(schema: dict) -> tuple:
 
 def read_sealed(text: str, seal: str) -> Optional[dict]:
     """The one object in ``text`` that carries ``seal`` and has a list of findings, without the seal; None when
-    there is none or when sealed objects differ. Never the first object found. The verdict is not taken from it:
-    the review works that out from the findings it can verify against the diff.
+    there is none or when sealed objects differ. Never the first object found. What it says is judged by the
+    review (``review.parse_result``, ``_final_verdict``), from the findings it can verify against the diff.
 
     It looks only where the seal is written: for each place, the nearest enclosing object that carries it. So the
     work is bounded whatever the text holds (a reviewer may quote a change full of braces)."""

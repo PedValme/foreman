@@ -299,7 +299,7 @@ def pinned(keys: tuple = ()) -> Optional[str]:
 PROBE_SECONDS = 1.5          # how long one command waits for the filesystem of its remembered paths, at most
 _SLOW_FOR_SECONDS = 60.0     # a path that did not answer is not asked again for this long
 _slow: dict = {}             # path -> monotonic time it failed to answer
-_live: dict = {}             # path -> the probe thread last started for it
+_live: dict = {}             # path -> (the probe thread last started for it, the list its answer goes into)
 
 
 def _probe_all(paths: list) -> dict:
@@ -307,28 +307,32 @@ def _probe_all(paths: list) -> dict:
     most ``PROBE_SECONDS``. A path whose filesystem does not answer in time (a network share that went away) is
     (False, None): without this, every pin, list and ``--repo`` waited on it as long as the system did, and
     ``os.path`` calls cannot be interrupted (found in a review). Its daemon thread is left behind, and no second one
-    is started for that path while it still waits."""
-    out, box, workers, now = {}, {}, [], time.monotonic()
+    is started for that path while it still waits: another command waits for that same thread, and a late answer (a
+    disk that was waking up) counts from the moment it arrives."""
+    out, workers, now = {}, [], time.monotonic()
     for path in dict.fromkeys(paths):
-        failed, live = _slow.get(path), _live.get(path)
-        if (failed is not None and now - failed < _SLOW_FOR_SECONDS) or (live is not None and live.is_alive()):
+        failed, (worker, box) = _slow.get(path), _live.get(path) or (None, [])
+        lately = failed is not None and now - failed < _SLOW_FOR_SECONDS
+        if lately and not box:
             out[path] = (False, None)
             continue
+        if worker is None or not (worker.is_alive() or (lately and box)):  # an old late answer is asked again
+            box = []
 
-        def run(path=path):
-            try:
-                box[path] = (os.path.isdir(path), os.path.normcase(os.path.realpath(path)))
-            except (OSError, ValueError):
-                box[path] = (False, None)
-        worker = threading.Thread(target=run, name="foreman-probe", daemon=True)
-        worker.start()
-        _live[path] = worker
-        workers.append((path, worker))
+            def run(path=path, box=box):
+                try:
+                    box.append((os.path.isdir(path), os.path.normcase(os.path.realpath(path))))
+                except (OSError, ValueError):
+                    box.append((False, None))
+            worker = threading.Thread(target=run, name="foreman-probe", daemon=True)
+            worker.start()
+            _live[path] = (worker, box)
+        workers.append((path, worker, box))
     end = time.monotonic() + PROBE_SECONDS
-    for path, worker in workers:
+    for path, worker, box in workers:
         worker.join(max(0.0, end - time.monotonic()))
-        if path in box:
-            out[path] = box[path]
+        if box:
+            out[path] = box[0]
             _slow.pop(path, None)
         else:
             out[path] = (False, None)
@@ -426,6 +430,10 @@ def known_repository(value: str) -> tuple:
                     spellings[os.path.normcase(os.path.normpath(spelt))] = os.path.normpath(root)
     refuse = ("Foreman: `--repo %s` is not a repository Foreman knows on this machine. Pin it once with "
               "`/foreman use <path>` where it lives; then `--repo` can name it." % trim(value, 60))
+    silent = sum(1 for r in remembered if r in _slow)
+    if silent:
+        refuse += (" %d remembered repositor%s did not answer in time (a disk waking up, a network share): if it is "
+                   "one of them, try again in a moment." % (silent, "y" if silent == 1 else "ies"))
     if not value:
         return None, refuse
     path = os.path.expanduser(value)
@@ -1383,7 +1391,7 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
     """The second model's review of the pull request's exact head, from the store when the same diff was reviewed
     by the same reviewer, else run now. {"pre": lines to show first, "notes": lines for the question, "unreviewed":
     why the review could not run or "", "refuse": lines when verified BLOCKING findings refuse the merge}."""
-    from . import review
+    from . import pipeline, review
     out = {"pre": [], "notes": [], "unreviewed": "", "refuse": None, "refuse_detail": ""}
     try:
         rec = review.run_review(str(number), keys, platform, where=root, pr_view=v)
@@ -1443,6 +1451,8 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         notes.append("  ... and %d more (`/foreman review %d`)" % (len(rec["findings"]) - 4, number))
     if rec.get("dropped_unverified"):
         notes.append("  %d finding(s) dropped: their quote is not in the diff" % rec["dropped_unverified"])
+    if pipeline.unquoted_concerns(rec):
+        notes.append("  %s (`/foreman review %d`)" % (pipeline.unquoted_concerns(rec), number))
     cov = rec.get("coverage") or {}
     if cov and not cov.get("complete", True):
         notes.append("  partly reviewed: %s" % trim(cov.get("note"), WIDTH - 20))
