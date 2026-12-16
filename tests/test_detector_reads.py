@@ -180,8 +180,9 @@ class AttributesAndBinaries(GitRepoCase):
 
     def test_a_real_binary_under_an_unknown_name_is_not_read_as_text(self):
         base = self.git("rev-parse", "HEAD").strip()
-        with open(os.path.join(self.root, "weights.xyz"), "wb") as fh:
-            fh.write(b"\0\1\2" + KEY.encode() + b"\n" * (detector._TEXT_REREAD_MAX_BYTES + 1))
+        for name in ("weights.xyz", "server"):  # a compiled program has no extension
+            with open(os.path.join(self.root, name), "wb") as fh:
+                fh.write(b"\0\1\2" + KEY.encode() + b"\n" * (detector._TEXT_REREAD_MAX_BYTES + 1))
         self.assertEqual(self.found(), [])
         self.commit("weights")
         self.assertEqual(detector.scan_range(detector.Repo(self.root), base).findings, [])  # nor at the push
@@ -265,6 +266,39 @@ class Diffs(GitRepoCase):
         self.commit("another, marked")
         found = detector.scan_range(detector.Repo(self.root), base).findings
         self.assertIn(("secret-history", False), [(f.rule, f.allowed) for f in found])
+
+    def test_what_is_no_secret_may_change_on_the_line_that_is_marked(self):
+        self.write("app.py", "x = 1\n")
+        self.commit("base")
+        base = self.git("rev-parse", "HEAD").strip()
+        word = "pass" + "word"
+        for n, (path, before, after) in enumerate((
+                ("k.py", "{'token': '%s', '" + word + "': 'changeme123'}", "{'token': '%s'}"),
+                ("tests/test_k.py", "login(" + word + "='fixture-one', token='%s')", "login(" + word + "='fixture-two', token='%s')"),
+                ("u.py", "a = '%s', 'postgres://u:" + word + "@localhost/a'", "a = '%s'"))):
+            self.write(path, before % KEY + "\n")
+            self.commit("one")
+            self.write(path, after % KEY + "  # " + detector.MARKER + "\n")
+            self.commit("marked")
+            found = [f for f in detector.scan_range(detector.Repo(self.root), base).findings if f.file == path]
+            self.assertEqual([(f.rule, f.allowed) for f in found], [("secret", True)], path)
+
+    def test_many_binaries_take_a_few_calls_to_git(self):
+        self.write("app.py", "x = 1\n")
+        self.commit("base")
+        base = self.git("rev-parse", "HEAD").strip()
+        for n in range(60):
+            self.write("d/f%d [x].store" % n, "\0%d" % n)
+        self.commit("binaries")
+        calls, real = [], detector.Repo.git
+
+        def git(repo, *args, **kwargs):
+            calls.append(args[0])
+            return real(repo, *args, **kwargs)
+        with mock.patch.object(detector.Repo, "git", git):
+            found = detector._only_large_binaries(detector.Repo(self.root), ["d/f%d [x].store" % n for n in range(60)],
+                                                  base + "..HEAD")
+        self.assertEqual((found, calls), (set(), ["log", "cat-file"]))
 
     def test_a_name_with_a_line_separator_is_one_name(self):
         paths, deleted, _renamed = detector.paths_from_name_status("D\ttests/a b/test_ok.py\n")
