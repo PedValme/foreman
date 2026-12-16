@@ -78,16 +78,18 @@ class WhatTheShellDoesNotRun(unittest.TestCase):
     def test_a_gated_command_a_substitution_runs_is_read(self):
         for command in ('OUT="$(git push 2>&1)"; echo "$OUT"', 'OUT="`git push`"', 'echo "a $(echo "b $(git push)")"'):
             self.assertIn(["git", "push"], [gate._strip_redirs(s)[0] for s in gate.segments(command)], command)
-        for command in ('OUT="$(bash -c "cd . && git push")"; echo "$OUT"', 'x="$(eval "git push")"'):
+        for command in ('OUT="$(bash -c "cd . && git push")"; echo "$OUT"', 'x="$(eval "git push")"',
+                        'OUT="$(timeout 120 bash -c "cd . && git push" 2>&1)"', 'OUT="$(GIT_TRACE=0 bash -c "git push")"'):
             self.assertEqual([a.kind for a in gate.parse_actions(command, "/r")], ["push"], command)
         for command in ('git commit -m "$(cat <<\'EOF\'\nThen git push it\nEOF\n)"',
                         'git commit -m "since $(git log -1 --format=%s)"', 'git commit -m "$(grep "git push" notes)"',
+                        'git commit -m "n: $(bash -c "git log --oneline | grep -c commit")"',
                         'git commit -m "$(git config user.name) ran `gh pr view 5`"'):
             got = gate.parse_actions(command, "/r")
             self.assertEqual([(a.kind, a.preceded_by) for a in got], [("commit", "")], command)
 
     def test_long_commands_take_linear_time(self):
-        for command in ('echo "' + "$(git push)" * 20000 + '"', 'echo "' + '$(echo "' * 5000 + "git push" + '")' * 5000 + '"',
+        for command in ('echo "' + "$(git push)" * 20000 + '"', "echo " + '"$(git push)" ' * 20000, 'echo "' + '$(echo "' * 5000 + "git push" + '")' * 5000 + '"',
                         "".join("cat <<E%d\nx\n" % n for n in range(20000)), 'echo "' + "$(" * 50000,
                         'echo "' + "$(a)" * 50000 + '"', "# it's; git push\n" * 10000, "cat <<A\n" * 20000):
             start = time.monotonic()

@@ -196,7 +196,7 @@ def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[tuple]:
 _MAX_NESTED_BODIES = 4
 
 
-def _holds_gated(tokens: list) -> bool:
+def _holds_gated(tokens: list, _depth: int = 0) -> bool:
     """Whether a gated git or gh command is among ``tokens``, or in a script one of them quotes for a shell."""
     words = []
     for tok in tokens + [_Op("\n")]:
@@ -204,6 +204,8 @@ def _holds_gated(tokens: list) -> bool:
             words.append(tok)
             continue
         words, seg = [], _strip_redirs(words)[0]
+        while seg and (_ASSIGNMENT.match(seg[0]) or _prog(seg[0]) in _WRAPPERS):
+            seg = seg[1:] if _ASSIGNMENT.match(seg[0]) else _skip_wrapper(seg)
         if not seg or _prog(seg[0]) in _READERS | _SAFE_PROGS:
             continue
         for k, w in enumerate(seg):
@@ -212,7 +214,8 @@ def _holds_gated(tokens: list) -> bool:
                 return True
             if prog == "gh" and _parse_gh(seg[k + 1:k + 257], "", False)[0] is not None:
                 return True
-            if k and re.search(r"\s", w) and _quick(w) and _prog(seg[0]) in _SHELLS | _POWERSHELLS | _RUNNERS | {"cmd"}:
+            if k and re.search(r"\s", w) and _quick(w) and _prog(seg[0]) in _SHELLS | _POWERSHELLS | _RUNNERS | {"cmd"} \
+                    and (_depth >= _MAX_NESTED_BODIES or _holds_gated(tokenize(w, _depth + 1), _depth + 1)):
                 return True
     return False
 
@@ -228,6 +231,15 @@ def tokenize(command: str, _depth: int = 0) -> list:
     a gated command it runs is read before the command it is in (``OUT="$(git push 2>&1)"``). The descriptor of a
     redirection (the ``2`` of ``2>&1``) is no word."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
+    before, start = [], 0  # what substitutions of the current segment run, and where that segment starts
+
+    def op(tok):
+        nonlocal before, start
+        if before:
+            tokens[start:start] = before
+            before = []
+        tokens.append(tok)
+        start = len(tokens)
     n = len(command)
     braces = 0  # command groups opened with `{` and not yet closed
     plain = True  # nothing in the current word was quoted or escaped
@@ -241,9 +253,9 @@ def tokenize(command: str, _depth: int = 0) -> list:
         buf, has_word, plain = [], False, True
 
     def on_its_own(text):
-        tokens.append(_Op("\n"))
+        op(_Op("\n"))
         tokens.extend(tokenize(text, _depth + 1))
-        tokens.append(_Op("\n"))
+        op(_Op("\n"))
 
     def substitution(end, runs):
         """The substitution from ``i`` to ``end``: text of the current word; a gated command it ``runs``, read."""
@@ -252,11 +264,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
         i = end
         if _depth < _MAX_NESTED_BODIES and _quick(runs):
             inner = tokenize(runs, _depth + 1)
-            if _holds_gated(inner):
-                k = len(tokens)
-                while k and not isinstance(tokens[k - 1], _Op):
-                    k -= 1
-                tokens[k:k] = [_Op("\n")] + inner + [_Op("\n")]
+            if _holds_gated(inner, _depth + 1):
+                before.extend([_Op("\n")] + inner + [_Op("\n")])
 
     while i < n:
         c = command[i]
@@ -322,7 +331,7 @@ def tokenize(command: str, _depth: int = 0) -> list:
         elif c == "}" and has_word and braces and (i + 1 >= n or command[i + 1] in " \t\r\n;|&)<>"):
             # `{gh pr merge}`: zsh closes the group at a word's end
             flush()
-            tokens.append(_Op("}"))
+            op(_Op("}"))
             braces -= 1
             i += 1
             continue
@@ -331,9 +340,9 @@ def tokenize(command: str, _depth: int = 0) -> list:
             # word it is text (`repos/{owner}/{repo}`, gh's placeholders)
             braces = braces + 1 if c == "{" else max(0, braces - 1) if c == "}" else braces
             flush()
-            op = command[i:i + 2] if command[i:i + 2] in ("&&", "||") else c
-            tokens.append(_Op(op))
-            i += len(op)
+            sign = command[i:i + 2] if command[i:i + 2] in ("&&", "||") else c
+            op(_Op(sign))
+            i += len(sign)
             if c == "\n":
                 for heredoc in heredocs if _depth < _MAX_NESTED_BODIES else ():
                     lines = lines or _Lines(command)
@@ -348,6 +357,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
             has_word = True
         i += 1
     flush()
+    if before:
+        tokens[start:start] = before
     return tokens
 
 
