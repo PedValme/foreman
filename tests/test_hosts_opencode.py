@@ -284,6 +284,11 @@ class Plugin(OpenCodeCase):
         self.assertEqual(out["evaluated"]["effect"], "ask")  # a saved "always" never answers Foreman's question
         self.assertEqual(out["evaluated"]["message"], "why")
 
+    def test_the_server_command_cannot_change_the_reviewer(self):
+        out = self.drive("review")  # it has no way to say that a person is at the session
+        self.assertIn("nobody is attending", out["unknown"]["error"])
+        self.assertNotIn("p/m", out["notSaved"])
+
     def test_ask_goes_to_a_person_and_never_passes_without_one(self):
         out = self.drive("ask")
         self.assertFalse(out["unattended"]["ok"])

@@ -69,10 +69,10 @@ class OnWindows(GitRepoCase):
 
 
 class Elsewhere(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "the other systems")
     def test_nothing_changes(self):
-        self.assertEqual(detector.program("git"), "git")
-        self.assertEqual(core.harness_program("no-such-harness", {"PATH": "/nowhere"}), "no-such-harness")
+        with mock.patch.object(detector.os, "name", "posix"):
+            self.assertEqual(detector.program("git"), "git")
+            self.assertEqual(core.harness_program("no-such-harness", {"PATH": "/nowhere"}), "no-such-harness")
 
 
 # A wrapper: it starts the real program, which keeps the wrapper's output open and says it is alive in a file.
@@ -104,8 +104,12 @@ class ASessionOutOfTime(GitRepoCase):
         self.assertLess(time.monotonic() - began, 30)
         self.assertStopped()
 
-    @unittest.skipIf(os.name == "nt", "Windows ends a program without a signal it can answer")
     def test_and_when_foreman_itself_is_stopped(self):
+        if os.name == "nt":  # it ends a program without a signal to answer: what can be seen is the handler's life
+            with core._stopped_with_foreman():
+                self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+            self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+            return
         adapters, plugin = (os.path.dirname(os.path.dirname(os.path.abspath(m.__file__))) for m in (core, detector))
         script = ("import sys\nsys.path[:0] = %r\nfrom foreman_hosts import core\ncore.run_session(%r, 'p', 60)\n"
                   % ([adapters, plugin], self.wrapper()))
