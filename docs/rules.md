@@ -15,7 +15,9 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
    test files or files moved out of the tests, a changed check entry point, secrets in the diff or in the pushed
    history. It needs only Python's standard library and git.
 2. **Hard things block, they do not ask.** A blocker returns `block` from `pre_tool_call`; an approval request is
-   used only where a person must decide (a false-positive marker, a merge).
+   used only where a person must decide: a push Foreman cannot read whole (several branches, every tag, a group of
+   remotes, a refspec it cannot resolve), or a command it could not inspect. A marked finding and a merge are decided
+   with `/foreman allow` and `/foreman merge`.
 3. **The agent cannot wave itself through.** A false-positive marker (`foreman:allow`) escalates to the user's
    approval; it never passes alone.
 4. **Two moments.** Before `git commit`, `git push`, `gh pr create` and `gh pr merge` (the real diff is inspected,
@@ -37,9 +39,9 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 11. **Works without GitHub.** Without `gh` or a remote, everything that only needs local git still works.
 12. **Catalog rules are product rules.** Public surfaces only, credentials only through Hermes, approvals never
     bypassed, clean failure when unattended, every risky behaviour disclosed in the README, declared capabilities
-    equal to registered ones. No telemetry. The gate itself makes no network call; two things reach the network,
-    both only on an explicit command and both disclosed: the user's own `gh` (the board, verdicts, merge, reject)
-    and the model call of `/foreman review`.
+    equal to registered ones. No telemetry. The gate itself makes no network call; three things reach the network,
+    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject), the review's model call
+    (rule 16's levels), and the notices of rule 19.
 13. **Clean is not ready.** Foreman says CLEAN or BLOCKED about rigging; whether a pull request can merge
     (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides.
 14. **A merge needs a person.** `/foreman merge` asks before merging; with nobody to ask it merges nothing and

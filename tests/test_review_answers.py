@@ -35,7 +35,7 @@ class Answers(GitRepoCase):
         self.assertIn("The model had concerns without verifiable evidence", review.format_review(r))
         for said in ("CONCERNS", "BLOCK"):  # nor on the pipeline, in the finish loop or in a merge's question
             status, detail, _model = pipeline.review_status(dict(r, model_verdict=said))
-            self.assertEqual((status, detail), ("notes", "the model answered %s and quoted nothing" % said))
+            self.assertEqual((status, detail), ("notes", "the model answered %s and gave nothing that could be checked" % said))
         self.assertEqual(pipeline.review_status(dict(r, model_verdict="PASS"))[0], "pass")
         self.assertEqual(self.review(answer(), fresh=True)["verdict"], "PASS")
 
