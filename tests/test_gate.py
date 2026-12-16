@@ -1778,7 +1778,7 @@ class Performance(GitRepoCase):
         real = detector.subprocess.run
 
         def counting(args, *a, **k):
-            if args and args[0] == "git":
+            if args and os.path.splitext(os.path.basename(args[0]))[0] == "git":  # a full path on Windows
                 calls.append(list(args))
             return real(args, *a, **k)
         return calls, mock.patch.object(detector.subprocess, "run", side_effect=counting)
