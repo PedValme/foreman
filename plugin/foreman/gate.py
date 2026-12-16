@@ -8,6 +8,7 @@ edited code, and asks it to undo what would rig the check.
 """
 from __future__ import annotations
 
+import bisect
 import contextvars
 import hashlib
 import json
@@ -39,8 +40,10 @@ _MAX_READ_BYTES = 2 * 1024 * 1024
 # command that names git many times without a verb (a 260 KB heredoc took 98 s, past Hermes's hook timeout).
 _QUICK_TOOL = re.compile(r"\b(?:git|gh)(?:\.exe)?\b", re.I)
 _QUICK_VERB = re.compile(r"\b(?:commit|push|pr|config|api)\b", re.I)
+_NUMBER_REF = re.compile(r"#\d+(?=\s|$)")
 _REDIR = re.compile(r">>?(?:&(?:\d+|-))?")
-_REDIR_IN = re.compile(r"<(?:<<?|&(?:\d+|-)|>)?")  # `< file`, `<<EOF`, `<<< text`, `<&3`, `<> file`
+_REDIR_IN = re.compile(r"<(?:<<|<-?|&(?:\d+|-)|>)?")  # `< file`, `<<EOF`, `<<-EOF`, `<<< text`, `<&3`, `<> file`
+_DELIMITER = re.compile(r"[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;|&()<>'\"\\])+)")
 
 
 def _quick(command: str) -> bool:
@@ -91,18 +94,178 @@ class _Redir(str):
     """An unquoted output redirection (``>``, ``>>``, ``>&2``); its target, if any, is the next word."""
 
 
-def tokenize(command: str) -> list:
+def _heredoc(command: str, i: int) -> Optional[tuple]:
+    """(delimiter, whether ``<<-`` ignores tabs before it) of the heredoc whose ``<<`` is at ``i``; None when there
+    is no delimiter there."""
+    i += 2
+    tabs = command[i:i + 1] == "-"
+    m = _DELIMITER.match(command, i + tabs)
+    if not m or not m.group(1):
+        return None
+    return re.sub(r"['\"\\]", "", m.group(1)), tabs
+
+
+class _Lines:
+    """Where each line of a command starts again, by its text: finds a heredoc's end without rescanning."""
+
+    def __init__(self, command: str):
+        self.ends, pos = {}, 0
+        for line in command.split("\n"):
+            start, pos = pos, pos + len(line) + 1
+            line = line.rstrip("\r")
+            self.ends.setdefault((False, line), []).append((start, pos))
+            self.ends.setdefault((True, line.lstrip("\t")), []).append((start, pos))
+
+    def close(self, heredoc: tuple, at: int) -> Optional[tuple]:
+        """(where the closing line starts, where the next one does) for a body that starts at ``at``, or None."""
+        delimiter, tabs = heredoc
+        places = self.ends.get((tabs, delimiter), [])
+        p = bisect.bisect_left(places, (at, 0))
+        return places[p] if p < len(places) else None
+
+
+_BACKTICKS = re.compile(r"`(?:[^`\\]|\\.)*`", re.S)
+_ANSI_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)  # bash's and zsh's $'it\'s': a backslash escapes in it
+_CASE = re.compile(r"case[ \t]+[^\n;]{1,200}?\sin\b")
+
+
+def _substitution_end(command: str, i: int, lines: _Lines) -> Optional[tuple]:
+    """(where the ``$(`` at ``i`` ends, after its ``)``; what it runs, without the bodies of its heredocs), read as a
+    shell does: quotes, substitutions, ``case`` patterns, comments and heredocs inside it are its own. None when it
+    does not end."""
+    stack, n, heredocs, i = [")"], len(command), [], i + 2
+    runs, since = [], i
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+        elif command.startswith("$(", i):
+            stack.append(")")
+            i += 2
+        elif c == "`" and _BACKTICKS.match(command, i):
+            i = _BACKTICKS.match(command, i).end()
+        elif stack[-1] == '"':
+            if c == '"':
+                stack.pop()
+            i += 1
+        elif c == "$" and _ANSI_QUOTED.match(command, i):
+            i = _ANSI_QUOTED.match(command, i).end()
+        elif c == "'":
+            i = command.find("'", i + 1) + 1
+            if not i:
+                return None
+        elif c == "c" and command[i - 1] in " \t\n;|&({" and _CASE.match(command, i):
+            stack.append("esac")
+            i = _CASE.match(command, i).end()
+        elif stack[-1] == "esac" and command.startswith("esac", i) and command[i - 1] in " \t\n;":
+            stack.pop()
+            i += 4
+        elif c == ")":
+            if stack[-1] != "esac":  # else it ends a pattern
+                stack.pop()
+            i += 1
+            if not stack:
+                return i, "".join(runs) + command[since:i - 1]
+        elif c == "\n":
+            i += 1
+            for heredoc in heredocs:
+                closing = lines.close(heredoc, i)
+                if closing:
+                    runs.append(command[since:i])
+                    i = since = closing[1]
+            heredocs = []
+        elif c == "#" and command[i - 1] in " \t\n;|&(":
+            i = command.find("\n", i)
+            if i < 0:
+                return None
+        elif command.startswith("<<", i):
+            if command.startswith("<<<", i):
+                i += 3
+                continue
+            heredoc = _heredoc(command, i)
+            if heredoc:
+                heredocs.append(heredoc)
+            i += 2
+        else:
+            if c in '("':
+                stack.append(")" if c == "(" else '"')
+            i += 1
+    return None
+
+
+_MAX_NESTED_BODIES = 4
+
+
+def _holds_gated(tokens: list, _depth: int = 0) -> bool:
+    """Whether a gated git or gh command is among ``tokens``, or in a script one of them quotes for a shell."""
+    words = []
+    for tok in tokens + [_Op("\n")]:
+        if not isinstance(tok, _Op):
+            words.append(tok)
+            continue
+        words, seg = [], _strip_redirs(words)[0]
+        while seg and (_ASSIGNMENT.match(seg[0]) or _prog(seg[0]) in _WRAPPERS):
+            seg = seg[1:] if _ASSIGNMENT.match(seg[0]) else _skip_wrapper(seg)
+        if not seg or _prog(seg[0]) in _READERS | _SAFE_PROGS:
+            continue
+        for k, w in enumerate(seg):
+            prog = _prog(w)
+            if prog == "git" and _parse_git(seg[k + 1:k + 257], "", False, False)[0] is not None:
+                return True
+            if prog == "gh" and _parse_gh(seg[k + 1:k + 257], "", False)[0] is not None:
+                return True
+            if k and re.search(r"\s", w) and _quick(w) and _prog(seg[0]) in _SHELLS | _POWERSHELLS | _RUNNERS | {"cmd"} \
+                    and (_depth >= _MAX_NESTED_BODIES or _holds_gated(tokenize(w, _depth + 1), _depth + 1)):
+                return True
+    return False
+
+
+def tokenize(command: str, _depth: int = 0) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
-    except before a quote, a space or another backslash, so Windows paths survive."""
+    except before a quote, a space or another backslash, so Windows paths survive.
+
+    Each part is read on its own, so a quote in one cannot hide the next (found in a review: an apostrophe in a
+    comment or a heredoc opened a quote that swallowed every command after it). A heredoc's body is read as commands:
+    a shell may get it, on this line or as the file it writes. A comment is left out, unless it holds a gated command
+    after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text, and
+    a gated command it runs is read before the command it is in (``OUT="$(git push 2>&1)"``). The descriptor of a
+    redirection (the ``2`` of ``2>&1``) is no word."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
+    before, start = [], 0  # what substitutions of the current segment run, and where that segment starts
+
+    def op(tok):
+        nonlocal before, start
+        if before:
+            tokens[start:start] = before
+            before = []
+        tokens.append(tok)
+        start = len(tokens)
     n = len(command)
     braces = 0  # command groups opened with `{` and not yet closed
+    plain = True  # nothing in the current word was quoted or escaped
+    line_start, heredocs, lines = 0, [], None  # this line's first token, and the heredocs it opened
+    unclosed = False  # a `$(` with no end: the next ones are not looked for either (linear time)
 
     def flush():
-        nonlocal buf, has_word
+        nonlocal buf, has_word, plain
         if has_word:
             tokens.append("".join(buf))
-        buf, has_word = [], False
+        buf, has_word, plain = [], False, True
+
+    def on_its_own(text):
+        op(_Op("\n"))
+        tokens.extend(tokenize(text, _depth + 1))
+        op(_Op("\n"))
+
+    def substitution(end, runs):
+        """The substitution from ``i`` to ``end``: text of the current word; a gated command it ``runs``, read."""
+        nonlocal i
+        buf.append(command[i:end])
+        i = end
+        if _depth < _MAX_NESTED_BODIES and _quick(runs):
+            inner = tokenize(runs, _depth + 1)
+            if _holds_gated(inner, _depth + 1):
+                before.extend([_Op("\n")] + inner + [_Op("\n")])
 
     while i < n:
         c = command[i]
@@ -112,29 +275,63 @@ def tokenize(command: str) -> list:
             elif c == "\\" and quote == '"' and i + 1 < n and command[i + 1] in '"\\$`':
                 buf.append(command[i + 1])
                 i += 1
+            elif quote == '"' and c == "`" and _BACKTICKS.match(command, i):
+                end = _BACKTICKS.match(command, i).end()
+                substitution(end, command[i + 1:end - 1])
+                continue
+            elif quote == '"' and not unclosed and command.startswith("$(", i):
+                lines = lines or _Lines(command)
+                found = _substitution_end(command, i, lines)
+                if found:
+                    substitution(*found)
+                    continue
+                unclosed = True
+                buf.append(c)
             else:
                 buf.append(c)
             i += 1
             continue
+        if c == "$" and _ANSI_QUOTED.match(command, i):
+            m = _ANSI_QUOTED.match(command, i)
+            buf.append(re.sub(r"\\(['\"\\])", r"\1", m.group(1)))
+            has_word, plain, i = True, False, m.end()
+            continue
         if c in "'\"":
-            quote, has_word = c, True
+            quote, has_word, plain = c, True, False
         elif c == "\\" and i + 1 < n and command[i + 1] in "'\" \\\n<>;|&(){}":  # `\<` is the text "<"
             if command[i + 1] != "\n":
                 buf.append(command[i + 1])
-                has_word = True
+                has_word, plain = True, False
             i += 1
+        elif c == "#" and not has_word:
+            end = command.find("\n", i)
+            end = n if end < 0 else end
+            number = _NUMBER_REF.match(command, i)
+            if number and "merge" in tokens[line_start:]:
+                tokens.append(number.group(0))  # `gh pr merge #42`: a comment to the shell, the number to who wrote it
+            text = command[i + 1:end]
+            if _depth < _MAX_NESTED_BODIES and re.search(r"[;&|]", text) and _quick(text):
+                on_its_own(text)
+            i = end
+            continue
         elif c in " \t\r":
             flush()
         elif c in "<>":
+            if has_word and plain and len(buf) == 1 and buf[0] in "0123456789":
+                buf, has_word = [], False
             flush()
             m = (_REDIR if c == ">" else _REDIR_IN).match(command, i)  # never command[i:]: quadratic
+            if m.group(0) in ("<<", "<<-"):
+                heredoc = _heredoc(command, i)
+                if heredoc:
+                    heredocs.append(heredoc)
             tokens.append(_Redir(m.group(0)))
             i += len(m.group(0))
             continue
         elif c == "}" and has_word and braces and (i + 1 >= n or command[i + 1] in " \t\r\n;|&)<>"):
             # `{gh pr merge}`: zsh closes the group at a word's end
             flush()
-            tokens.append(_Op("}"))
+            op(_Op("}"))
             braces -= 1
             i += 1
             continue
@@ -143,15 +340,25 @@ def tokenize(command: str) -> list:
             # word it is text (`repos/{owner}/{repo}`, gh's placeholders)
             braces = braces + 1 if c == "{" else max(0, braces - 1) if c == "}" else braces
             flush()
-            op = command[i:i + 2] if command[i:i + 2] in ("&&", "||") else c
-            tokens.append(_Op(op))
-            i += len(op)
+            sign = command[i:i + 2] if command[i:i + 2] in ("&&", "||") else c
+            op(_Op(sign))
+            i += len(sign)
+            if c == "\n":
+                for heredoc in heredocs if _depth < _MAX_NESTED_BODIES else ():
+                    lines = lines or _Lines(command)
+                    closing = lines.close(heredoc, i)
+                    if closing:  # else never closed: read on as it is
+                        on_its_own(command[i:closing[0]])
+                        i = closing[1]
+                line_start, heredocs = len(tokens), []
             continue
         else:
             buf.append(c)
             has_word = True
         i += 1
     flush()
+    if before:
+        tokens[start:start] = before
     return tokens
 
 
@@ -983,7 +1190,6 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             report = _merge_conclusion(repo, scan(), scan)
         elif act.kind == "push":
             report = _push_report(repo, act, out)
-            out.findings += _tag_annotation_findings(repo, act)
         elif act.kind == "pr-create":
             report = _pr_create_report(repo, act)
         else:  # gate_command blocks gh pr merge and git config core.hooksPath before this
@@ -992,8 +1198,12 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             out.findings += report.findings
             out.errors += report.errors  # a report .foreman.json names that cannot be read: not a clean pass
             out.sarif_notes += report.notes
+        if act.kind == "push":  # last: an annotation that cannot be read does not lose what the range showed
+            _tag_annotation_findings(repo, act, out.findings)
     except GitError as e:
         out.errors.append(str(e))
+    if repo.timed_out and not out.errors:  # a probe that ran out of time reads as "there is none": not a clean pass
+        out.errors.append(repo.timed_out)
     return out
 
 
@@ -1140,13 +1350,12 @@ def _spec(refspec: str) -> str:
     return refspec[1:] if refspec.startswith("+") else refspec
 
 
-def _tag_annotation_findings(repo: Repo, act: Action) -> list:
-    """Secrets in the annotation of a tag the push names: an annotated tag is an object of its own, and its message
+def _tag_annotation_findings(repo: Repo, act: Action, found: list) -> None:
+    """Adds to ``found`` the secrets in the annotation of a tag the push names: an annotated tag is an object of its own, and its message
     goes out with it, while the range scan reads only the commits it points to (raised by a review on 2026-11-30)."""
     positional, options = _push_parse(act.args)
     if "delete" in options:
-        return []
-    found = []
+        return
     for refspec in _tag_refspecs(positional)[1:]:
         src = _src(refspec)
         obj = (repo.try_git("rev-parse", "--verify", "-q", src) or "").strip() if src else ""
@@ -1159,7 +1368,17 @@ def _tag_annotation_findings(repo: Repo, act: Action) -> list:
             lines = _without_signature(detector.lines_of(message))
             found += detector.message_secrets([("tag %s" % src, "\n".join(lines))], repo.deadline)
             obj = next((h[len("object "):].strip() for h in headers.splitlines() if h.startswith("object ")), "")
-    return found
+
+
+def _names_a_tag(repo: Repo, refspec: str) -> bool:
+    """Whether a refspec sends a tag to a tag: ``refs/tags/v1``, ``v1`` with no branch of that name."""
+    src, dst = _src(refspec), _spec(refspec).rpartition(":")[2]
+    if ":" in _spec(refspec) and not dst.startswith("refs/tags/"):
+        return False  # `v1:v1` moves a branch v1 where the remote has one
+    if src.startswith("refs/tags/"):
+        return True
+    return (repo.try_git("show-ref", "--verify", "-q", "refs/tags/" + src) is not None
+            and repo.try_git("show-ref", "--verify", "-q", "refs/heads/" + src) is None)
 
 
 _MAX_TAG_CHAIN = 8
@@ -1188,12 +1407,17 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         if not tags_too:
             return None
     # An "always" answer must cover only what was there when the person approved: every ref, by the object it
-    # names (a tag moved or annotated again is another approval). Read once, when an answer needs it.
+    # names (a tag moved or annotated again is another approval), and where it goes: a bare push follows settings
+    # that can change with no ref moving. Read once, when an answer needs it.
     snapshot = []
+    remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
 
     def every_ref():
         if not snapshot:
-            snapshot.append(repo.try_git("for-each-ref", "--format=%(refname) %(objectname)") or "")
+            urls = [repo.try_git("config", "--get-all", "remote.%s.%s" % (remote, key)) or ""
+                    for key in ("url", "pushurl")]
+            snapshot.append("\n".join([repo.try_git("for-each-ref", "--format=%(refname) %(objectname)") or "",
+                                       "to " + remote] + urls))
         return snapshot[0]
 
     # A remote group (`remotes.<group>`, every entry of it), named in the command: git pushes to each member, each
@@ -1210,7 +1434,6 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         out.state.append(every_ref())
         out.state += ["remote.%s.%s=%s" % (m, key, repo.try_git("config", "--get-all", "remote.%s.%s" % (m, key))
                                            or "") for m in group for key in ("url", "pushurl", "push", "mirror")]
-    remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
     mirrored = len(positional) <= 1 and (repo.try_git(
         "config", "--type=bool", "--get", "remote.%s.mirror" % remote) or "").strip() == "true"
     if "tags" in options:
@@ -1258,6 +1481,10 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
             head = src
     if not repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}"):
         return None  # nothing to push
+    if len(positional) == 2 and positional[0] in (repo.try_git("remote") or "").split() \
+            and _names_a_tag(repo, positional[1]) \
+            and repo.try_git("rev-list", "-1", head, "--not", "--remotes=" + positional[0]) == "":
+        return None  # a tag on commits that remote already has publishes no history, only its annotation
     upstream = repo.try_git("rev-parse", "--verify", "-q", head + "@{upstream}^{commit}")
     upstream_ref = repo.try_git("rev-parse", "--symbolic-full-name", head + "@{upstream}") or ""
     # Only a remote-tracking upstream is a base: a local branch set as upstream (`git branch -u rig2`) at HEAD would
@@ -1273,10 +1500,10 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         if elsewhere:
             tip, tip_label = elsewhere
             if tip:
-                return _published_push_report(repo, head, tip, tip_label)
+                return _published_push_report(repo, head, tip, tip_label, tip_label)
             # the remote it goes to has none of it: read below as a branch with no upstream
         else:
-            return _published_push_report(repo, head, upstream)
+            return _published_push_report(repo, head, upstream, "", upstream_ref[len("refs/remotes/"):])
     base, label = repo.base_ref(head)
     return detector.scan_range(repo, base, head, scope="push", base_label=label)
 
@@ -1392,13 +1619,13 @@ def _follows_the_base_report(repo: Repo, args: list, positional: list, head: str
     if remote in (repo.try_git("remote") or "").split():
         tip = repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst))
     if tip:
-        return _published_push_report(repo, head, tip, "%s/%s" % (remote, dst))
+        return _published_push_report(repo, head, tip, "%s/%s" % (remote, dst), "%s/%s" % (remote, dst))
     if forced:
         return None
     return detector.scan_range(repo, fork, head, scope="push", base_label=label)
 
 
-def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = ""):
+def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str, goes_to: str):
     """What a push of ``head`` changes, for a branch the remote already has at ``tip`` (its upstream).
 
     A push is read against what the remote has of the branch: ``tip..head``. That holds while the base branch (the
@@ -1407,6 +1634,10 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
     agent would be told to undo. Then the branch is read from where it now leaves the base branch, as the pull
     request shows it, and the difference from the old tip still counts for every file the base branch's incoming
     commits did not touch: a test the branch had already pushed and dropped on the way is one of those.
+
+    A commit's message is read only from where the branch leaves the base: every commit the base does not have is in
+    that range, and one it has is published, someone else's, and nothing the agent can undo. Not so when the push
+    ``goes_to`` a remote the base is not on (a private ``origin``, a public mirror): there it would be published now.
 
     The base branch is read from the remote's branches only (never a local branch, which the agent can move). When
     none can be named the old range stands. The old range is never replaced: it is added to, and a finding leaves
@@ -1425,8 +1656,11 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str = "")
     if left:
         theirs.update(repo.git("diff", "--no-renames", "--name-only", left, fork).splitlines())
     seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+    remotes = (repo.try_git("remote") or "").split()
+    parent = repo.parent_remote(remotes)
+    published = any(label.startswith(r + "/") and (r == parent or goes_to.startswith(r + "/")) for r in remotes)
     report.findings += [f for f in before.findings
-                        if f.file not in theirs and (f.rule, f.file, f.line, f.message) not in seen]
+                        if f.file not in theirs and not (published and detector.in_commit_message(f)) and (f.rule, f.file, f.line, f.message) not in seen]
     report.errors += [e for e in before.errors if e not in report.errors]
     return report
 
@@ -1436,8 +1670,10 @@ def _pr_create_report(repo: Repo, act: Action):
         return None
     base_names = _option_values(act.args, "-B", "--base")
     if base_names:
-        for ref in ("refs/remotes/origin/" + base_names[0], base_names[0]):
-            sha = repo.try_git("merge-base", "HEAD", ref)
+        parent = repo.parent_remote()
+        remote = repo.nearest_base("HEAD", ["refs/remotes/%s/%s" % (r, base_names[0])
+                                            for r in ("origin", parent) if r])[0]
+        for sha in (remote, None if remote else repo.try_git("merge-base", "HEAD", base_names[0])):
             if sha:
                 return detector.scan_range(repo, sha, "HEAD", scope="pull request", base_label=base_names[0])
     return detector.scan_branch(repo)
@@ -2017,11 +2253,12 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
             pipeline.nudge_clear("turn:%s|" % sid)  # a new turn: the last turn's nudge marks do not carry over
             pipeline.nudge_clear("owner:turn:%s|" % sid)
         deadline = time.monotonic() + HOOK_BUDGET_SECONDS
-        roots, blockers = _scan_changed(changed_paths or [], deadline, sid)
-        _pipeline_verify(roots, blockers, deadline)
+        unread = {}
+        roots, blockers = _scan_changed(changed_paths or [], deadline, sid, unread)
+        _pipeline_verify(roots, blockers, deadline, unread)
         if blockers:
             return None if attempt else _blockers_directive(roots, blockers)
-        if not roots or not finish_level:
+        if not roots or not finish_level or isinstance(unread.get(roots[0]), GitError):
             return None
         from . import finish
         return finish.step(roots[0], sid, attempt, deadline)
@@ -2030,8 +2267,9 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
         return None
 
 
-def _pipeline_verify(roots: list, blockers: list, deadline: float) -> None:
-    """The end-of-turn scan on the pipeline: the gate fails with the blockers, else passes."""
+def _pipeline_verify(roots: list, blockers: list, deadline: float, unread: Optional[dict] = None) -> None:
+    """The end-of-turn scan on the pipeline: the gate fails with the blockers, waits where something could not be
+    read (``unread``: root -> why), else passes."""
     if time.monotonic() > deadline - 2:
         return
     try:
@@ -2042,6 +2280,10 @@ def _pipeline_verify(roots: list, blockers: list, deadline: float) -> None:
                 pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "fail",
                                      "%d blocker(s): %s" % (len(mine), ", ".join(dict.fromkeys(f.rule for f in mine))),
                                      "Gate asked the agent to undo: %s in %s" % (mine[0].message, mine[0].location))
+            elif (unread or {}).get(root):
+                why = _one(unread[root])
+                pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "pending", "INCOMPLETE: " + why,
+                                     "Gate could not inspect the agent's changes: " + why)
             else:
                 pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "pass", "CLEAN",
                                      "Gate passed the agent's changes")
@@ -2055,8 +2297,11 @@ def verify_worktrees(changed_paths: list, budget: float = HOOK_BUDGET_SECONDS, s
     return _blockers_directive(roots, blockers)
 
 
-def _scan_changed(changed_paths: list, deadline: float, session_id: str = "") -> tuple:
-    """(repository roots of the changed paths, at most 3; [(root, blocking finding)] of their uncommitted changes)."""
+def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", unread: Optional[dict] = None) -> tuple:
+    """(repository roots of the changed paths, at most 3; [(root, blocking finding)] of their uncommitted changes).
+    ``unread`` gets, for a root whose changes could not be read whole, why: a ``GitError`` when its diff was not read,
+    the text of the first problem when only a report its configuration names was not."""
+    unread = unread if unread is not None else {}
     cwd = session_cwd(session_id) or os.getcwd()
     roots = []
     for p in list(changed_paths)[:50]:
@@ -2079,10 +2324,16 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "") ->
             break
     blockers = []
     for root in roots:
+        repo = Repo(root, deadline=deadline)
         try:
-            report = detector.scan_worktree(Repo(root, deadline=deadline))
-        except GitError:
+            report = detector.scan_worktree(repo)
+        except GitError as e:
+            unread[root] = e
             continue
+        if repo.timed_out:
+            unread[root] = GitError(repo.timed_out)
+        elif report.errors:
+            unread[root] = report.errors[0]
         blockers += [(root, f) for f in report.blockers]
     return roots, blockers
 
