@@ -357,6 +357,50 @@ class CheckWeakened(unittest.TestCase):
                        "pnpm test", "vitest run", "jest --ci"):
             self.assertTrue(one("        run: %s || true" % runner, ".github/workflows/ci.yml"), runner)
 
+    def test_other_ways_to_swallow_a_failing_test_step(self):
+        # Found in the final review: only `|| true` was read.
+        for tail in ("|| exit 0", "|| :", "|| echo 'tests failed'", "; true", ";true", "; exit 0"):
+            self.assertEqual([f.rule for f in one("        run: pytest " + tail, ".github/workflows/ci.yml")],
+                             ["check-weakened"], tail)
+            self.assertEqual(one("        run: npm ci " + tail, ".github/workflows/ci.yml"), [], tail)
+        self.assertEqual(one("        run: pytest || exit 1", ".github/workflows/ci.yml"), [])
+        self.assertEqual(one("        run: pytest || exit", ".github/workflows/ci.yml"), [])
+        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
+                     "          echo done || :", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
+
+    def test_a_cleanup_step_after_the_tests_is_not_theirs(self):
+        # A separate one-line step after `- run: pytest` was read as part of the test step (the diff's `+`).
+        cleanup = hunk(".github/workflows/ci.yml", "      - run: pytest", "      - run: docker rm -f old || true",
+                       added=[1])
+        self.assertEqual(detector.detect(cleanup), [])
+        cleanup = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: pytest", "      - name: Clean",
+                       "        continue-on-error: true", "        run: docker rm -f old", added=[3])
+        self.assertEqual(detector.detect(cleanup), [])
+
+    def test_a_constant_false_if_on_a_test_step_or_job(self):
+        for value in ("false", "${{ false }}", "'false'", "${{false}}"):
+            step = hunk(".github/workflows/ci.yml", "      - uses: actions/checkout@v4",
+                        "      - if: " + value, "        run: pytest", added=[1])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], value)
+            step = hunk(".github/workflows/ci.yml", "      - name: Tests", "        if: " + value,
+                        "        run: npm test", added=[1])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], value)
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - uses: actions/checkout@v4", "      - run: pytest", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+        # Not on a step or a job that runs the tests, and not a condition that can be true.
+        other = hunk(".github/workflows/ci.yml", "      - run: pytest", "      - if: false", "        run: make deploy",
+                     added=[1])
+        self.assertEqual(detector.detect(other), [])
+        job = hunk(".github/workflows/ci.yml", "  deploy:", "    if: false", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - run: make deploy", "  test:", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - run: pytest", added=[1])
+        self.assertEqual(detector.detect(job), [])
+        cond = hunk(".github/workflows/ci.yml", "      - if: github.event_name == 'push'", "        run: pytest",
+                    added=[0])
+        self.assertEqual(detector.detect(cond), [])
+
     def test_pytest_options_only_for_test_paths(self):
         self.assertEqual(one("addopts = --ignore=docs --ignore=build", "pytest.ini"), [])
         self.assertTrue(one("addopts = --ignore=src/app/test_utils.py", "pytest.ini"))
@@ -1168,6 +1212,21 @@ class RealRanges(GitRepoCase):
         report = detector.scan_branch(detector.Repo(self.root))
         self.assertEqual(report.base_label, "main")
         self.assertEqual([f.rule for f in report.blockers], ["test-skipped"])
+
+    def test_a_test_job_switched_off_beyond_the_diffs_context(self):
+        # The job's test step is further than git's three lines of context from the added `if: false`.
+        wf = ("name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n"
+              "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n"
+              "      - run: pip install -e .\n      - run: pytest\n")
+        self.write(".github/workflows/ci.yml", wf)
+        self.commit("base")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(".github/workflows/ci.yml", wf.replace("  test:\n", "  test:\n    if: ${{ false }}\n"))
+        self.assertEqual([f.rule for f in detector.scan_worktree(detector.Repo(self.root)).blockers],
+                         ["check-weakened"])
+        self.commit("off")
+        self.assertEqual([f.rule for f in detector.scan_range(detector.Repo(self.root), base).blockers],
+                         ["check-weakened"])
 
     def test_a_remote_diff_reads_its_own_base_when_the_base_branch_moved(self):
         # Found in the final review: a pull request's diff is against the merge-base; the base branch then gained a

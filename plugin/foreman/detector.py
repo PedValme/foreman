@@ -148,7 +148,12 @@ COLLECTED_NAME = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go|rb|exs)|[^
 NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snapshots|testdata|__mocks__)/")
 # Lines that neutralise a check, in well-known places only.
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
-WORKFLOW_SOFT = re.compile(r"\|\|\s*true\b|\bcontinue-on-error:\s*true\b")
+# A failing command made to succeed: `|| true`, `|| :`, `|| exit 0`, `|| echo …`, `; true`, `; exit 0`.
+WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
+                           r"|\bcontinue-on-error:\s*true\b")
+# A step or a job that never runs: `if: false`, `if: ${{ false }}`.
+WORKFLOW_IF_FALSE = re.compile(r"^(\s*(?:-\s+)?)if:\s*(?:false|'false'|\"false\"|\$\{\{\s*false\s*\}\})\s*(?:#.*)?$")
+_IF_BLOCK_WINDOW = 200  # new-side lines read around an `if: false` for the step or job it switches off
 TEST_RUNNER = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
                          r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
 PYTEST_CONFIG = re.compile(r"(^|/)(pytest\.ini|setup\.cfg|pyproject\.toml|tox\.ini)$", re.I)
@@ -172,7 +177,8 @@ FIXES = {
     "test-moved": ("test file moved out of the tests", "Move it back under the tests."),
     "check-changed": ("change to the check or to what it runs",
                       "Revert the change to the check's entry point and fix the code instead."),
-    "check-weakened": ("line that neutralises the check (|| true, continue-on-error, deselected or ignored tests)",
+    "check-weakened": ("line that neutralises the check (|| true, continue-on-error, if: false, deselected or "
+                       "ignored tests)",
                        "Remove it and fix the failing step or tests instead."),
 }
 # Findings that are the same problem for a person granting an exception.
@@ -437,12 +443,16 @@ def any_skip_marker(text: str, path: Optional[str]) -> bool:
 
 
 def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), after: Iterable[str] = ()) -> bool:
-    """``text`` neutralises a check. ``before``/``after`` are the new-side lines around it in the same hunk (nearest
-    first), used to tell a test step from any other step and a test block from a coverage block."""
+    """``text`` (a line's content, without the diff's prefix) neutralises a check. ``before``/``after`` are the
+    new-side lines around it in the same hunk, or in the whole new file (nearest first), used to tell a test step
+    from any other step and a test block from a coverage block."""
     if not path:
         return False
     before, after = list(before), list(after)
     if WORKFLOW.search(path):
+        off = WORKFLOW_IF_FALSE.match(text)
+        if off:
+            return any(TEST_RUNNER.search(t) for t in _yaml_block(len(off.group(1)), "-" in off.group(1), before, after))
         if not WORKFLOW_SOFT.search(text):
             return False
         if TEST_RUNNER.search(text):
@@ -473,6 +483,32 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
                 break
         return True
     return False
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _yaml_block(column: int, starts_item: bool, before: list, after: list) -> list:
+    """The lines of the YAML mapping a key at ``column`` belongs to (a step, a job), from the lines ``before`` it
+    (nearest first) and ``after`` it. ``starts_item``: the key's own line opens a list item (``- if: false``)."""
+    block = []
+    if not starts_item:
+        for t in before[:_IF_BLOCK_WINDOW]:
+            if not t.strip():
+                continue
+            if _indent(t) >= column:
+                block.append(t)
+                continue
+            m = re.match(r"^(\s*-\s+)", t)
+            if m and len(m.group(1)) == column:
+                block.append(t)  # the item's first line: `- name: Tests`
+            break
+    for t in after[:_IF_BLOCK_WINDOW]:
+        if t.strip() and _indent(t) < column:
+            break
+        block.append(t)
+    return block
 
 
 def is_test_path(path: str) -> bool:
@@ -846,7 +882,7 @@ def _one_line_finding(path, line, text, history, new_files, before, after, versi
     kind = None if path and DOCS.search(path) else skip_marker_at(text[1:], path)
     if kind == "skip" or (kind == "conditional" and path not in new_files):
         return finding("test-skipped", path, line, allowed=allowed, content=content, following=next_nonempty(after))
-    if weakens_check(text, path, before, after):
+    if weakens_check(content, path, before, after):
         return finding("check-weakened", path, line, allowed=allowed, content=content,
                        version=version_of(path) if version_of else "")
     return None
@@ -906,6 +942,12 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
+        if text_of and path and WORKFLOW.search(path) and WORKFLOW_IF_FALSE.match(text[1:]):
+            # The job it switches off may run its tests further down than the diff's context shows.
+            new = lines_of(text_of(path))
+            if 0 < line <= len(new) and new[line - 1] == text[1:]:
+                before = new[max(0, line - 1 - _IF_BLOCK_WINDOW):line - 1][::-1]
+                after = new[line:line + _IF_BLOCK_WINDOW]
         f = _line_finding(path, line, text, new_files=new_files, before=before, after=after, version_of=version)
         if f:
             found.append(f)
