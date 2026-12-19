@@ -23,6 +23,9 @@ block and are not listed.
 non-blocking "could not read SARIF" note, or, with ``unreadable="error"`` (what the detector always passes, for a
 report named in .foreman.json and for ``--sarif``), an entry of ``errors``: the caller then refuses a clean verdict
 (the hooks ask for approval, ``/foreman status`` says so, CI exits 2). ``parse_file`` raises ``SarifError``.
+As SARIF defines them, an empty ``runs`` (no tool was run) and a run whose ``results`` is absent or null (the tool
+computed none) are such errors; only ``results: []`` is a scan that found nothing. Text from the report (rule ids,
+messages, the tool's name) is kept to one printable line.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import unquote
 
-from .detector import Finding, GitTimeout, fingerprint, _check_deadline
+from .detector import Finding, GitTimeout, fingerprint, printable, _check_deadline
 
 MAX_BYTES = 20 * 1024 * 1024
 _DEADLINE_EVERY = 5000  # results between two looks at the clock
@@ -179,7 +182,9 @@ def repo_path(uri: str, base_id: Optional[str], run: dict, root: str) -> str:
 # ─── Reading ─────────────────────────────────────────────────────────────────
 
 def _one_line(text, limit: int = 240) -> str:
-    out = " ".join(str(text).split())
+    """The report's words on one line: no line break, control character, escape sequence's ESC, bidirectional
+    override or zero-width character (a rule id with a line break printed a line that read as Foreman's verdict)."""
+    out = " ".join(printable(str(text)).split())
     return out if len(out) <= limit else out[:limit - 3] + "..."
 
 
@@ -281,6 +286,8 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
     out, below = SarifResult(), []
     touched = None if changed is None else {_key(p) for p in changed}
     seen = 0
+    if not doc["runs"]:  # SARIF: no tool was run
+        raise SarifError("it has no runs: no tool was run")
     for run in doc["runs"]:
         run = _dict(run)
         tool = _tool_name(run)
@@ -288,6 +295,8 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
         extensions = _list(_dict(run.get("tool")).get("extensions"))
         if any(_dict(i).get("executionSuccessful") is False for i in _list(run.get("invocations"))):
             out.errors.append((name, "it is of a run that failed, as %s says in it (executionSuccessful: false)" % tool))
+        if not isinstance(run.get("results"), list):  # SARIF: absent or null, the tool computed no results
+            out.errors.append((name, "a run of %s has no results array: the tool did not compute results" % tool))
         for raw in _list(run.get("results")):
             seen += 1
             if seen % _DEADLINE_EVERY == 0:
@@ -298,8 +307,9 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             if result.get("kind") not in (None, "fail"):  # pass, review, open, informational, notApplicable
                 continue
             rule = _rule_for(result, rules, extensions)
-            rule_id = next((x for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"), rule.get("id"))
-                            if isinstance(x, str) and x.strip()), "unknown").strip()
+            rule_id = next((_one_line(x, 120) for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"),
+                                                        rule.get("id"))
+                            if isinstance(x, str) and _one_line(x, 120)), "unknown")
             score, why = severity_of(result, rule)
             loc = _dict(_dict(next(iter(_list(result.get("locations"))), None)).get("physicalLocation"))
             art = _dict(loc.get("artifactLocation"))

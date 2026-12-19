@@ -160,11 +160,24 @@ class UnreadableIsNotClean(Base):
 
     def test_an_empty_report_is_a_valid_clean_scan(self):
         base = self.setup_repo(sarif="results.sarif")
-        self.write("results.sarif", json.dumps({"version": "2.1.0", "runs": []}))
+        self.write("results.sarif", json.dumps(doc([])))  # a run that looked and found nothing
         self.write("app.py", "x = 2\n")
         self.commit("change")
         self.assertEqual(run_cli(self.root, base)[0], 0)
         self.assertEqual(commands.verdict(self.root)["verdict"], "CLEAN")
+
+    def test_a_report_with_no_run_or_no_results_is_not_a_scan(self):
+        # SARIF: `runs: []` means no tool ran; a run whose `results` is absent or null computed none.
+        base = self.setup_repo(sarif="results.sarif")
+        self.write("app.py", "x = 2\n")
+        self.commit("change")
+        for document in ({"version": "2.1.0", "runs": []},
+                         {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "scanner"}}}]}):
+            self.write("results.sarif", json.dumps(document))
+            code, out, err = run_cli(self.root, base)
+            self.assertEqual(code, 2)
+            self.assertIn("could not read the SARIF report", err)
+            self.assertEqual(commands.verdict(self.root)["verdict"], "INCOMPLETE")
 
 
 class ReportIsProtected(Base):
