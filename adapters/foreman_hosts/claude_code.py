@@ -129,7 +129,7 @@ def _fresh_session(env):
             data = None
         if not isinstance(data, dict):
             raise RuntimeError("Claude Code gave no result (exit code %d): %s" % (code, _short(err or out) or "nothing"))
-        if data.get("is_error") or data.get("subtype") != "success":
+        if code != 0 or data.get("is_error") or data.get("subtype") != "success":
             status = data.get("api_error_status")
             raise RuntimeError("Claude Code could not answer%s: %s" % (
                 " (%s)" % status if status else "", _short(str(data.get("result") or data.get("subtype") or err))))

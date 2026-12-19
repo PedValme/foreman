@@ -227,7 +227,7 @@ def _fresh_session(env):
                 text = item.get("text") if isinstance(item.get("text"), str) else text
             elif kind in ("error", "turn.failed"):
                 failure = _event_message(event) or failure
-        if failure or (code != 0 and not text):
+        if failure or code != 0:
             reason = failure or err or out
             status = _STATUS.search(reason)
             raise RuntimeError("Codex could not answer%s: %s" % (
