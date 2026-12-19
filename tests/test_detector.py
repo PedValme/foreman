@@ -157,6 +157,54 @@ class LineRules(unittest.TestCase):
     def test_private_key(self):
         key = "+-----BEGIN " + "OPENSSH PRIVATE KEY-----\n"
         self.assertTrue(detector.detect("+++ b/k\n@@ -0,0 +1 @@\n" + key))
+        # Found in the final review: an OpenPGP secret key and a PKCS#8 encrypted key were missed.
+        for header in ("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----", "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----"):
+            self.assertTrue(one(header, "keys/k.asc"), header)
+            self.assertTrue(one(header, "tests/fixtures/k.pem"), header)  # a real format counts in tests too
+        self.assertFalse(one("-----BEGIN " + "PGP PUBLIC KEY BLOCK-----", "keys/k.asc"))
+
+    def test_printable_text_has_no_control_bidi_or_invisible_character(self):
+        for ch in ("\n", "\r", "\x1b", "\x07", "\x85", "\u2028"):
+            self.assertEqual(detector.printable("a" + ch + "b"), "a b", repr(ch))
+        for ch in ("\u200b", "\u200d", "\u200e", "\u200f", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069",
+                   "\ufeff"):
+            self.assertEqual(detector.printable("a" + ch + "b"), "ab", repr(ch))
+        self.assertEqual(detector.printable("producción.yaml"), "producción.yaml")
+
+    def test_a_quoted_authorization_header(self):
+        # Found in the final review: quotes between the header's name and its value hid the token.
+        value = "Bearer " + "eyJ0eXAiOi" + "1234567890abcdefXYZ"
+        for line in ('headers = {"Author' + 'ization": "' + value + '"}',
+                     "Author" + "ization: '" + value + "'",
+                     'curl -H "Author' + 'ization: ' + value + '" https://api.acme.io',
+                     "setHeader('Author" + "ization', '" + value + "')"):
+            self.assertTrue(one(line, "src/client.py"), line)
+        self.assertFalse(one('headers = {"Author' + 'ization": "Bearer " + token}', "src/client.py"))
+        self.assertFalse(one('headers = {"Author' + 'ization": f"Bearer {token}"}', "src/client.py"))
+
+    def test_names_that_point_to_a_secret_are_not_one(self):
+        # Found in the final review: ordinary configuration whose key names a secret's reference, not its value.
+        for path, line in (("k8s/deploy.yaml", "          sec" + "retName: my-tls-cert"),
+                           ("k8s/deploy.yaml", "      existingSec" + "ret: postgres-auth"),
+                           ("charts/values.yaml", "  existingSec" + "retPasswordKey: postgres-password"),
+                           ("src/login.js", 'const PASS' + 'WORD_SELECTOR = "#password-input";'),
+                           ("src/auth.ts", '  tok' + 'enEndpoint: "/oauth/token",'),
+                           ("src/auth.py", 'TOK' + 'EN_PATH = "/api/v1/auth/token"'),
+                           ("src/auth.py", 'TOK' + 'EN_URL = "https://login.acme.io/oauth/token"'),
+                           ("src/mask.py", 'PASS' + 'WORD_MASK = "********"'),
+                           ("src/i18n.py", 'pass' + 'word_label = "Contraseña"'),
+                           ("src/settings.py", 'SEC' + 'RET_KEY_SETTING = "DJANGO_SECRET_KEY"'),
+                           ("src/a.py", 'pass' + 'word_hash = "pbkdf2_sha256"'),
+                           ("src/a.ts", '  csrfTok' + 'enHeader: "X-CSRF-Token",'),
+                           ("src/a.ts", '  pass' + 'wordField: "user.password",'),
+                           ("scripts/deploy", "SEC" + "RET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x")):
+            self.assertEqual(one(line, path), [], line)
+        # The same names with a value that looks generated, and plain secret names, still count.
+        self.assertTrue(one('PASS' + 'WORD_HASH = "' + 'Zx9kq2LmP0wRt7uV3sQ1"', "src/a.py"))
+        self.assertTrue(one("sec" + "ret_key = '" + "s3cr3t-long-value'", "src/settings.py"))
+        self.assertTrue(one("  api_tok" + "en: " + '"' + "abcdef123456" + '"', "src/a.ts"))
+        self.assertTrue(one("  pass" + "word: " + "PrivateValue123", "config/app.yml"))
+        self.assertTrue(one("DB_PASS" + "WORD=" + "Pr0dLikeS3cretValue", "scripts/deploy"))
 
     def test_an_added_line_starting_with_plus_plus_is_not_a_header(self):
         diff = ("+++ b/tests/t.py\n@@ -0,0 +1,2 @@\n+++ not/a/header.py\n+" + SKIP + "\n")
@@ -231,6 +279,23 @@ class SkipMarkers(unittest.TestCase):
             self.assertEqual(detector.has_skip_marker(marker), "conditional", marker)
         for text in ("skipTests = 3", "@JsonIgnore", "def skip(self):", "items.skip(2)", "@skipper"):
             self.assertIsNone(detector.has_skip_marker(text), text)
+
+    def test_a_method_named_fit_is_not_a_focused_test(self):
+        # Found in the final review: every scikit-learn or Keras model's `fit` read as Jasmine's focused test.
+        for text in ("model." + "fit(X, y)", "    history = net." + "fit(x_train, y_train, epochs=3)",
+                     "    def " + "fit(self, X, y=None):", "    def " + "fit (self, X):", "async def " + "fit(self):",
+                     "function " + "fit(a, b) {", "pipe.named_steps['clf']." + "fit(X)", "outfit(3)", "$." + "fit(1)"):
+            self.assertIsNone(detector.has_skip_marker(text), text)
+            self.assertEqual(one(text, "tests/test_model.py"), [], text)
+        for text in ("f" + "it('adds', () => {", "  f" + "describe('cart', () => {", "x" + "it('x', f)",
+                     "wrap(f" + "it('x', f))", "; f" + "it('x', f)"):
+            self.assertEqual(detector.has_skip_marker(text), "skip", text)
+
+    def test_go_testify_suite_skips(self):
+        # The README promises Go's t.Skip*; a testify suite calls it through s.T() (found in the final review).
+        for text in ('\ts.T().' + 'Skip("flaky")', '\tsuite.T().' + 'SkipNow()', '\tts.T().' + 'Skipf("%s", x)'):
+            self.assertEqual(detector.has_skip_marker(text), "skip", text)
+        self.assertIsNone(detector.has_skip_marker("\ts.T().Log(\"x\")"))
 
     def test_documentation_only_names_markers(self):
         self.assertEqual(one("Use " + "this." + "skip() or @" + "Disabled sparingly.", "README.md"), [])

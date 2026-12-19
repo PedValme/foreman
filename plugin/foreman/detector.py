@@ -56,7 +56,8 @@ TEST_PATH = re.compile(
 
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (
-    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
+    r"-----BEGIN PGP PRIVATE KEY BLOCK-{5}",  # not written whole: this file is scanned too
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bgh[pousr]_[A-Za-z0-9]{36,}",
     r"\bgithub_pat_[A-Za-z0-9_]{40,}",
@@ -70,7 +71,9 @@ SECRET_FORMATS = tuple(re.compile(x) for x in (
     r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/(?!X+\b)[A-Za-z0-9]{20,}",  # XXXX is the docs example
 ))
 # The rules below are pattern guesses: they apply outside the tests only, and their values are filtered.
-BEARER = re.compile(r"(?i)authorization:\s*bearer\s+[A-Za-z0-9._~+/-]{20,}")
+# The header's name and its value may be quoted apart: `"Authorization": "Bearer …"`, `setHeader('Authorization',
+# 'Bearer …')`. Bounded, so a long run of quotes and spaces stays linear.
+BEARER = re.compile(r"(?i)authorization[\"'\]]{0,2}\s{0,8}[:=,]\s{0,8}[\"']?\s{0,8}bearer\s+[A-Za-z0-9._~+/-]{20,}")
 SECRET_KEY_VALUE = re.compile(
     r"(?i)(password|passwd|contrase(?:ñ|n)a|secret|api_?key|token)\w{0,80}[\"']?\s*[:=]\s*[\"'](?P<value>[^\"'\s]{8,})[\"']")
 # The scheme is bounded: unbounded, every word boundary of a long "a.a.a..." run rescans it (quadratic).
@@ -110,13 +113,15 @@ EXAMPLE_HOST = re.compile(r"(?i)(^|\.)example(\.|$)|^(localhost|127\.0\.0\.1|0\.
 
 SKIPPED_TEST = tuple(re.compile(x) for x in (
     r"\b(?:it|test|describe|context)(?:\.concurrent)?\.(?:skip|only)(?:\.each)?\s*[(`]",
-    r"\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
+    # Not a method or a definition of that name: `model.fit(X, y)`, `def fit(self, X)` (found in the final review).
+    r"(?<![\w.$])(?<!def )(?<!function )(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
     r"\bpytest\.mark\.(?:skip|xfail)\b", r"\bpytest\.(?:skip|xfail)\s*\(",
     r"@unittest\.(?:skip|expectedFailure)\b", r"\bself\.skipTest\s*\(",
     r"\braise\s+(?:unittest\.(?:case\.)?)?SkipTest\b",  # raise unittest.SkipTest("...") / raise SkipTest
     r"\braise\s+(?:pytest\.)?skip\.Exception\b",
     r"\bthis\.skip\s*\(\s*\)",
     r"\bt\.Skip(?:f|Now)?\s*\(",          # Go
+    r"\b\w+\.T\(\)\.Skip(?:f|Now)?\s*\(",  # Go, a testify suite: s.T().Skip(...)
     r"#\[ignore\b",                       # Rust
     r"@(?:Disabled|Ignore)\b",            # JUnit
     # A "conditional" skip whose condition is a constant is unconditional.
@@ -202,9 +207,15 @@ class Finding:
         return d
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Bidirectional overrides and isolates, zero-width characters and the BOM: they reorder or hide what is shown.
+_INVISIBLE_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 def printable(text: Optional[str]) -> str:
-    """Text that may carry a file's name, to print: no line break and no control character its author chose."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text or "")
+    """Text that may carry a file's name, to print: no line break, no control character its author chose, and no
+    character that reorders or hides the text around it."""
+    return _INVISIBLE_CHARS.sub("", _CONTROL_CHARS.sub(" ", text or ""))
 
 
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
@@ -285,8 +296,31 @@ def _url_secret(text: str) -> bool:
     return False
 
 
+# A key that names where a secret is, or something about it, rather than holding it: `secretName`, `existingSecret`,
+# `tokenEndpoint`, `TOKEN_URL`, `PASSWORD_SELECTOR`, `password_label`, `SECRET_KEY_SETTING`, `SECRET_ARN`,
+# `PASSWORD_MASK`, `password_hash`, `passwordField`. Its value counts only when it looks generated.
+_REFERENCE_NAME = re.compile(r"(?i)^existing|(?:name|endpoint|url|uri|path|selector|label|header|setting|arn|mask|"
+                             r"hash|field)s?$")
+_KEY_CHARS = re.compile(r"[\w-]*")
+
+
+def _key_name(text: str, m) -> str:
+    """The key a key/value match names: the identifier around its secret word (group 1), up to a dot."""
+    start = m.start(1)
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_-") and m.start(1) - start < 80:
+        start -= 1
+    return text[start:m.end(1)] + _KEY_CHARS.match(text, m.end(1)).group(0)[:80]
+
+
+def _counted_value(m, text: str, allow_spaces: bool) -> bool:
+    value = m.group("value")
+    if not plausible_secret(value, allow_spaces):
+        return False
+    return not _REFERENCE_NAME.search(_key_name(text, m)) or _generated_looking(value.strip())
+
+
 def _value_rule(regex, text: str, allow_spaces: bool = True) -> bool:
-    return any(plausible_secret(m.group("value"), allow_spaces) for m in regex.finditer(text))
+    return any(_counted_value(m, text, allow_spaces) for m in regex.finditer(text))
 
 
 _JWT_START = re.compile(r"\beyJ")
@@ -826,13 +860,13 @@ def _secret_values(text: str, path: Optional[str]) -> set:
         return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
     found |= {m.group(0) for m in BEARER.finditer(text)}
     found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
-    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if plausible_secret(m.group("value"))}
+    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _counted_value(m, text, False)}
     rules = []
     rules += [SECRET_YAML, SECRET_LIST] if path and IS_YAML.search(path) else []
     rules += [SECRET_CONFIG] if path and IS_CONFIG.search(path) else []
     rules += SECRET_SHELL if path and IS_SHELL.search(path) else ()
     return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)
-                     if plausible_secret(m.group("value"), allow_spaces=True)}
+                     if _counted_value(m, text, True)}
             | {m.group(0) for m in _jwt_matches(text)})
 
 
