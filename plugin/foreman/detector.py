@@ -1469,7 +1469,6 @@ _DIFF_OPTS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
 # the change (_attribute_findings). Not every file is read as text: megabytes of real binaries would take the hook
 # past its time budget.
 _SCAN_OPTS = _DIFF_OPTS + ("--text",)
-_BINARY_ENTRY = re.compile(r"^Binary files (?:a/(.*?)|/dev/null) and (?:b/(.*)|/dev/null) differ$")
 # Names of files nobody reads as text. Marking those binary, or sending them to LFS, hides nothing; and one git shows
 # as binary is left as it is. (svg is text, so it is not here.)
 _BINARY_PATTERN = re.compile(r"(?i)\.(png|jpe?g|gif|ico|webp|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|jar|war|woff2?|"
@@ -1483,14 +1482,30 @@ _BINARY_PATTERN = re.compile(r"(?i)\.(png|jpe?g|gif|ico|webp|bmp|tiff?|pdf|zip|g
                              r"wasm|a|o|whl|egg|apk|aab|ipa|aar|deb|rpm|msi|nupkg|tar|zst|lz4|br)$")
 
 
+# Either side as git writes it: C-quoted with its prefix inside the quotes (a name with a quote, a backslash or a
+# control character), plain, or /dev/null.
+_BINARY_QUOTED_ENTRY = re.compile(r'^Binary files (?:"(a/(?:[^"\\]|\\.)*)"|a/(.*?)|/dev/null) and '
+                                  r'(?:"(b/(?:[^"\\]|\\.)*)"|b/(.*)|/dev/null) differ$')
+
+
+def _binary_sides(line: str) -> Optional[tuple]:
+    """(old path or None, new path or None) of a "Binary files … differ" line, git's quoting undone; None when the
+    line cannot be read."""
+    m = _BINARY_QUOTED_ENTRY.match(line)
+    if not m:
+        return None
+    old = unquote_path('"%s"' % m.group(1))[2:] if m.group(1) is not None else m.group(2)
+    new = unquote_path('"%s"' % m.group(3))[2:] if m.group(3) is not None else m.group(4)
+    return (old or None), (new or None)
+
+
 def _binary_entries(diff: str) -> list:
-    """(path or None, line) for each file a diff shows as binary; None when the line could not be read (a quoted
-    path)."""
+    """(path or None, line) for each file a diff shows as binary; None when the line could not be read."""
     out = []
     for line in lines_of(diff):
         if line.startswith("Binary files "):
-            m = _BINARY_ENTRY.match(line)
-            out.append(((m.group(2) or m.group(1)) if m else None, line))
+            sides = _binary_sides(line)
+            out.append(((sides[1] or sides[0]) if sides else None, line))
     return out
 
 
@@ -1503,18 +1518,22 @@ def _shown_as_binary_reread(repo: "Repo", diff: str, *revs: str) -> str:
     sides of a rename, so a line the old name already had does not read as added."""
     paths, named = set(), set()
     for path, line in _binary_entries(diff):
-        m = _BINARY_ENTRY.match(line)
-        if not path or not m:
-            continue
-        if not m.group(2):
+        sides = _binary_sides(line)
+        if not path or not sides:
+            # Not read is not clean: a name git wrote in a way this cannot undo stops the scan.
+            raise GitError("cannot read the name of a file git shows as binary: %s" % printable(line)[:200])
+        old, new = sides
+        if not new:
             continue  # a deleted file publishes nothing
-        both = [p for p in (m.group(1), m.group(2)) if p]
+        both = [p for p in (old, new) if p]
         if not _BINARY_PATTERN.search(path):
-            if not _is_large_binary(repo, m.group(2), revs):
+            if not _is_large_binary(repo, new, revs):
                 paths.update(both)
-        elif _published_is_text(repo, m.group(2), revs):
+        elif _published_is_text(repo, new, revs):
             named.update(both)
-    out = "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths)) if paths else ""
+    # Literal: a name may hold what a pathspec reads as a pattern (`*`, `?`, `[`, a backslash).
+    out = ("\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths))
+           if paths else "")
     if named:
         out += "\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(named))
     return out
@@ -1972,6 +1991,17 @@ def sarif_findings(repo: Repo, base_rev: Optional[str], explicit=(), threshold: 
         if tmp:
             named, more = _reports_at(repo, read_at, named, tmp)
             errors += more
+        # A configured report read from the working tree must really be there: not a link to a file elsewhere.
+        root = os.path.normcase(os.path.realpath(repo.root))
+        inside = []
+        for p in named:
+            real = os.path.normcase(os.path.realpath(p)) if isinstance(p, str) else None
+            if real is not None and not (real == root or real.startswith(root.rstrip(os.sep) + os.sep)):
+                errors.append("could not read the SARIF report %s named in %s: the path leaves the repository" % (
+                    printable(os.path.relpath(p, repo.root).replace("\\", "/")), CONFIG_FILE))
+            else:
+                inside.append(p)
+        named = inside
         for paths, where in ((named, " named in " + CONFIG_FILE), (given, "")):
             paths = [p for p in dict.fromkeys(paths) if p not in seen]
             seen.update(paths)
@@ -2062,7 +2092,14 @@ def _versions(repo: Repo, rev: Optional[str] = None, staged: bool = False) -> Ca
 
 
 def _read_text(path: str) -> Optional[str]:
+    """A working-tree file's content as git would store it: a link's own text, never its target's; None for what is
+    not a regular file or a link (a FIFO is never opened)."""
     try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return os.readlink(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read(_MAX_UNTRACKED_BYTES)
     except OSError:
@@ -2090,7 +2127,8 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     hidden = {p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)}
     hidden = sorted(hidden - _only_large_binaries(repo, hidden, rev_range))
     if hidden:
-        history += "\n" + repo.git("log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range, "--", *hidden)
+        history += "\n" + repo.git("--literal-pathspecs", "log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range,
+                                   "--", *hidden)
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
                       version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p))
@@ -2116,10 +2154,14 @@ def _untracked_diff(repo: Repo) -> tuple:
         _check_deadline(repo.deadline)
         full = os.path.join(repo.root, *path.split("/"))
         try:
-            if os.path.getsize(full) > _MAX_UNTRACKED_BYTES:
-                continue
-            with open(full, "rb") as fh:
-                data = fh.read()
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                data = os.fsencode(os.readlink(full))  # what git stores for a link: its text, never its target
+            elif not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_UNTRACKED_BYTES:
+                continue  # a FIFO or a device is never opened
+            else:
+                with open(full, "rb") as fh:
+                    data = fh.read(_MAX_UNTRACKED_BYTES + 1)
         except OSError:
             continue
         if b"\0" in data[:8192]:

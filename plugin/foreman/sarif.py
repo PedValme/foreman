@@ -30,6 +30,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 from dataclasses import dataclass, field
 from typing import Optional
@@ -238,9 +239,12 @@ def _rule_for(result: dict, rules: list, extensions: list = ()) -> dict:
 
 def _read_json(path: str) -> dict:
     try:
-        size = os.path.getsize(path)
+        st = os.stat(path)
     except OSError as e:
         raise SarifError("cannot read the file (%s)" % (e.strerror or e.__class__.__name__))
+    if not stat.S_ISREG(st.st_mode):  # a FIFO would block the read, a device never end it
+        raise SarifError("not a regular file")
+    size = st.st_size
     if size > MAX_BYTES:
         raise SarifError("the file is %d MB, over the %d MB limit" % (size // (1024 * 1024), MAX_BYTES // (1024 * 1024)))
     try:

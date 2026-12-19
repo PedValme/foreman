@@ -206,6 +206,18 @@ class LineRules(unittest.TestCase):
         self.assertTrue(one("  pass" + "word: " + "PrivateValue123", "config/app.yml"))
         self.assertTrue(one("DB_PASS" + "WORD=" + "Pr0dLikeS3cretValue", "scripts/deploy"))
 
+    def test_binary_entries_with_quoted_names(self):
+        # git quotes a name with a quote, a backslash or a control character; such an entry was dropped unread.
+        entries = detector._binary_entries(
+            'Binary files "a/tests/test_\\"x\\".py" and "b/tests/test_\\"x\\".py" differ\n'
+            'Binary files /dev/null and "b/data/a\\tb.cfg" differ\n'
+            'Binary files "a/old\\\\n.py" and b/new.py differ\n'
+            "Binary files a/plain.py and /dev/null differ\n")
+        self.assertEqual([p for p, _line in entries],
+                         ['tests/test_"x".py', "data/a\tb.cfg", "new.py", "plain.py"])
+        self.assertEqual(detector._binary_sides(entries[2][1]), ("old\\n.py", "new.py"))
+        self.assertEqual(detector._binary_sides(entries[1][1]), (None, "data/a\tb.cfg"))
+
     def test_an_added_line_starting_with_plus_plus_is_not_a_header(self):
         diff = ("+++ b/tests/t.py\n@@ -0,0 +1,2 @@\n+++ not/a/header.py\n+" + SKIP + "\n")
         fs = detector.detect(diff)
