@@ -722,9 +722,11 @@ def pr_verdict(root: str, number: int) -> dict:
                        "clone (fetch it)" % (p, detector.CONFIG_FILE) for p in reports]
         if base_rev:
             check = detector.check_command_at(repo, base_rev)
+            # GitHub's diff is against the merge-base: each file is applied to that base's blob (its `index` line)
+            # when the clone has it; a diff that applies to neither that nor the base's tip is an error.
             findings = detector.findings_from_diff(diff, name_status, check=check, base_is_file=repo.is_file_at(base_rev),
                                                    base_text=lambda p: repo.show(base_rev, p), messages=messages,
-                                                   deadline=repo.deadline)
+                                                   deadline=repo.deadline, blob_text=repo.blob, errors=v["errors"])
             v["check"] = check
         else:
             findings = detector.findings_from_diff(diff, name_status, messages=messages, deadline=repo.deadline)

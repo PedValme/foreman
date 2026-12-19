@@ -523,14 +523,33 @@ class DefaultCheckProtection(unittest.TestCase):
         self.assertEqual(h(tox.replace("py, lint", "py")), ["`[tox] envlist` in tox.ini"])
         self.assertEqual(h(tox.replace("-q", "-k nothing")), ["`[testenv] setenv` in tox.ini"])
 
-    def test_a_remote_diff_that_does_not_apply_is_not_a_finding(self):
-        # The base text is the base branch's tip, newer than the diff's base: a dependency bump does not apply.
+    def test_a_remote_diff_that_does_not_apply_is_an_error_not_a_pass(self):
+        # The base text is the base branch's tip, newer than the diff's base: the diff does not apply, so what it
+        # does to the scripts is not known. Read as "unchanged", a `jest || true` passed (found in the final review).
         base = '{\n  "scripts": {"test": "jest"},\n  "dependencies": {"a": "3"}\n}\n'
         bump = ("diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n"
                 "@@ -1,4 +1,4 @@\n {\n   \"scripts\": {\"test\": \"jest\"},\n-  \"dependencies\": {\"a\": \"1\"}\n"
                 "+  \"dependencies\": {\"a\": \"2\"}\n }\n")
         kw = dict(base_is_file=lambda p: p == "package.json", base_text=lambda p: base)
-        self.assertEqual(detector.findings_from_diff(bump, **kw), [])
+        errors = []
+        self.assertEqual(detector.findings_from_diff(bump, errors=errors, **kw), [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("package.json", errors[0])
+        with self.assertRaises(detector.GitError):  # nobody to tell: it is not read as a pass either
+            detector.findings_from_diff(bump, **kw)
+        rigged = ("diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n"
+                  "@@ -1,4 +1,4 @@\n {\n-  \"scripts\": {\"test\": \"jest\"},\n"
+                  "+  \"scripts\": {\"test\": \"jest || true\"},\n   \"dependencies\": {\"a\": \"1\"}\n }\n")
+        self.assertEqual(detector.findings_from_diff(rigged, errors=errors, **kw), [])
+        self.assertEqual(len(errors), 2)
+        # The diff's own base, when the clone has it (its blob id is on the diff's `index` line), is what it applies to.
+        own = '{\n  "scripts": {"test": "jest"},\n  "dependencies": {"a": "1"}\n}\n'
+        indexed = rigged.replace("diff --git a/package.json b/package.json\n",
+                                 "diff --git a/package.json b/package.json\nindex 1234abc..5678def 100644\n", 1)
+        blobs = {"1234abc": own}
+        errors = []
+        found = detector.findings_from_diff(indexed, errors=errors, blob_text=blobs.get, **kw)
+        self.assertEqual(([f.rule for f in found], errors), (["check-changed"], []))
         deleted = ("diff --git a/package.json b/package.json\ndeleted file mode 100644\n--- a/package.json\n"
                    "+++ /dev/null\n@@ -1,4 +0,0 @@\n-{\n-  \"scripts\": {\"test\": \"jest\"},\n"
                    "-  \"dependencies\": {\"a\": \"1\"}\n-}\n")
@@ -1084,6 +1103,28 @@ class RealRanges(GitRepoCase):
         report = detector.scan_branch(detector.Repo(self.root))
         self.assertEqual(report.base_label, "main")
         self.assertEqual([f.rule for f in report.blockers], ["test-skipped"])
+
+    def test_a_remote_diff_reads_its_own_base_when_the_base_branch_moved(self):
+        # Found in the final review: a pull request's diff is against the merge-base; the base branch then gained a
+        # line above the scripts, and its tip no longer took the diff, which read as "scripts unchanged".
+        pkg = '{\n  "name": "x",\n  "version": "1.0.0",\n  "scripts": {\n    "test": "jest"\n  }\n}\n'
+        self.write("package.json", pkg)
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "pr")
+        self.write("package.json", pkg.replace('"jest"', '"jest || true"'))
+        self.commit("green")
+        self.git("checkout", "-q", "main")
+        self.write("package.json", pkg.replace('"1.0.0",\n', '"1.0.0",\n  "description": "shop",\n'))
+        self.commit("describe")
+        diff = self.git("diff", "-M", "--no-color", "main...pr")  # what GitHub gives: against the merge-base
+        repo = detector.Repo(self.root)
+        kw = dict(base_is_file=repo.is_file_at("main"), base_text=lambda p: repo.show("main", p))
+        errors = []
+        found = detector.findings_from_diff(diff, errors=errors, blob_text=repo.blob, **kw)
+        self.assertEqual(([(f.rule, f.file) for f in found], errors), ([("check-changed", "package.json")], []))
+        errors = []  # without the diff's own base, the verdict cannot be a pass
+        self.assertEqual(detector.findings_from_diff(diff, errors=errors, blob_text=lambda oid: None, **kw), [])
+        self.assertEqual(len(errors), 1)
 
 
 if __name__ == "__main__":

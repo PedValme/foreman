@@ -1663,6 +1663,16 @@ class Repo:
     def show(self, rev: str, path: str) -> Optional[str]:
         return self.try_git("show", "%s:%s" % (rev, path))
 
+    def blob(self, oid: str) -> Optional[str]:
+        """The content of the blob ``oid`` (full or abbreviated, as a diff's ``index`` line gives it), as stored;
+        None when this clone does not have it, or the id is not one."""
+        if not (isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{7,64}", oid) and oid.strip("0")):
+            return None
+        try:
+            return self.git("cat-file", "blob", oid)
+        except GitError:
+            return None
+
     def upstream(self) -> Optional[str]:
         return self.try_git("rev-parse", "--verify", "-q", "@{upstream}^{commit}")
 
@@ -2186,6 +2196,18 @@ def _file_diffs(diff: str) -> dict:
     return out
 
 
+_HUNK_HEADER = re.compile(r"(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+_INDEX_LINE = re.compile(r"(?m)^index ([0-9a-f]{7,64})\.\.[0-9a-f]{7,64}(?: \d+)?$")
+
+
+def _index_old_blob(file_diff: str) -> Optional[str]:
+    """The old side's blob id on a file diff's ``index`` line (before its first hunk), or None (none, or a new
+    file's zeros)."""
+    head = file_diff.split("\n@@", 1)[0]
+    m = _INDEX_LINE.search(head)
+    return m.group(1) if m and m.group(1).strip("0") else None
+
+
 def apply_file_diff(old_text: Optional[str], file_diff: str) -> Optional[str]:
     """A file's new content from its old content and its unified diff, or None when the diff does not apply."""
     old = lines_of(old_text)
@@ -2221,16 +2243,22 @@ def apply_file_diff(old_text: Optional[str], file_diff: str) -> Optional[str]:
 def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = None,
                        base_is_file: Optional[Callable[[str], bool]] = None,
                        base_text: Optional[Callable[[str], Optional[str]]] = None, messages: str = "",
-                       deadline: Optional[float] = None) -> list:
+                       deadline: Optional[float] = None, blob_text: Optional[Callable[[str], Optional[str]]] = None,
+                       errors: Optional[list] = None) -> list:
     """Blockers in a change known only as a unified diff (a pull request that is not available locally): markers,
     secrets in the added lines, deleted and moved tests and, when ``base_is_file`` and ``base_text`` describe the
     base, a change to what the check runs. ``name_status`` defaults to the one in the diff's headers; ``messages``
     are the commit messages (for ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen:
-    that needs the commits themselves (``scan_range``)."""
+    that needs the commits themselves (``scan_range``).
+
+    A file's old side is the blob its ``index`` line names when ``blob_text(oid)`` has it (the diff's own base),
+    else ``base_text``. A diff that does not apply to that text says nothing about what the file now runs: it is
+    appended to ``errors`` (the verdict cannot be a pass), or raised as ``GitError`` when there is no list."""
     name_status = name_status or name_status_from_diff(diff)
     paths, deleted, renamed = paths_from_name_status(name_status)
     allowed_paths = allowed_paths_in(messages)
     per_file = _file_diffs(diff)
+    unapplied = []
 
     def version_of(path: str) -> str:
         part = per_file.get(path)
@@ -2242,8 +2270,15 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
         protected = [CONFIG_FILE] if base_is_file(CONFIG_FILE) else []
 
         def contents(p):
-            old = base_text(p) if base_text else None
-            return old, apply_file_diff(old, per_file.get(p, ""))  # None (diff missing or not applying): changed
+            part = per_file.get(p, "")
+            own = _index_old_blob(part)
+            old = blob_text(own) if blob_text and own else None
+            if old is None:
+                old = base_text(p) if base_text else None
+            new = apply_file_diff(old, part)  # None (diff missing or not applying): changed
+            if new is None and _HUNK_HEADER.search(part) and p not in deleted and p not in unapplied:
+                unapplied.append(p)
+            return old, new
 
         checked = []
         if check or protected:
@@ -2253,12 +2288,21 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
 
         def default_contents(p):
             # The base text may be newer than the diff's own base (a remote verdict reads the base branch's tip):
-            # a diff that does not apply proves nothing about the scripts, so only a deletion counts then.
+            # a diff that does not apply proves nothing about the scripts. Only a deletion counts as a finding
+            # then; the rest is an error below, never "unchanged".
             old, new = contents(p)
             return (old, None) if p in gone else (old, new if new is not None else old)
 
         found += checked + default_check_findings(paths, default_contents, allowed_paths, version_of,
                                                   skip={f.file for f in checked})
+    if unapplied:
+        shown = ", ".join(printable(p) for p in unapplied[:5]) + (
+            " and %d more" % (len(unapplied) - 5) if len(unapplied) > 5 else "")
+        message = ("could not read what the change does to %s: its diff does not apply to the base Foreman has "
+                   "(fetch the base branch, or the pull request, and inspect it again)" % shown)
+        if errors is None:
+            raise GitError(message)
+        errors.append(message)
     return found
 
 
