@@ -114,7 +114,7 @@ EXAMPLE_HOST = re.compile(r"(?i)(^|\.)example(\.|$)|^(localhost|127\.0\.0\.1|0\.
 
 SKIPPED_TEST = tuple(re.compile(x) for x in (
     r"\b(?:it|test|describe|context)(?:\.concurrent)?\.(?:skip|only)(?:\.each)?\s*[(`]",
-    # Not a method or a definition of that name: `model.fit(X, y)`, `def fit(self, X)` (found in the final review).
+    # Not a method or a definition of that name: `model.fit`, `def fit` (found in the final review).
     r"(?<![\w.$])(?<!def )(?<!function )(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",  # fabrica:permitido: rule
     # ... but the same globals called through the global object are Jasmine's.
     r"\b(?:window|globalThis|global|jasmine\.getEnv\(\))\.(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
