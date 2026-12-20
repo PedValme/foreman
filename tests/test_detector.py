@@ -438,6 +438,57 @@ class CheckWeakened(unittest.TestCase):
                    added=[1])
         self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
 
+    def test_a_soft_failure_inside_the_shells_command_string(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("bash -c 'pytest -q || true'", 'sh -c "pytest -q; true"', "bash -c \"sh -c 'jest || :'\""):
+            self.assertTrue(one("        run: " + command, wf), command)
+        self.assertEqual(one("        run: bash -c 'pytest -q && echo ok'", wf), [])
+
+    def test_the_check_reads_what_the_shell_receives_not_the_physical_line(self):
+        # The operator can come from an escape or from the next line (found in review).
+        wf = ".github/workflows/ci.yml"
+        self.assertTrue(one('        run: "pytest -q \\x7c\\x7c true"', wf))
+        split = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q ||", "          true",
+                     "      - run: x", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(split)], ["check-weakened"])
+        split = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q ||", "          true",
+                     "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(split)], ["check-weakened"])
+
+    def test_an_alias_in_a_step_being_judged_is_unresolved(self):
+        wf = ".github/workflows/ci.yml"
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: *suite", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+        merged = hunk(wf, "  test:", "    if: false", "    steps:", "      - <<: *test_step", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(merged, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+
+    def test_heredoc_and_here_string_bodies_are_data(self):
+        wf = ".github/workflows/ci.yml"
+        for opener, body, closer in ((": <<'EOF'", 'bash -c "pytest -q" || true', "EOF"),
+                                     ("cat > notes.txt <<EOF", "pytest -q || true", "EOF"),
+                                     ("cat <<-END", "pytest || true", "END"),
+                                     ("$notes = @'", "pytest -q || true", "'@"),
+                                     ('$notes = @"', "pytest -q || true", '"@')):
+            doc = hunk(wf, "      - name: Notes", "        run: |", "          " + opener, "          " + body,
+                       "          " + closer, "      - run: x", added=[3])
+            self.assertEqual(detector.detect(doc), [], opener)
+        # A heredoc a shell reads is commands.
+        fed = hunk(wf, "      - name: Tests", "        run: |", "          bash <<'EOF'", "          pytest -q || true",
+                   "          EOF", "      - run: x", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(fed)], ["check-weakened"])
+
+    def test_windows_runner_names(self):
+        wf = ".github/workflows/ci.yml"
+        step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",
+                    "        run: pytest.exe -q", "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+        for command in ("PyTest.EXE -q || true", "npm.cmd test || true", "jest.CMD --ci; true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+
     def test_double_quoted_escapes_are_decoded(self):
         wf = ".github/workflows/ci.yml"
         self.assertTrue(one('        run: "echo setup\\n pytest -q || true"', wf))

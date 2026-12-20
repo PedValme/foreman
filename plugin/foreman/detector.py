@@ -542,7 +542,8 @@ def _scripts_run_tests(lines: list) -> Optional[bool]:
     """Whether a ``run:`` value among ``lines`` (a step or a job, file order, ending in ``FILE_EDGE`` when known
     whole) runs tests, read as the shell receives it: True, False, or None when a value that could not be read
     whole, or that uses a YAML form this reader does not implement, names a test runner."""
-    unsure, i = False, 0
+    # An alias or a merge key brings in a value defined elsewhere: what the step runs is not known here.
+    unsure, i = any(_ALIAS.search(_yaml_code(t)) for t in lines if t != FILE_EDGE), 0
     while i < len(lines):
         key = _KEY.match(_yaml_code(lines[i])) if lines[i] != FILE_EDGE else None
         if not key or key.group(3) != "run":
@@ -551,18 +552,18 @@ def _scripts_run_tests(lines: list) -> Optional[bool]:
         chars, state, end = _run_script(lines, i)
         if state == "unsupported":
             unsure = unsure or bool(_RUNNER_TEXT.search("\n".join(t for t in lines[i:end] if t != FILE_EDGE)))
-        elif any(_runs_tests(t) for t, _src in _logical_lines(chars)):
+        elif any(_runs_tests(t) for t, _src in _command_lines(chars)):
             return True
-        elif state == "incomplete":
+        elif state in ("incomplete", "alias"):
             unsure = True
         i = max(end, i + 1)
     return None if unsure else False
 
 
-def _workflow_candidate(text: str) -> bool:
-    """A workflow line ``_workflow_weakens`` may need more than a few lines around to judge."""
-    code = _yaml_code(text)
-    return bool(WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code) or WORKFLOW_SOFT.search(code))
+# `key: *name`, `- *name`, `<<: …`: a YAML alias or merge key, whose value is defined elsewhere.
+_ALIAS = re.compile(r"""^\s*(?:-\s+)?(?:(?:["']?<<["']?\s*:)|(?:[\w"'-]+\s*:\s*)?\*[^\s,\]}]+\s*$)""")
+# Anything a soft failure could be made of, when the value holding a line cannot be read: then not clean.
+_SOFT_HINT = re.compile(r"\|\||;|\btrue\b|\bexit\b|\becho\b|(?:^|\s):(?:\s|$)|\\|\|\s*$")
 
 
 def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
@@ -577,29 +578,37 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
         if verdict is None:
             return None
         return True if verdict else (False if whole else None)
-    if not WORKFLOW_SOFT.search(code):
-        return False
     # The soft failure tolerates the failure of its own command line, as the shell receives it: the `run:` value
-    # read as YAML reads it (quoted escapes, folding), `\` continuations joined. A step runs with `bash -e`, so a
-    # test that fails earlier stops it before a later `rm -f x || true`.
+    # read as YAML reads it (quoted escapes, folding), `\` continuations joined, heredoc bodies left out. A step
+    # runs with `bash -e`, so a test that fails earlier stops it before a later `rm -f x || true`. Every line of a
+    # value is read so: its operator may come from an escape (`\x7c\x7c`) or from the next line.
     window = before[::-1] + [text] + after
     at = len(before)
     k = _run_key_of(window, at)
     if k is None:  # the key whose value holds the line is not among the lines given
-        return True if _soft_tests(code) else None
+        return True if _soft_tests(code) else (None if _SOFT_HINT.search(text) else False)
     if k < 0:
         return False  # another key's value (a step's name, an action's input): not a command
     chars, state, end = _run_script(window, k)
+    if state == "alias":
+        return None
     if state == "unsupported":
         return None if _RUNNER_TEXT.search("\n".join(t for t in window[k:end] if t != FILE_EDGE)) else False
-    if any(_soft_tests(t) for t, src in _logical_lines(chars) if at in src):
+    mine = [(t, src) for t, src in _command_lines(chars) if at in src]
+    if any(_soft_tests(t) for t, _src in mine):
         return True
-    return False if state == "complete" else None
+    if state == "complete":
+        return False
+    # The lines read end inside the value: only a command line that may still go on is unknown.
+    return None if not mine or any(end - 1 in src for _t, src in mine) else False
 
 
-def _soft_tests(command: str) -> bool:
-    """A command line that runs tests and lets a failure pass (``|| true``, ``; true``…), outside its quotes."""
-    return bool(WORKFLOW_SOFT.search(_QUOTED_TEXT.sub('""', command))) and _runs_tests(command)
+def _soft_tests(command: str, depth: int = 0) -> bool:
+    """A command line that runs tests and lets a failure pass (``|| true``, ``; true``…), outside its quotes, also
+    inside the command string of ``bash -c`` / ``sh -c``."""
+    if WORKFLOW_SOFT.search(_QUOTED_TEXT.sub('""', command)) and _runs_tests(command):
+        return True
+    return depth < _SHELL_DEPTH and any(_soft_tests(script, depth + 1) for script in _shell_scripts(command))
 
 
 def _run_key_of(window: list, at: int) -> Optional[int]:
@@ -625,8 +634,8 @@ def _run_key_of(window: list, at: int) -> Optional[int]:
 # ─── A `run:` value as the shell receives it ────────────────────────────────
 # Each reader returns (characters, state, end): the value as (character, index of its source line) pairs, so a
 # command line can be traced to the lines it came from; the state, "complete", "incomplete" (the lines given end
-# inside it) or "unsupported" (a YAML form not implemented here: tags, anchors, aliases, flow collections, an
-# unknown escape); and the index of the first line after it.
+# inside it), "alias" (a value defined elsewhere: never clean) or "unsupported" (a YAML form not implemented here:
+# tags, anchors, flow collections, an unknown escape); and the index of the first line after it.
 
 _BLOCK_HEADER = re.compile(r"^[|>](?:([1-9])[+-]?|[+-]([1-9])?)?\s*(?:#.*)?$")
 _ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
@@ -639,7 +648,9 @@ def _run_script(window: list, k: int) -> tuple:
     """The value of the ``run:`` key at ``window[k]``, as YAML reads it."""
     key = _KEY.match(window[k].rstrip())
     column, value = len(key.group(1)), key.group(4)
-    if value[:1] in ("!", "&", "*", "{", "[", "%", "@", "`"):
+    if value[:1] == "*":
+        return [], "alias", _value_end(window, k, column)  # defined elsewhere: never read as clean
+    if value[:1] in ("!", "&", "{", "[", "%", "@", "`"):
         return [], "unsupported", _value_end(window, k, column)
     if value[:1] in ("|", ">"):
         header = _BLOCK_HEADER.match(_yaml_code(value))
@@ -776,12 +787,16 @@ def _quoted_scalar(window: list, k: int, i: int, quote: str) -> tuple:
 
 def _logical_lines(chars: list) -> list:
     """The shell's command lines of a value given as (character, source line) pairs: split at line breaks, a line
-    that ends in a backslash continued on the next. Each is (text, set of its source lines)."""
+    that ends in a backslash, or in an operator that needs a command after it (``||``, ``&&``, ``|``), continued on
+    the next. Each is (text, set of its source lines)."""
     out, text, src = [], [], set()
     for c, s in chars + [("\n", None)]:
         if c == "\n":
             if text and text[-1] == "\\":
                 text.pop()
+                continue
+            if s is not None and "".join(text).rstrip().endswith(("||", "&&", "|")):
+                text.append(" ")
                 continue
             if text:
                 out.append(("".join(text), src))
@@ -789,6 +804,32 @@ def _logical_lines(chars: list) -> list:
             continue
         text.append(c)
         src.add(s)
+    return out
+
+
+# `<<EOF`, `<<-'EOF'`, `<< "EOF"` (not `<<<`, a one-line here-string); PowerShell's `@'` / `@"` here-strings.
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
+_HERE_STRING = re.compile(r"@(['\"])\s*$")
+
+
+def _command_lines(chars: list) -> list:
+    """``_logical_lines`` without the bodies of heredocs and PowerShell here-strings: data a command reads, not
+    commands; unless a shell reads the heredoc (``bash <<'EOF'``), whose body runs."""
+    out, end = [], None
+    for text, src in _logical_lines(chars):
+        if end is not None:
+            if text.strip() == end or (end.endswith("@") and text.lstrip().startswith(end)):
+                end = None
+            continue
+        out.append((text, src))
+        heredoc = _HEREDOC.search(text)
+        if heredoc:
+            fed = _shell_commands(text[:heredoc.start()])
+            words = _command_words(fed[-1]) if fed else []
+            if not (words and _program(words[0]) in _SHELLS):
+                end = heredoc.group(2)
+        elif _HERE_STRING.search(text):
+            end = _HERE_STRING.search(text).group(1) + "@"
     return out
 
 
@@ -802,7 +843,7 @@ _QUOTED_TEXT = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
 _RUNNER_TEXT = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
                           r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
 _RUNNERS = frozenset(("pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "unittest"))
-_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh"))
+_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell"))
 _ONE_WORD_WRAPPERS = frozenset(("sudo", "env", "time", "nice", "exec", "command", "npx", "pnpx", "bunx", "xvfb-run"))
 _RUN_WRAPPERS = frozenset(("uv", "poetry", "pipenv", "hatch", "pdm", "rye"))
 _SHELL_DEPTH = 3  # `bash -c "sh -c '…'"`: as deep as a command line is read
@@ -866,7 +907,7 @@ def _command_words(words: list) -> list:
     """A simple command's words without its environment assignments and wrappers (``sudo``, ``env``, ``npx``,
     ``uv run``, ``python -m``, ``timeout 60``…)."""
     while words:
-        first = words[0].rsplit("/", 1)[-1]
+        first = _program(words[0])
         if re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) or first in _ONE_WORD_WRAPPERS:
             words = words[1:]
             if first == "xvfb-run" and words[:1] == ["-a"]:
@@ -884,36 +925,46 @@ def _command_words(words: list) -> list:
     return words
 
 
+def _program(word: str) -> str:
+    """A command's program name: its path and a Windows suffix left out, in lower case (``PyTest.EXE`` is pytest)."""
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", re.split(r"[/\\]", word)[-1].lower())
+
+
 def _is_runner(words: list) -> bool:
-    name = words[0].rsplit("/", 1)[-1].lower()
+    name, args = _program(words[0]), [w.lower() for w in words[1:]]
     if name in _RUNNERS:
         return True
     if name in ("npm", "yarn", "pnpm"):
-        rest = words[2:] if words[1:2] in (["run"], ["run-script"]) else words[1:]
+        rest = args[1:] if args[:1] in (["run"], ["run-script"]) else args
         return bool(rest) and bool(re.match(r"test\b", rest[0]))
     if name in ("go", "cargo"):
-        return words[1:2] == ["test"]
-    return name == "make" and words[1:2] in (["test"], ["check"])
+        return args[:1] == ["test"]
+    return name == "make" and args[:1] in (["test"], ["check"])
+
+
+def _shell_scripts(command: str) -> list:
+    """The command strings a command line hands to a shell with ``-c`` (``bash -c '…'``, ``sh -ec "…"``)."""
+    scripts = []
+    for words in _shell_commands(command):
+        words = _command_words(words)
+        if not words or _program(words[0]) not in _SHELLS:
+            continue
+        for n, flag in enumerate(words[1:], 1):
+            if re.fullmatch(r"(?i)-[a-z]*c[a-z]*", flag):  # -c, -ec, -lc; PowerShell's -Command
+                scripts += words[n + 1:n + 2]
+                break
+            if not flag.startswith("-"):
+                break
+    return scripts
 
 
 def _runs_tests(command: str, depth: int = 0) -> bool:
-    """Whether a shell command line runs a test runner in command position."""
+    """Whether a shell command line runs a test runner in command position, also inside ``bash -c '…'``."""
     for words in _shell_commands(command):
         words = _command_words(words)
-        if not words:
-            continue
-        if words[0].rsplit("/", 1)[-1] in _SHELLS:
-            for n, flag in enumerate(words[1:], 1):
-                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag):
-                    if n + 1 < len(words) and depth < _SHELL_DEPTH and _runs_tests(words[n + 1], depth + 1):
-                        return True
-                    break
-                if not flag.startswith("-"):
-                    break
-            continue
-        if _is_runner(words):
+        if words and _program(words[0]) not in _SHELLS and _is_runner(words):
             return True
-    return False
+    return depth < _SHELL_DEPTH and any(_runs_tests(script, depth + 1) for script in _shell_scripts(command))
 
 
 def is_test_path(path: str) -> bool:
@@ -1408,9 +1459,9 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
-        if path and WORKFLOW.search(path) and _workflow_candidate(text[1:]):
-            # The step or job it belongs to may run its tests further than the diff's context shows: the whole
-            # file when it is known, else the whole hunk.
+        if path and WORKFLOW.search(path):
+            # Every workflow line is read with the value, step or job it belongs to, which may reach further than
+            # the diff's context shows: the whole file when it is known, else the whole hunk.
             if path not in texts:
                 texts[path] = lines_of(text_of(path)) if text_of else []
             new = texts[path]

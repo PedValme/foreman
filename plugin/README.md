@@ -526,14 +526,17 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   fetch. Other files are read from the diff's lines only;
 - in a workflow, a step's `run:` value is read as YAML gives it to the shell (plain, quoted with its escapes and
   line folding, literal `|` and folded `>` blocks with their indentation indicator), and a soft failure (`|| true`,
-  `; true`…) counts on the command line whose failure it tolerates, `\` continuations joined: a step runs with
-  `bash -e`, so a later `rm -f x || true` does not let an earlier failing test pass. A YAML form this reader does
-  not implement (a tag, an anchor or alias, a flow collection, an unknown escape) around a test runner makes the
-  verdict `INCOMPLETE`. A shell other than bash or sh, or `set +e`, is not read;
+  `; true`…) counts on the command line whose failure it tolerates (`\` continuations, and a line ending in `||`,
+  `&&` or `|`, joined with the next; inside `bash -c '…'` too): a step runs with `bash -e`, so a later
+  `rm -f x || true` does not let an earlier failing test pass. A heredoc's or a PowerShell here-string's body is
+  data, unless a shell reads it (`bash <<EOF`). A YAML alias or merge key (`*name`, `<<:`) in a step or job being
+  judged, and a YAML form this reader does not implement (a tag, an anchor, a flow collection, an unknown escape)
+  around a test runner, make the verdict `INCOMPLETE`: anchors are not resolved. `set +e`, or a shell other than
+  bash, sh or PowerShell, is not read;
 - in a workflow, a test runner counts only where a command starts (after `&&`, `;`, `|`, environment assignments and
-  wrappers such as `python -m`, `npx`, `uv run`; inside `bash -c '…'` or `sh -c "…"` too), never inside an
-  argument: an action a step `uses:`, a reusable workflow it calls, or a script a command runs is not read, so a
-  test run there is not recognised.
+  wrappers such as `python -m`, `npx`, `uv run`; inside `bash -c '…'` or `sh -c "…"` too; with a Windows suffix
+  such as `pytest.exe`, in any case), never inside an argument: an action a step `uses:`, a reusable workflow it
+  calls, or a script a command runs is not read, so a test run there is not recognised.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
