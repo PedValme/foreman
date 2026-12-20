@@ -166,9 +166,12 @@ class LineRules(unittest.TestCase):
     def test_printable_text_has_no_control_bidi_or_invisible_character(self):
         for ch in ("\n", "\r", "\x1b", "\x07", "\x85", "\u2028"):
             self.assertEqual(detector.printable("a" + ch + "b"), "a b", repr(ch))
-        for ch in ("\u200b", "\u200d", "\u200e", "\u200f", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069",
+        for ch in ("\u200b", "\u200e", "\u200f", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069",
                    "\ufeff", "\u061c", "\u180e"):
             self.assertEqual(detector.printable("a" + ch + "b"), "ab", repr(ch))
+        # The joiners reorder nothing: an emoji sequence and a Persian word keep them.
+        for text in ("\U0001F469\u200d\U0001F4BB", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"):
+            self.assertEqual(detector.printable(text), text)
         self.assertEqual(detector.printable("producción.yaml"), "producción.yaml")
 
     def test_a_quoted_authorization_header(self):

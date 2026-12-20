@@ -396,39 +396,99 @@ def remote_names(root: str) -> set:
     return names
 
 
-def take_repo_option(words: list) -> tuple:
-    """(the words without ``--repo X``, X or None, a usage problem or None). X in matching quotes may hold spaces
-    (``--repo "/a path/x"``): the words up to the closing quote are joined back with one space each."""
-    out, value, i = [], None, 0
-    while i < len(words):
-        w = words[i]
-        if w == "--repo":
-            if i + 1 >= len(words):
-                return words, None, "Usage: --repo <owner/name or path of a repository you used with /foreman use>"
-            value, i = _quoted_value(words, i + 1, words[i + 1])
-            continue
-        if w.startswith("--repo="):
-            value, i = _quoted_value(words, i, w[len("--repo="):])
+REPO_USAGE = "Usage: --repo <owner/name or path of a repository you used with /foreman use>"
+UNCLOSED = "Foreman: a quote in the command is not closed; put the whole path in one pair of quotes."
+
+
+def read_word(text: str, i: int = 0) -> tuple:
+    """(one word of a command typed in a chat, where it ends, whether it was quoted or escaped, a problem or None),
+    read from ``text[i:]`` as a POSIX shell reads a word, for a path: whitespace ends it outside quotes; '…' is
+    literal; in "…" a backslash escapes only ``"`` and ``\\``; outside quotes a backslash escapes only whitespace,
+    a quote or a backslash, so a Windows path keeps its backslashes. Spaces inside quotes are kept as typed. A quote
+    that is never closed is a problem, never read as text that swallows what follows."""
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    out, quoted = [], False
+    while i < n and not text[i].isspace():
+        c = text[i]
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                return "", n, True, UNCLOSED
+            out.append(text[i + 1:end])
+            quoted, i = True, end + 1
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and i + 1 < n and text[i + 1] in '"\\':
+                    i += 1
+                out.append(text[i])
+                i += 1
+            if i >= n:
+                return "", n, True, UNCLOSED
+            quoted, i = True, i + 1
+        elif c == "\\" and i + 1 < n and (text[i + 1].isspace() or text[i + 1] in "\"'\\"):
+            out.append(text[i + 1])
+            quoted, i = True, i + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), i, quoted, None
+
+
+def read_words(text: str) -> tuple:
+    """(the words of ``text`` as ``read_word`` reads them, whether any was quoted or escaped, a problem or None)."""
+    words, quoted, i, text = [], False, 0, text or ""
+    while text[i:].strip():
+        word, i, q, problem = read_word(text, i)
+        if problem:
+            return words, quoted, problem
+        words.append(word)
+        quoted = quoted or q
+    return words, quoted, None
+
+
+def take_repo_option(args) -> tuple:
+    """(the words without ``--repo X``, X or None, a usage problem or None), from the command as typed. X is read
+    with quotes (``--repo "/a  path/x"`` keeps its spaces as typed); the other words are split at whitespace as
+    before, so an apostrophe in a note is still text. A list of words is read without quotes."""
+    if not isinstance(args, str):
+        out, value, i = [], None, 0
+        while i < len(args):
+            w = args[i]
+            if w == "--repo":
+                if i + 1 >= len(args):
+                    return list(args), None, REPO_USAGE
+                value, i = args[i + 1], i + 2
+                continue
+            if w.startswith("--repo="):
+                value, i = w[len("--repo="):], i + 1
+                continue
+            out.append(w)
+            i += 1
+        return out, value, None
+    text, out, value, i = args, [], None, 0
+    while text[i:].strip():
+        while text[i].isspace():
+            i += 1
+        j = i
+        while j < len(text) and not text[j].isspace():
+            j += 1
+        w = text[i:j]
+        if w == "--repo" or w.startswith("--repo="):
+            start = i + len("--repo=") if w.startswith("--repo=") else j
+            if w == "--repo" and not text[start:].strip():
+                return out, None, REPO_USAGE
+            value, i, _quoted, problem = read_word(text, start)
+            if problem:
+                return out, None, problem
+            if not value.strip():
+                return out, None, REPO_USAGE
             continue
         out.append(w)
-        i += 1
+        i = j
     return out, value, None
-
-
-def _quoted_value(words: list, at: int, first: str) -> tuple:
-    """(the value that starts with ``first``, words[at], without its matching quotes; the index after it). A value
-    whose closing quote never comes is taken as it was typed."""
-    quote = first[:1]
-    if quote not in ("\"", "'"):
-        return first, at + 1
-    parts, j = [first], at
-    while not (len(parts[-1]) >= (2 if j == at else 1) and parts[-1].endswith(quote)) and j + 1 < len(words):
-        j += 1
-        parts.append(words[j])
-    joined = " ".join(parts)
-    if len(joined) >= 2 and joined.endswith(quote):
-        return joined[1:-1], j + 1
-    return first, at + 1
 
 
 def known_repository(value: str) -> tuple:
@@ -470,7 +530,7 @@ def known_repository(value: str) -> tuple:
 def root_for(args: str, keys: tuple = (), platform: Optional[str] = None) -> tuple:
     """(the words without ``--repo X``, the repository root or None, the problem text or None): ``--repo`` through
     the validated resolver (only a repository Foreman already knows), else the session's repository."""
-    words, repo_arg, problem = take_repo_option((args or "").split())
+    words, repo_arg, problem = take_repo_option(args or "")
     if problem:
         return words, None, problem
     if repo_arg is not None:
@@ -481,10 +541,19 @@ def root_for(args: str, keys: tuple = (), platform: Optional[str] = None) -> tup
 
 
 def _repo_suffix(args: str) -> str:
-    """`` --repo X`` when the command named one, so a hint Foreman prints can be run as it is."""
-    _words, value, _problem = take_repo_option((args or "").split())
-    value = detector.one_line(value)
-    return (" --repo \"%s\"" % value if " " in value else " --repo %s" % value) if value else ""
+    """`` --repo X`` when the command named one, so a hint Foreman prints can be run as it is: X exactly as it was
+    read, quoted so ``read_word`` reads it back the same. Nothing when it cannot be shown that way (a control or
+    invisible character, or both kinds of quote with a backslash): the hint is then the command without it."""
+    _words, value, _problem = take_repo_option(args or "")
+    if not value or detector.printable(value) != value:
+        return ""
+    if not re.search(r"[\s\"'\\]", value):
+        return " --repo %s" % value
+    if '"' not in value and "\\" not in value:
+        return ' --repo "%s"' % value
+    if "'" not in value:
+        return " --repo '%s'" % value
+    return ""
 
 
 def resolve(keys: tuple = (), platform: Optional[str] = None) -> tuple:
@@ -891,7 +960,7 @@ def format_pr_verdict(v: dict) -> str:
     if v.get("conflicts"):
         facts.append("conflicts")
     if v.get("state") and v["state"] != "OPEN":
-        facts.append(v["state"].lower())
+        facts.append(trim(v["state"], 20).lower())
     lines.append("  " + trim(" · ".join(facts), WIDTH - 2))
     ci = str(v.get("ci") or "CI unknown")
     lines.append("  CI: %s" % (ci[3:] if ci.startswith("CI ") else ci))
@@ -978,7 +1047,7 @@ def _branch_line(v: dict) -> str:
     if v.get("base") and base_tail == v.get("branch") and not v.get("commits_ahead"):
         facts.append("the base branch")
     elif v.get("base"):
-        facts.append("vs %s" % v["base"])
+        facts.append("vs %s" % trim(v["base"], 40))
         if v.get("commits_ahead") is not None:
             facts.append("%d ahead" % v["commits_ahead"])
     else:
@@ -1023,7 +1092,7 @@ def local_branches(root: str, deadline: float) -> list:
     if not lines:
         return ["Local branches: none besides the base branch."]
     more = len(names) - shown - skipped
-    head = "Local branches (vs %s):" % base_label if base_label else "Local branches:"
+    head = "Local branches (vs %s):" % trim(base_label, 40) if base_label else "Local branches:"
     return [head] + lines + (["  ... and %d more" % more] if more > 0 else [])
 
 
@@ -1042,13 +1111,13 @@ def cmd_board(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
         except GhError as e:
             reason = e.reason
     title = snap["name"] if snap and snap.get("name") else os.path.basename(root)
-    lines = ["Foreman board: %s" % title,
+    lines = ["Foreman board: %s" % trim(title, WIDTH - 15),
              "Repository: %s" % trim_path(root, WIDTH - 12),
              "  (%s)" % trim(_how(how), WIDTH - 4),
              _branch_line(v), ""]
     next_cmds = []
     if snap is None:
-        lines.append("GitHub: %s; showing local branches only." % reason)
+        lines.append("GitHub: %s; showing local branches only." % detector.one_line(reason))
         lines += local_branches(root, deadline)
         if v.get("verdict") == "BLOCKED":
             next_cmds.append(("/foreman status", "why the current branch is blocked"))
@@ -1100,7 +1169,8 @@ def _snapshot_or_reason(keys: tuple, platform: Optional[str]) -> tuple:
         return None, None, _no_repository()
     reason = _local_has_github(root)
     if reason:
-        return root, None, "Foreman: GitHub is not available here: %s. `/foreman` shows the local branches." % reason
+        return root, None, ("Foreman: GitHub is not available here: %s. `/foreman` shows the local branches."
+                            % detector.one_line(reason))
     try:
         return root, snapshot(root), None
     except GhError as e:
@@ -1113,8 +1183,8 @@ def cmd_prs(args: str = "", keys: tuple = (), platform: Optional[str] = None) ->
         return problem
     prs = snap["prs"]
     if not prs:
-        return "Foreman: %s has no open pull requests." % (snap["name"] or root)
-    lines = ["Open pull requests in %s (%d):" % (snap["name"] or root, len(prs))]
+        return "Foreman: %s has no open pull requests." % detector.one_line(snap["name"] or root)
+    lines = ["Open pull requests in %s (%d):" % (detector.one_line(snap["name"] or root), len(prs))]
     for pr in prs[:30]:
         lines += _pr_lines(pr, snap["name"])
     if len(prs) > 30:
@@ -1129,9 +1199,9 @@ def cmd_issues(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         return problem
     issues = snap["issues"]
     if not issues:
-        return "Foreman: %s has no open issues." % (snap["name"] or root)
+        return "Foreman: %s has no open issues." % detector.one_line(snap["name"] or root)
     closed = _closed_numbers(snap["prs"], snap["name"])
-    lines = ["Open issues in %s (%d):" % (snap["name"] or root, len(issues))]
+    lines = ["Open issues in %s (%d):" % (detector.one_line(snap["name"] or root), len(issues))]
     for i in issues[:30]:
         by = closed.get(i.get("number"))
         lines.append(_issue_line(i, "  <- PR %s" % ", ".join("#%s" % n for n in by) if by else ""))
@@ -1154,7 +1224,7 @@ def _pr_number(token: str) -> Optional[int]:
 
 
 def cmd_verdict(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
-    words, repo_arg, problem = take_repo_option(args.split())
+    words, repo_arg, problem = take_repo_option(args)
     if problem:
         return problem
     if repo_arg is not None:
@@ -1258,7 +1328,7 @@ def _outcome_text(state: str, detail: str, what: str, command: str) -> str:
 
 def _prepare_pr(args: str, keys: tuple, platform: Optional[str], verb: str) -> tuple:
     """(root, number, words without the number, problem text)."""
-    words, repo_arg, problem = take_repo_option(args.split())
+    words, repo_arg, problem = take_repo_option(args)
     if problem:
         return None, None, words, problem
     numbers = [w for w in words if _pr_number(w) is not None]
@@ -1321,7 +1391,7 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
         return ("Foreman will not merge PR #%d: it cannot compute a verdict (%s)."
                 % (number, detector.one_line(v["error"]).rstrip(".")))
     if v.get("state") and v["state"] != "OPEN":
-        return "Foreman: PR #%d is %s; there is nothing to merge." % (number, v["state"].lower())
+        return "Foreman: PR #%d is %s; there is nothing to merge." % (number, trim(v["state"], 20).lower())
     if v["verdict"] != CLEAN:  # --yes never overrides the verdict
         why = {BLOCKED: "it is BLOCKED.",
                INCOMPLETE: "its verdict is INCOMPLETE: Foreman could not inspect everything it was told to.",
@@ -1358,14 +1428,15 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
         warn = "" if ci == "CI passing" else "WARNING: %s.\n" % ci
         first = ("The second-model review could not run (%s). A person decides: merge without it?\n"
                  % trim(unreviewed, 160)) if unreviewed else ""
-        noted = ("Review notes:\n%s\n" % "\n".join("- " + n.strip() for n in notes)) if notes else ""
+        noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
         label = "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).
         question = ("%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s · %s\n"
                     "Will run: gh pr merge %d --%s --delete-branch (pinned to %s)\n"
                     "Choose %s to merge, or Cancel.") % (
-            first, noted, warn, number, v.get("name") or root, v["head_oid"][:7], method, v.get("base") or "its base",
-            trim(v.get("title"), WIDTH), ", ".join(v.get("closes") or []) or "no issue", ci,
+            first, noted, warn, number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
+            trim(v.get("base"), 60) or "its base", trim(v.get("title"), WIDTH),
+            trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue", trim(ci, 60),
             number, method, v["head_oid"][:7], label)
         _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
         answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
@@ -1382,20 +1453,20 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
                     % (number, trim(unreviewed, 120), number))])
             return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
     state, detail = _terminal(command, root)
-    where = " in %s" % v["name"] if v.get("name") else ""
+    where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
     if state == "done":
         _pipeline_call(pipeline.record_merged, ref, method)
     else:
         _pipeline_refused(ref, "`gh pr merge` %s" % state)
     lines = pre + (["Review notes (you merged with them):"] + notes if notes and yes else []) + [
-        "Foreman verdict for PR #%d: CLEAN (%s)." % (number, v.get("ci") or "CI unknown"),
+        "Foreman verdict for PR #%d: CLEAN (%s)." % (number, trim(v.get("ci") or "CI unknown", 60)),
         _outcome_text(state, detail, "merged PR #%d (%s)%s" % (number, method, where), command)]
     return "\n".join(lines)
 
 
 def _review_line(f: dict) -> str:
     from .review import _one_line  # a file's name is its author's words too
-    return "  %s %s%s — %s" % (f.get("severity"), _one_line(f.get("file")), ":%d" % f["line"] if f.get("line") else "",
+    return "  %s %s%s — %s" % (_one_line(f.get("severity")), _one_line(f.get("file")), ":%d" % f["line"] if f.get("line") else "",
                                trim(f.get("title"), 50))
 
 
@@ -1589,7 +1660,8 @@ def _no_mentions(text: str, code: bool = False) -> str:
     ``#123``, ``GH-123`` and URLs get a zero-width space after ``@``, ``#``, ``GH`` or the scheme, which GitHub
     does not autolink or notify. Inserting, never wrapping in backticks: a backtick added next to the author's own
     would break an existing code span open."""
-    text = _CONTROL.sub(" ", str(text or ""))
+    # a run of line breaks is one space; then no C1 control, bidirectional override or zero-width space either
+    text = detector.printable(_CONTROL.sub(" ", str(text or "")))
     text = _MENTION.sub("@" + _ZWSP, text)
     text = _ISSUE_REF.sub(lambda m: m.group(0)[:-1] + _ZWSP + "-" if m.group(0).endswith("-")
                           else m.group(0) + _ZWSP, text)
@@ -1686,7 +1758,7 @@ def cmd_reject(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         except OSError:
             pass
     rule = "-" * 40
-    where = " (%s)" % name if name else ""
+    where = " (%s)" % detector.one_line(name) if name else ""
     if state == "background":
         return "\n".join([_outcome_text(state, detail, "", command),
                           "The comment may still be posted on PR #%d%s. Its text:" % (number, where), rule, body, rule])
@@ -1750,8 +1822,9 @@ def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = Non
         return pipeline.format_item(found[0], WIDTH)
     if not items:
         return wrap("Foreman: nothing on the pipeline for %s yet. It fills as the gate checks commits and pushes, "
-                    "and as `/foreman verdict`, `review`, `merge` and `reject` run." % slug)
-    lines = ["Foreman: %s is not on the pipeline. Changes in %s:" % (("`%s`" % arg) if arg else "this branch", slug)]
+                    "and as `/foreman verdict`, `review`, `merge` and `reject` run." % detector.one_line(slug))
+    lines = ["Foreman: %s is not on the pipeline. Changes in %s:" % (("`%s`" % trim(arg, 60)) if arg else "this branch",
+                                                                    detector.one_line(slug))]
     lines += pipeline.board_lines(slug, root, WIDTH, limit=20)[1:]
     return "\n".join(lines)
 

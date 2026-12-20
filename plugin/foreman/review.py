@@ -1277,7 +1277,7 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
             how = {"setting": "the reviewer_model setting", "fallback": "your Hermes fallback model",
                    "task": "%s in Hermes's auxiliary models" % TASK_TITLE}[m["source"]]
             lines.append("Reviewer: %s (%s)" % (_one_line(_label(m["provider"] or None, m["model"])), how))
-        lines += r.get("model_notes", [])
+        lines += [_one_line(n) for n in r.get("model_notes", [])]  # they name models from the configuration
         if not r.get("error") and m["same_as_author"] is True:
             lines.append(TASK_SAME_MODEL if m["source"] == "task" else SAME_MODEL)
         elif not r.get("error") and m["same_as_author"] is None:
@@ -1324,7 +1324,7 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
     # A messaging gateway turns a local file path in a reply into an attachment (Telegram sent the review's JSON,
     # found in a real session), so the path is shown only where it stays text.
     if r.get("saved") and show_path:
-        lines.append("Saved: %s" % r["saved"])
+        lines.append("Saved: %s" % _one_line(r["saved"]))
     return "\n".join(lines)
 
 

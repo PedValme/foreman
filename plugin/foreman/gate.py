@@ -970,7 +970,7 @@ def _parse_gh(words: list, cwd: str, located: bool, moved: bool = False):
         if writes:
             return Action("api-write", cwd, words[i + 1:], located=located, unread=(
                 "`gh api` %s: it changes a branch on GitHub with no commit or push Foreman reads. Approve only if "
-                "you have checked what it writes." % writes)), "api"
+                "you have checked what it writes." % _short(writes, 0))), "api"
         return None, "api"
     if i < len(words) and words[i] == "repo":
         j = skip_flags(i + 1)
@@ -1487,7 +1487,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         deadline = time.monotonic() + HOOK_BUDGET_SECONDS
     if act.hooks_bypassed:
         out.reasons.append("`%s` skips the repository's git hooks. Run the command without it; if a hook fails, fix "
-                           "what it reports." % act.bypass_flag)
+                           "what it reports." % _short(act.bypass_flag, 0))
     if not os.path.isdir(act.cwd):
         out.errors.append("the working directory %s does not exist on the Hermes host (a remote terminal backend?)"
                           % _short(act.cwd, 0))
@@ -2645,7 +2645,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         try:
             o = evaluate(act, deadline)
         except Exception as e:
-            o = Outcome(errors=["%s: %s" % (type(e).__name__, e)])
+            o = Outcome(errors=["%s: %s" % (type(e).__name__, _short(e, 0))])
         passing = passing or (bool(o.errors) and not o.lasting)
         total.findings += o.findings
         total.reasons += o.reasons
@@ -2653,8 +2653,15 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.sarif_notes += o.sarif_notes
         total.state += o.state
         total.repos += o.repos
-        total.errors += ["%s in %s: %s" % (_LABELS[act.kind], act.cwd, err) for err in o.errors]
+        total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
     total.lasting = not passing
+    if not (total.errors and total.lasting):
+        # The message is shown cleaned (one line per quoted value), so two commands that differ only in what the
+        # cleaning folds (a line break, a zero-width character, where one argument ends) could share it: an
+        # "always" answer covers the command as it was written, never another one shown the same way. Only an
+        # error that lasts (a directory not on this host) stays keyed on its place and kind.
+        total.state.append(json.dumps([command, [[a.kind, a.cwd, list(a.args), list(a.inline_config)]
+                                                 for a in actions]], separators=(",", ":")))
     result = directive(what, total)
     _pipeline_gate(total, what, result, deadline)
     return result

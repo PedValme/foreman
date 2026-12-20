@@ -213,8 +213,10 @@ class Finding:
 
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-# Bidirectional overrides and isolates, zero-width characters and the BOM: they reorder or hide what is shown.
-_INVISIBLE_CHARS = re.compile("[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+# Bidirectional marks, overrides and isolates, the zero-width space, word joiner and invisible operators, and the
+# BOM: they reorder or hide what is shown. The zero-width joiner and non-joiner (U+200C, U+200D) stay: they reorder
+# nothing, and emoji sequences and words in Persian or Indic scripts need them.
+_INVISIBLE_CHARS = re.compile("[\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
 def printable(text: Optional[str]) -> str:
@@ -2430,8 +2432,8 @@ class Report:
 def format_findings(findings: Iterable[Finding], indent: str = "  ") -> str:
     lines = []
     for f in findings:
-        lines.append("%s[%s] %s  %s" % (indent, f.rule, f.location, f.message))
-        lines.append("%s    fix: %s" % (indent, f.fix))
+        lines.append("%s[%s] %s  %s" % (indent, one_line(f.rule), f.location, one_line(f.message)))
+        lines.append("%s    fix: %s" % (indent, one_line(f.fix)))
     return "\n".join(lines)
 
 
@@ -3078,7 +3080,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     root = find_repo(args.repo)
     if not root:
-        print("foreman: %s is not inside a git repository" % args.repo, file=sys.stderr)
+        print("foreman: %s is not inside a git repository" % one_line(args.repo), file=sys.stderr)
         return 2
     try:
         repo = Repo(root)
@@ -3086,12 +3088,12 @@ def main(argv=None) -> int:
                             sarif=[os.path.abspath(p) for p in args.sarif], sarif_threshold=args.sarif_threshold,
                             sarif_scope=args.sarif_scope)
     except GitError as e:
-        print("foreman: %s" % e, file=sys.stderr)
+        print("foreman: %s" % one_line(e), file=sys.stderr)  # one line: a line break here forged `::error::`
         return 2
     blocking = report.blockers + (report.allowed if args.strict else [])
     marked = [] if args.strict else report.allowed
     for err in report.errors:  # a report that was asked for and cannot be read: the run says so and fails
-        print("foreman: %s" % err, file=sys.stderr)
+        print("foreman: %s" % one_line(err), file=sys.stderr)
     out = sys.stderr if args.json else sys.stdout
     if os.environ.get("GITHUB_ACTIONS"):
         for f in report.allowed:
@@ -3115,7 +3117,7 @@ def main(argv=None) -> int:
         if report.notes:
             print("Notes (they do not block):")
             for n in report.notes:
-                print("  [%s] %s  %s" % (n.rule, n.location, n.message))
+                print("  [%s] %s  %s" % (one_line(n.rule), n.location, one_line(n.message)))
     return 2 if report.errors else (1 if blocking else 0)
 
 

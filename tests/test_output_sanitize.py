@@ -186,6 +186,116 @@ class Gate(_PushedBranch, _Inert):
         self.assertInert(d["message"])
 
 
+class SecondPass(_Inert):
+    """Sinks found by a second review."""
+
+    def test_joiners_stay_they_reorder_nothing(self):
+        for text in ("\U0001F469\u200d\U0001F4BB fix", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"):
+            self.assertEqual(detector.one_line(text), text)
+            self.assertEqual(review._one_line(text), text)
+        from foreman import panel_api
+        self.assertEqual(panel_api.text("a\u200db\u200cc", 20), "a\u200db\u200cc")
+
+    def test_the_reject_comment_drops_c1_and_bidi_characters(self):
+        for code in (False, True):
+            out = board._no_mentions(HOSTILE, code=code)
+            self.assertNotRegex(out.replace(board._ZWSP, ""), UNSAFE)
+            self.assertIn("evil", out)
+
+    def test_the_merge_question_cleans_the_repository_base_title_and_closes(self):
+        v = {"number": 7, "verdict": "CLEAN", "state": "OPEN", "head_oid": "a" * 40, "name": HOSTILE,
+             "base": HOSTILE, "title": HOSTILE, "closes": [HOSTILE], "ci": "CI passing", "mergeable": "MERGEABLE",
+             "blockers": [], "marked": [], "errors": []}
+        asked = []
+        with mock.patch.object(board, "resolve", return_value=("/x", "pinned")), \
+                mock.patch.object(board, "_local_has_github", return_value=None), \
+                mock.patch.object(board, "pr_verdict", return_value=v), \
+                mock.patch.object(board, "_pipeline_pr", return_value=None), \
+                mock.patch.object(board, "_pipeline_call"), \
+                mock.patch.object(board, "not_ready", return_value=[]), \
+                mock.patch.object(pipeline, "level", return_value="off"), \
+                mock.patch.object(board, "_confirm", side_effect=lambda q, c: asked.append(q) or "cancel"):
+            board.cmd_merge("7")
+        self.assertInert(asked[0])
+
+    def test_branch_line_prs_and_issues_name_the_repository_cleaned(self):
+        self.assertInert(board._branch_line({"verdict": "CLEAN", "branch": "x", "base": HOSTILE,
+                                             "commits_ahead": 1}))
+        snap = {"name": HOSTILE, "prs": [], "issues": []}
+        with mock.patch.object(board, "_snapshot_or_reason", return_value=("/x", snap, None)):
+            self.assertInert(board.cmd_prs(""))
+            self.assertInert(board.cmd_issues(""))
+        self.assertInert(board._review_line({"severity": HOSTILE, "file": "a.py", "line": 1, "title": "t"}))
+
+    def test_notify_refuses_a_target_with_control_or_bidi_characters_and_cleans_what_it_prints(self):
+        for bad in ("telegram:\x1b[2K123", "telegram:\u202e123", "telegram:12\u200b3", "telegram:1\x9b2"):
+            self.assertFalse(notify.valid_target(bad), repr(bad))
+        self.assertTrue(notify.valid_target("telegram:123"))
+        self.assertInert(notify._describe("telegram:" + HOSTILE))
+        with mock.patch.object(notify, "destination", return_value="telegram:123"), \
+                mock.patch.object(notify, "_deliver", return_value=(False, HOSTILE)), \
+                mock.patch.object(notify, "_append_log"):
+            self.assertInert(notify.cmd_notify("test"))
+        with mock.patch.object(notify, "_set", return_value=HOSTILE):
+            self.assertInert(notify.cmd_notify("off"))
+
+    def test_review_model_notes_and_saved_path_are_cleaned(self):
+        r = Review.result(None)
+        r["model_notes"], r["saved"] = [HOSTILE], HOSTILE
+        self.assertInert(review.format_review(r, platform="cli"))
+
+    def test_the_detector_cli_prints_findings_and_errors_on_one_line(self):
+        import io
+        f = detector.Finding(HOSTILE, "a.py", 1, HOSTILE, HOSTILE)
+        self.assertInert(detector.format_findings([f]))
+        err = io.StringIO()
+        with mock.patch.object(detector, "find_repo", return_value=os.sep + "x"), \
+                mock.patch.object(detector, "scan_range", side_effect=detector.GitError(HOSTILE)), \
+                mock.patch.object(detector, "_ci_base", return_value="b"), \
+                mock.patch("sys.stderr", err):
+            self.assertEqual(detector.main(["main", "--repo", os.sep + "x"]), 2)
+        self.assertInert(err.getvalue())
+
+
+class GateSecondPass(_PushedBranch, _Inert):
+    def test_a_gh_api_write_route_cannot_forge_a_line(self):
+        d = terminal('gh api -X PUT "repos/a/b/contents/evil\n%s\x1b[2K"' % FORGED, self.root)
+        self.assertEqual((d or {}).get("action"), "approve")
+        self.assertInert(d["message"])
+
+    def test_a_hook_bypass_flag_cannot_forge_a_line(self):
+        d = terminal('git -c "core.hooksPath=/tmp/evil\n%s\x1b[2K" commit -m x' % FORGED, self.root)
+        self.assertEqual((d or {}).get("action"), "block")
+        self.assertInert(d["message"])
+
+
+class RuleKeys(_PushedBranch):
+    """An "always" answer covers the command as written: two commands shown the same way keep two keys."""
+
+    def keys(self, first, second):
+        a, b = terminal(first, self.root), terminal(second, self.root)
+        self.assertEqual((a or {}).get("action"), "approve", first)
+        self.assertEqual((b or {}).get("action"), "approve", second)
+        self.assertEqual(terminal(first, self.root)["rule_key"], a["rule_key"])  # the same command: the same key
+        return a["rule_key"], b["rule_key"]
+
+    def test_where_an_argument_ends(self):
+        a, b = self.keys("git push --tags -o a --dry-run origin", 'git push --tags -o "a --dry-run" origin')
+        self.assertNotEqual(a, b)
+
+    def test_a_zero_width_character_in_a_branch(self):
+        self.git("branch", "safe")
+        self.git("branch", "safe\u200b")
+        a, b = self.keys("git -c remote.origin.push=refs/heads/safe:refs/heads/main push",
+                         "git -c remote.origin.push=refs/heads/safe\u200b:refs/heads/main push")
+        self.assertNotEqual(a, b)
+
+    def test_a_line_break_inside_an_argument(self):
+        a, b = self.keys('git push --tags --exec="git-receive-pack pwn" origin',
+                         'git push --tags --exec="git-receive-pack\npwn" origin')
+        self.assertNotEqual(a, b)
+
+
 class StatusArguments(GitRepoCase):
     """`/foreman status "<path>"` and `--repo "<path with spaces>"`."""
 
@@ -194,11 +304,42 @@ class StatusArguments(GitRepoCase):
         self.write("a.txt", "a\n")
         self.commit("init")
 
+    def same(self, a, b):
+        self.assertEqual(os.path.normcase(os.path.realpath(a)), os.path.normcase(os.path.realpath(b)))
+
     def test_status_strips_matching_quotes_around_the_path(self):
         for quoted in ('"%s"' % self.root, "'%s'" % self.root):
             v = commands.verdict_for_args(quoted)
-            self.assertEqual(os.path.normcase(os.path.realpath(v["repo"])),
-                             os.path.normcase(os.path.realpath(self.root)), quoted)
+            self.same(v["repo"], self.root)
+
+    def test_status_keeps_the_spaces_inside_quotes_and_refuses_what_it_cannot_read_as_one_path(self):
+        spaced = os.path.join(self.tmp, "a  b")  # two spaces: kept as typed
+        os.makedirs(spaced)
+        self.git("init", "-q", cwd=spaced)
+        self.same(commands.verdict_for_args('"%s"' % spaced)["repo"], spaced)
+        self.assertEqual(commands.status_path(spaced), (spaced, None))  # typed plainly: the whole text, as before
+        self.assertEqual(commands.status_path("/Users/O'Brien/x"), ("/Users/O'Brien/x", None))
+        self.assertEqual(commands.status_path(r"/tmp/my\ repo"), ("/tmp/my repo", None))
+        self.assertEqual(commands.status_path('" /tmp/a "'), (" /tmp/a ", None))
+        for refused, problem in (('""', commands.EMPTY_PATH), ("''", commands.EMPTY_PATH),
+                                 ('"/a" "/b"', commands.ONE_PATH), ('"/a b', board.UNCLOSED)):
+            self.assertEqual(commands.status_path(refused), (None, problem), refused)
+            out = commands.cmd_status(refused)
+            self.assertEqual(out, problem, refused)
+
+    def test_an_empty_quoted_path_does_not_fall_back_to_the_session(self):
+        with mock.patch.object(commands, "locate", side_effect=AssertionError("looked elsewhere")):
+            self.assertEqual(board.cmd_status('""'), commands.EMPTY_PATH)
+
+    def test_an_adapter_reads_a_quoted_status_path_the_same_way(self):
+        from foreman_hosts import core
+        spaced = os.path.join(self.tmp, "my  repo")
+        os.makedirs(spaced)
+        self.git("init", "-q", cwd=spaced)
+        host = core.Host(name="x", label="X", person=lambda sub: "/foreman:" + sub)
+        out = core.person_reply(host, 'status "%s"' % spaced, cwd=self.root)
+        self.assertIn(detector.one_line(spaced), out.replace(os.path.realpath(spaced), spaced))
+        self.assertEqual(core.person_reply(host, 'status ""', cwd=self.root), commands.EMPTY_PATH)
 
     def test_a_relative_path_resolves_against_the_pinned_repository_first(self):
         os.makedirs(os.path.join(self.root, "sub"))
@@ -210,11 +351,30 @@ class StatusArguments(GitRepoCase):
                          os.path.normcase(os.path.realpath(self.root)))
 
     def test_repo_option_reads_a_quoted_path_with_spaces(self):
-        for args in ('7 --repo "/a b/c d" --yes', "7 --repo '/a b/c d' --yes", '7 --repo="/a b/c d" --yes'):
-            words, value, problem = board.take_repo_option(args.split())
-            self.assertEqual((words, value, problem), (["7", "--yes"], "/a b/c d", None), args)
+        for args in ('7 --repo "/a  b/c d" --yes', "7 --repo '/a  b/c d' --yes", '7 --repo="/a  b/c d" --yes',
+                     r"7 --repo /a\ \ b/c\ d --yes"):
+            words, value, problem = board.take_repo_option(args)
+            self.assertEqual((words, value, problem), (["7", "--yes"], "/a  b/c d", None), args)
         self.assertEqual(board.take_repo_option(["--repo", "acme/w"]), ([], "acme/w", None))
-        self.assertEqual(board._repo_suffix('--repo "/a b"'), ' --repo "/a b"')
+        self.assertEqual(board.take_repo_option("--repo acme/w"), ([], "acme/w", None))
+        self.assertEqual(board.take_repo_option('7 --repo "/a \\" b" --yes'), (["7", "--yes"], '/a " b', None))
+        self.assertEqual(board.take_repo_option("7 --repo '/Users/O'\\''Brien/r' --yes"),
+                         (["7", "--yes"], "/Users/O'Brien/r", None))
+        # a note's apostrophe is text, as before
+        self.assertEqual(board.take_repo_option("7 it's wrong --repo acme/w"), (["7", "it's", "wrong"], "acme/w", None))
+
+    def test_repo_option_refuses_an_unclosed_quote_and_an_empty_value(self):
+        self.assertEqual(board.take_repo_option('7 --repo "/a/b fix "typo"')[1:], (None, board.UNCLOSED))
+        for args in ('7 --repo ""', "7 --repo", "7 --repo="):
+            self.assertEqual(board.take_repo_option(args)[1:], (None, board.REPO_USAGE), args)
+
+    def test_repo_suffix_round_trips_the_value_as_it_was_read(self):
+        for value, hint in (("acme/w", " --repo acme/w"), ("/a  b", ' --repo "/a  b"'),
+                            ('/a " b', " --repo '/a \" b'"), ("C:\\My Repo", " --repo 'C:\\My Repo'"),
+                            ("/O'Brien x", ' --repo "/O\'Brien x"')):
+            self.assertEqual(board._repo_suffix(hint.strip()), hint, value)
+            self.assertEqual(board.take_repo_option(hint.strip())[1], value, hint)
+        self.assertEqual(board._repo_suffix("--repo '/a\u202eb'"), "")  # cannot be shown as it is: no hint
 
 
 if __name__ == "__main__":

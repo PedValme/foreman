@@ -745,12 +745,17 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   findings.
 - **Words from outside Foreman cannot forge its output.** A pull request's title, a branch, a label, a path, a
   `.foreman.json` value, `gh`'s and git's words, an error that quotes a path and a model's answer are printed on
-  one line, without control characters, escape sequences, bidirectional or zero-width characters, wherever Foreman
-  shows them: status, the board, verdicts, reviews, the pipeline, notifications, the Desktop panel and the gate's
-  messages to the agent and to you. What `gh pr merge`, `close` and `comment` print comes back behind `  | `, so no
-  line of it reads as Foreman's own.
-- **`/foreman status "<path>"`** drops the quotes around the path, and a relative path is read inside the
-  repository pinned for the session when it is there. `--repo "<path with spaces>"` reads the whole quoted path.
+  one line, without control characters, escape sequences, bidirectional marks or the zero-width space, wherever
+  Foreman shows them: status, the board, verdicts, the merge question, reject comments, reviews, the pipeline,
+  notifications, the Desktop panel, the gate's messages to the agent and to you, and the check's output in CI. What
+  `gh pr merge`, `close` and `comment` print comes back behind `  | `, so no line of it reads as Foreman's own. The
+  zero-width joiners stay (emoji, Persian and Indic words). An "always" answer to the gate covers the command as it
+  was written, so two commands that only look the same once cleaned never share it. A notification target with a
+  control or invisible character is refused.
+- **`/foreman status "<path>"`** reads a quoted path as a shell reads one word, spaces kept as typed, in Hermes and
+  in the other harnesses; an empty path, two paths or an unclosed quote are refused. A relative path is read inside
+  the repository pinned for the session when it is there. `--repo "<path with spaces>"` reads the quoted path
+  whole, and the commands Foreman suggests quote it back the same way.
 
 ## What changed in 0.2.1
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from typing import Callable, Optional
 
@@ -162,16 +163,37 @@ def format_verdict(v: dict) -> str:
 
 # ─── /foreman ────────────────────────────────────────────────────────────────
 
-def _unquoted(text: str) -> str:
-    """A path as typed in a chat: one pair of matching quotes around it dropped (a path with spaces)."""
-    text = (text or "").strip()
-    return text[1:-1].strip() if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'" else text
+ONE_PATH = 'Foreman: give one path, and put a path with spaces in quotes: `/foreman status "<path>"`.'
+EMPTY_PATH = "Foreman: the path is empty. Give a path, or nothing for this session's repository."
+
+
+def status_path(args: str) -> tuple:
+    """(the path ``/foreman status`` was given or None, a problem or None). Typed plainly, the whole text is the
+    path, as before (spaces and an apostrophe included: `/Users/O'Brien/x`). Starting with a quote, or with a
+    backslash-escaped space, it is read as a shell reads one word (``board.read_word``): inner spaces kept as typed;
+    an empty path, two paths or a quote never closed are refused, never read as no path."""
+    from . import board
+    text = (args or "").strip()
+    if not text:
+        return None, None
+    if text[0] not in "\"'" and not re.search(r"\\\s", text):
+        return text, None
+    words, _quoted, problem = board.read_words(text)
+    if problem:
+        return None, problem
+    if len(words) != 1:
+        return None, ONE_PATH
+    if not words[0].strip():
+        return None, EMPTY_PATH
+    return words[0], None
 
 
 def verdict_for_args(args: str, keys: tuple = (), platform: Optional[str] = None) -> dict:
     """``/foreman status [path]``'s verdict. A relative path is read inside the repository pinned for this session
     when it is there; otherwise as ``verdict`` reads it."""
-    path = _unquoted(args) or None
+    path, problem = status_path(args)
+    if problem:
+        return {"verdict": "NO_REPOSITORY", "path": None, "chosen_from": None, "message": problem}
     if path and not os.path.isabs(os.path.expanduser(path)):
         from . import board
         pin = board.pinned(keys)
