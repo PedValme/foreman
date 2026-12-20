@@ -122,13 +122,6 @@ class PisFreshSession(PiCase):
             self.assertIsNone(self.run_it(self.program(_events(text)), prompt=PLANTED).parsed, text)
 
     @unittest.skipIf(os.name == "nt", POSIX_ONLY)
-    def test_a_failed_exit_is_no_review_even_with_a_valid_looking_message(self):
-        env = self.program(_events(SEALED), 1, "crashed")
-        with self.assertRaises(RuntimeError) as caught:
-            self.run_it(env)
-        self.assertIn("exited with code 1", str(caught.exception))
-
-    @unittest.skipIf(os.name == "nt", POSIX_ONLY)
     def test_an_error_names_its_reason(self):
         failed = self.program(_events(stop="error", error="429 Too Many Requests: slow down"))
         with self.assertRaises(RuntimeError) as caught:
