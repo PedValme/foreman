@@ -729,14 +729,53 @@ def next_nonempty(lines: Iterable[str]) -> str:
     return ""
 
 
+# A skip called inside a test's body: what follows it is more of that body, not the test it switches off, so its
+# identity also names the test around it.
+_INLINE_SKIP = re.compile(r"\bpytest\.(?:skip|xfail)\s*\(|\bself\.skipTest\s*\(|"
+                          r"\braise\s+(?:unittest\.(?:case\.)?)?SkipTest\b|\braise\s+(?:pytest\.)?skip\.Exception\b|"
+                          r"\bthis\.skip\s*\(\s*\)|\bt\.Skip(?:f|Now)?\s*\(")
+_ENCLOSING = re.compile(r"^\s*(?:async\s+)?def\s+\w|^\s*func\s|^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+\w|"
+                        r"^\s*(?:it|test|describe|context)(?:\.\w+)*\s*\(")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def enclosing_test(line: str, above: Iterable[str]) -> str:
+    """The definition around ``line``, from the lines ``above`` it, nearest first: the first that starts less
+    indented and defines a function or a test. "" when none is found."""
+    depth = _indent(line)
+    for l in above:
+        if l.strip() and _indent(l) < depth and _ENCLOSING.match(l):
+            return _norm(l)
+    return ""
+
+
+def skip_identity(line: str, above: Iterable[str], after: Iterable[str],
+                  more_above: Optional[Callable[[], Iterable[str]]] = None) -> str:
+    """What a skip marker's fingerprint binds besides the line itself: the next non-empty line (the test a marker
+    sits on) and, for a skip called inside a test's body, that test's definition, so the same call in two tests of
+    one file needs two exceptions. ``more_above`` gives the whole file above the line when ``above`` (a diff's
+    context) does not reach the definition."""
+    following = next_nonempty(after)
+    if not _INLINE_SKIP.search(line):
+        return following
+    around = enclosing_test(line, above)
+    if not around and more_above is not None:
+        around = enclosing_test(line, more_above())
+    return "%s (in %s)" % (following, around) if around else following
+
+
 def _line_finding(path, line, text, history: bool = False, new_files=frozenset(), before=(), after=(),
-                  version_of: Optional[Callable[[str], str]] = None) -> Optional[Finding]:
+                  version_of: Optional[Callable[[str], str]] = None,
+                  above: Optional[Callable[[], Iterable[str]]] = None) -> Optional[Finding]:
     """The finding of one added line, or None. The line is counted as git counts it (``lines_of``); its content is
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
     for candidate in [text] + [text[:1] + p for p in (pieces(text[1:]) if len(pieces(text[1:])) > 1 else [])]:
-        f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of)
+        f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above)
         if f:
             return f
     return None
@@ -802,7 +841,8 @@ def _range_messages(repo: "Repo", rev_range: str) -> list:
     return out
 
 
-def _one_line_finding(path, line, text, history, new_files, before, after, version_of) -> Optional[Finding]:
+def _one_line_finding(path, line, text, history, new_files, before, after, version_of,
+                      above=None) -> Optional[Finding]:
     allowed, content = MARKER in text, text[1:]
     if has_secret(text, path):
         rule = "secret-history" if history else ("env-file" if _is_env_file(path) else "secret")
@@ -811,7 +851,8 @@ def _one_line_finding(path, line, text, history, new_files, before, after, versi
         return None
     kind = None if path and DOCS.search(path) else skip_marker_at(text[1:], path)
     if kind == "skip" or (kind == "conditional" and path not in new_files):
-        return finding("test-skipped", path, line, allowed=allowed, content=content, following=next_nonempty(after))
+        return finding("test-skipped", path, line, allowed=allowed, content=content,
+                       following=skip_identity(content, before, after, above))
     if weakens_check(text, path, before, after):
         return finding("check-weakened", path, line, allowed=allowed, content=content,
                        version=version_of(path) if version_of else "")
@@ -853,6 +894,21 @@ def history_secrets(history_diff: str, deadline: Optional[float] = None, shown: 
     return found
 
 
+def _file_above(text_of: Optional[Callable[[str], Optional[str]]], path: str, line: int):
+    """The lines of ``path``'s new content above ``line``, nearest first, read only when asked; None without
+    ``text_of``."""
+    if text_of is None:
+        return None
+
+    def read():
+        try:
+            text = text_of(path)
+        except Exception:  # noqa: BLE001 — only an identity: without the file it falls back to the diff's context
+            return []
+        return list(reversed(lines_of(text or "")[:max(0, line - 1)]))
+    return read
+
+
 def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: Iterable = (),
            allowed_paths: Iterable[str] = (), new_files: Iterable[str] = (),
            version_of: Optional[Callable[[str], str]] = None, deadline: Optional[float] = None,
@@ -872,7 +928,8 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
-        f = _line_finding(path, line, text, new_files=new_files, before=before, after=after, version_of=version)
+        f = _line_finding(path, line, text, new_files=new_files, before=before, after=after, version_of=version,
+                          above=_file_above(text_of, path, line))
         if f:
             found.append(f)
     found += _attribute_findings(rows, allowed_paths, version)

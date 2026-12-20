@@ -507,6 +507,9 @@ def review_status(record: dict) -> tuple:
         return "fail", ", ".join(parts), model
     if verdict not in ("PASS", "PASS WITH NOTES"):  # the deterministic gate blocks; the review waits on it
         return "pending", ", ".join(["the gate blocks"] + parts), model
+    gate_word = str((record.get("deterministic") or {}).get("verdict") or "")
+    if gate_word in ("INCOMPLETE", "NEEDS YOUR OK"):  # the model found nothing, but the gate is not CLEAN
+        return "pending", ", ".join(["the gate is %s" % gate_word] + parts), model
     if parts:
         return "notes", ", ".join(parts), model
     return "pass", "no findings", model
@@ -543,7 +546,10 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
                 _event(item, text, at)
         limit = False
         if item["stage"] not in DONE:
-            gate_ok = stage_of(item, "gate").get("status") in ("pass", "pending")
+            # a passing gate, or one never recorded here (the review's own gate verdict, CLEAN, then decides): a
+            # recorded "pending" is INCOMPLETE or NEEDS YOUR OK, never a step to ready
+            gate = stage_of(item, "gate")
+            gate_ok = gate.get("status") == "pass" or (gate.get("status") == "pending" and not gate.get("detail"))
             if status == "fail":
                 counted = meta["counted"].setdefault(item["id"], [])
                 if bounce and key not in counted:

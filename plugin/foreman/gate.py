@@ -1746,7 +1746,7 @@ def split_marked(findings: Iterable, repo: str = "") -> tuple:
     for f in _dedupe(findings):
         if not f.allowed:
             blocking.append(f)
-        elif not grants.is_granted(f.fingerprint):
+        elif not grants.is_granted(f.fingerprint, repo):
             waiting.append(f)
     if waiting:
         try:
@@ -1986,7 +1986,9 @@ def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline
         return
     try:
         from . import pipeline
-        blocking = [f for f in _dedupe(outcome.findings) if not f.allowed or not grants.is_granted(f.fingerprint)]
+        repo = outcome.repos[0] if outcome.repos else ""
+        blocking = [f for f in _dedupe(outcome.findings)
+                    if not f.allowed or not grants.is_granted(f.fingerprint, repo)]
         if result and result.get("action") == "block":
             status = "fail"
             first = blocking[0] if blocking else None
@@ -1997,6 +1999,10 @@ def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline
         elif outcome.errors:
             status, detail = "pending", "INCOMPLETE: %s" % _one(outcome.errors[0])
             event = "Gate could not inspect %s: %s" % (what, _one(outcome.errors[0]))
+        elif result:  # an approval asked for what Foreman noted (several branches pushed...): a person decides
+            why = _one(next((n for n in outcome.notes if n), "") or result.get("message") or "approval asked")
+            status, detail = "pending", "NEEDS YOUR OK: " + why
+            event = "Gate asked for your approval of %s: %s" % (what, why)
         else:
             status, detail, event = "pass", "CLEAN", "Gate passed %s" % what
         for root in dict.fromkeys(outcome.repos):
@@ -2028,7 +2034,7 @@ def _new_marker_lines(old_text: str, new_text: str, new_file: bool = False, path
             if before[key] > 0:
                 before[key] -= 1
             else:
-                added.append((l.strip(), detector.next_nonempty(lines[i + 1:])))
+                added.append((l.strip(), detector.skip_identity(l, reversed(lines[:i]), lines[i + 1:])))
     return added
 
 
@@ -2256,12 +2262,14 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
             pipeline.nudge_clear("turn:%s|" % sid)  # a new turn: the last turn's nudge marks do not carry over
             pipeline.nudge_clear("owner:turn:%s|" % sid)
         deadline = time.monotonic() + HOOK_BUDGET_SECONDS
-        unread = {}
-        roots, blockers = _scan_changed(changed_paths or [], deadline, sid, unread)
-        _pipeline_verify(roots, blockers, deadline, unread)
+        unread, waiting = {}, {}
+        roots, blockers = _scan_changed(changed_paths or [], deadline, sid, unread, waiting)
+        _pipeline_verify(roots, blockers, deadline, unread, waiting)
         if blockers:
             return None if attempt else _blockers_directive(roots, blockers)
-        if not roots or not finish_level or isinstance(unread.get(roots[0]), GitError):
+        # not while the diff could not be read, nor while a marked finding waits for a person; an unreadable report
+        # does not stop the review, but its gate stays INCOMPLETE and the change never becomes ready
+        if not roots or not finish_level or isinstance(unread.get(roots[0]), GitError) or waiting.get(roots[0]):
             return None
         from . import finish
         return finish.step(roots[0], sid, attempt, deadline)
@@ -2270,9 +2278,11 @@ def _pre_verify(attempt, changed_paths, session_id) -> Optional[dict]:
         return None
 
 
-def _pipeline_verify(roots: list, blockers: list, deadline: float, unread: Optional[dict] = None) -> None:
+def _pipeline_verify(roots: list, blockers: list, deadline: float, unread: Optional[dict] = None,
+                     waiting: Optional[dict] = None) -> None:
     """The end-of-turn scan on the pipeline: the gate fails with the blockers, waits where something could not be
-    read (``unread``: root -> why), else passes."""
+    read (``unread``: root -> why) or where marked findings wait for a person (``waiting``: root -> findings), else
+    passes."""
     if time.monotonic() > deadline - 2:
         return
     try:
@@ -2287,6 +2297,12 @@ def _pipeline_verify(roots: list, blockers: list, deadline: float, unread: Optio
                 why = _one(unread[root])
                 pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "pending", "INCOMPLETE: " + why,
                                      "Gate could not inspect the agent's changes: " + why)
+            elif (waiting or {}).get(root):
+                marked = waiting[root]
+                pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "pending",
+                                     "NEEDS YOUR OK: %d marked finding(s) wait for `/foreman allow <id>`" % len(marked),
+                                     "Gate found the agent's changes marked %s: %s in %s"
+                                     % (MARKER, marked[0].message, marked[0].location))
             else:
                 pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), "pass", "CLEAN",
                                      "Gate passed the agent's changes")
@@ -2300,11 +2316,14 @@ def verify_worktrees(changed_paths: list, budget: float = HOOK_BUDGET_SECONDS, s
     return _blockers_directive(roots, blockers)
 
 
-def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", unread: Optional[dict] = None) -> tuple:
+def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", unread: Optional[dict] = None,
+                  waiting: Optional[dict] = None) -> tuple:
     """(repository roots of the changed paths, at most 3; [(root, blocking finding)] of their uncommitted changes).
     ``unread`` gets, for a root whose changes could not be read whole, why: a ``GitError`` when its diff was not read,
-    the text of the first problem when only a report its configuration names was not."""
+    the text of the first problem when only a report its configuration names was not. ``waiting`` gets, for a root,
+    its marked findings no person allowed yet (recorded as pending, as for a commit)."""
     unread = unread if unread is not None else {}
+    waiting = waiting if waiting is not None else {}
     cwd = session_cwd(session_id) or os.getcwd()
     roots = []
     for p in list(changed_paths)[:50]:
@@ -2338,6 +2357,9 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", un
         elif report.errors:
             unread[root] = report.errors[0]
         blockers += [(root, f) for f in report.blockers]
+        _blocking, marked = split_marked(report.allowed, root)
+        if marked:
+            waiting[root] = marked
     return roots, blockers
 
 
