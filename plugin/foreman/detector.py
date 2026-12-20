@@ -480,7 +480,6 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
 FILE_EDGE = "\0end of file"
 # A key, also quoted (`'run': pytest`): (indent and dash, quote, name, value).
 _KEY = re.compile(r"""^(\s*(?:-\s+)?)(["']?)([\w-]+)\2\s*:\s*(.*)$""")
-_BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*$")
 _CONTINUE_ON_ERROR = re.compile(r"""^(\s*(?:-\s+)?)(["']?)continue-on-error\2:\s*(?:true|\$\{\{\s*true\s*\}\})\s*$""")
 
 
@@ -539,23 +538,25 @@ def _yaml_mapping(column: int, starts_item: bool, before: list, after: list) -> 
     return above[::-1] + below, whole_above and whole_below
 
 
-def _run_commands(lines: list) -> list:
-    """The shell commands of the ``run:`` keys among ``lines`` (file order), comments left out: a one-line value, or
-    the lines of a ``run: |`` block."""
-    out, i = [], 0
+def _scripts_run_tests(lines: list) -> Optional[bool]:
+    """Whether a ``run:`` value among ``lines`` (a step or a job, file order, ending in ``FILE_EDGE`` when known
+    whole) runs tests, read as the shell receives it: True, False, or None when a value that could not be read
+    whole, or that uses a YAML form this reader does not implement, names a test runner."""
+    unsure, i = False, 0
     while i < len(lines):
-        m = _KEY.match(_yaml_code(lines[i]))
-        i += 1
-        if not m or m.group(3) != "run":
-            continue
-        if not _BLOCK_SCALAR.match(m.group(4)):
-            out.append(_yaml_scalar(m.group(4)))
-            continue
-        while i < len(lines) and (_skippable(lines[i]) or _indent(lines[i]) > len(m.group(1))):
-            if lines[i] != FILE_EDGE:
-                out.append(_yaml_code(lines[i]))
+        key = _KEY.match(_yaml_code(lines[i])) if lines[i] != FILE_EDGE else None
+        if not key or key.group(3) != "run":
             i += 1
-    return out
+            continue
+        chars, state, end = _run_script(lines, i)
+        if state == "unsupported":
+            unsure = unsure or bool(_RUNNER_TEXT.search("\n".join(t for t in lines[i:end] if t != FILE_EDGE)))
+        elif any(_runs_tests(t) for t, _src in _logical_lines(chars)):
+            return True
+        elif state == "incomplete":
+            unsure = True
+        i = max(end, i + 1)
+    return None if unsure else False
 
 
 def _workflow_candidate(text: str) -> bool:
@@ -572,108 +573,345 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
     key = WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code)
     if key:
         lines, whole = _yaml_mapping(len(key.group(1)), "-" in key.group(1), before, after)
-        if any(_runs_tests(c) for c in _run_commands(lines)):
-            return True
-        return False if whole else None
+        verdict = _scripts_run_tests(lines + ([FILE_EDGE] if whole else []))
+        if verdict is None:
+            return None
+        return True if verdict else (False if whole else None)
     if not WORKFLOW_SOFT.search(code):
         return False
-    key = _KEY.match(code)
-    if key and key.group(3) == "run" and not _BLOCK_SCALAR.match(key.group(4)):
-        return _runs_tests(_yaml_scalar(key.group(4)))  # `- run: docker rm -f old || true`: the whole command
-    if key:
+    # The soft failure tolerates the failure of its own command line, as the shell receives it: the `run:` value
+    # read as YAML reads it (quoted escapes, folding), `\` continuations joined. A step runs with `bash -e`, so a
+    # test that fails earlier stops it before a later `rm -f x || true`.
+    window = before[::-1] + [text] + after
+    at = len(before)
+    k = _run_key_of(window, at)
+    if k is None:  # the key whose value holds the line is not among the lines given
+        return True if _soft_tests(code) else None
+    if k < 0:
         return False  # another key's value (a step's name, an action's input): not a command
-    # A line of a `run:` block: the soft failure tolerates the failure of its own command line: `\` continuations
-    # joined, and in a folded block (`>`) the lines YAML folds into one. A step runs with `bash -e`, so a test
-    # that fails earlier stops it before a later `rm -f x || true`.
-    folded = _folded_block(text, before)
-    level = _indent(text)
-
-    def joins(line: str, continued: bool) -> Optional[bool]:
-        """Whether ``line`` is part of the same command line (True), not (False), or cannot be told (None)."""
-        if continued:
-            return True
-        if not line.strip() or _indent(line) != level:
-            return False  # a blank or differently indented line ends a fold
-        return folded if folded is not None else None
-
-    parts, whole = [code], True
-    for t in before:
-        if t == FILE_EDGE:
-            break
-        piece = _yaml_code(t)
-        same = joins(t, piece.endswith("\\"))
-        if same is None:
-            whole = False
-            break
-        if not same:
-            break
-        parts.insert(0, piece[:-1] if piece.endswith("\\") else piece)
-    else:
-        whole = False  # the lines given end while the command may still be continued from above
-    for t in after:
-        if t == FILE_EDGE:
-            break
-        continued = parts[-1].endswith("\\")
-        if continued:
-            parts[-1] = parts[-1][:-1]
-        same = joins(t, continued)
-        if same is None:
-            whole = False
-            break
-        if not same:
-            break
-        parts.append(_yaml_code(t))
-    else:
-        if parts[-1].endswith("\\") or folded is not False:
-            whole = False  # the lines given end while the command may still go on
-    if _runs_tests(" ".join(parts)):
+    chars, state, end = _run_script(window, k)
+    if state == "unsupported":
+        return None if _RUNNER_TEXT.search("\n".join(t for t in window[k:end] if t != FILE_EDGE)) else False
+    if any(_soft_tests(t) for t, src in _logical_lines(chars) if at in src):
         return True
-    return False if whole else None
+    return False if state == "complete" else None
 
 
-def _folded_block(text: str, before: list) -> Optional[bool]:
-    """Whether a block line belongs to a folded ``run: >`` block (True), a literal ``run: |`` one or none (False);
-    None when the line that opens it is not among ``before``."""
-    for t in before:
+def _soft_tests(command: str) -> bool:
+    """A command line that runs tests and lets a failure pass (``|| true``, ``; true``…), outside its quotes."""
+    return bool(WORKFLOW_SOFT.search(_QUOTED_TEXT.sub('""', command))) and _runs_tests(command)
+
+
+def _run_key_of(window: list, at: int) -> Optional[int]:
+    """The index of the ``run:`` key whose value holds ``window[at]``; -1 when another key's value holds it (or no
+    key's); None when that key is not among the lines given."""
+    key = _KEY.match(_yaml_code(window[at]))
+    if key:
+        return at if key.group(3) == "run" else -1
+    level = _indent(window[at])
+    for j in range(at - 1, -1, -1):
+        t = window[j]
         if t == FILE_EDGE:
-            return False
-        if _skippable(t) or _indent(t) >= _indent(text):
+            return -1
+        if not t.strip() or _indent(t) >= level:
             continue
         key = _KEY.match(_yaml_code(t))
-        return bool(key and key.group(3) == "run" and key.group(4).startswith(">"))
+        if key:
+            return j if key.group(3) == "run" else -1
+        level = _indent(t)  # a less indented line of the same value (a block's, a quoted scalar's)
     return None
 
 
-def _yaml_scalar(value: str) -> str:
-    """A one-line YAML value as the string it is: a quoted scalar's quotes removed and its escapes undone."""
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        return re.sub(r"\\(.)", r"\1", value[1:-1])
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    return value
+# ─── A `run:` value as the shell receives it ────────────────────────────────
+# Each reader returns (characters, state, end): the value as (character, index of its source line) pairs, so a
+# command line can be traced to the lines it came from; the state, "complete", "incomplete" (the lines given end
+# inside it) or "unsupported" (a YAML form not implemented here: tags, anchors, aliases, flow collections, an
+# unknown escape); and the index of the first line after it.
+
+_BLOCK_HEADER = re.compile(r"^[|>](?:([1-9])[+-]?|[+-]([1-9])?)?\s*(?:#.*)?$")
+_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
+            "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028",
+            "P": "\u2029"}
+_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
 
 
-# A test runner where a command starts: the first word of a simple command, after `&&`, `||`, `;`, `|`, `(`,
-# environment assignments and the usual wrappers. A runner named inside a quoted argument (`echo "pytest logs"`)
-# is not a command.
-_COMMAND_RUNNER = re.compile(r"(?i)^(?:\S*/)?(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|"
-                             r"(?:npm|yarn|pnpm)\s+(?:run\s+)?test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
-_WRAPPER = re.compile(r"^(?:[A-Za-z_]\w*=\S*|sudo|env|time|nice|exec|command|xvfb-run(?:\s+-a)?|npx|pnpx|bunx|"
-                      r"(?:uv|poetry|pipenv|hatch|pdm|rye)\s+run|bundle\s+exec|python[\d.]*\s+-m|coverage\s+run\s+-m|"
-                      r"timeout\s+\S+)\s+")
+def _run_script(window: list, k: int) -> tuple:
+    """The value of the ``run:`` key at ``window[k]``, as YAML reads it."""
+    key = _KEY.match(window[k].rstrip())
+    column, value = len(key.group(1)), key.group(4)
+    if value[:1] in ("!", "&", "*", "{", "[", "%", "@", "`"):
+        return [], "unsupported", _value_end(window, k, column)
+    if value[:1] in ("|", ">"):
+        header = _BLOCK_HEADER.match(_yaml_code(value))
+        if not header:
+            return [], "unsupported", _value_end(window, k, column)
+        indicator = header.group(1) or header.group(2)
+        return _block_scalar(window, k, column, value[0] == ">", int(indicator) if indicator else None)
+    if value[:1] in ('"', "'"):
+        return _quoted_scalar(window, k, key.start(4) + 1, value[0])
+    return _plain_scalar(window, k, column, _yaml_code(value).strip())
+
+
+def _value_end(window: list, k: int, column: int) -> int:
+    j = k + 1
+    while j < len(window) and window[j] != FILE_EDGE and (not window[j].strip() or _indent(window[j]) > column):
+        j += 1
+    return j
+
+
+def _plain_scalar(window: list, k: int, column: int, first: str) -> tuple:
+    """A plain value, continued on the following more indented lines (folded with a space, a blank line a break)."""
+    out, j, blanks = [(c, k) for c in first], k + 1, 0
+    while j < len(window):
+        t = window[j]
+        if t == FILE_EDGE or (t.strip() and _indent(t) <= column):
+            return out, "complete", j
+        if not t.strip():
+            blanks += 1
+        else:
+            out += [(c, j) for c in ("\n" * blanks if blanks else " ") + _yaml_code(t).strip()]
+            blanks = 0
+        j += 1
+    return out, "incomplete", j
+
+
+def _block_scalar(window: list, k: int, column: int, folded: bool, indicator: Optional[int]) -> tuple:
+    """A ``|`` (literal) or ``>`` (folded) block. Its indentation is the indicator's, else its first line's; in a
+    folded block, lines of that indentation join with a space, while blank and more indented lines keep their line
+    breaks."""
+    indent = column + indicator if indicator else None
+    rows, j, state = [], k + 1, "incomplete"
+    while j < len(window):
+        t = window[j]
+        if t == FILE_EDGE:
+            state = "complete"
+            break
+        if not t.strip():
+            rows.append((None, j))
+            j += 1
+            continue
+        if indent is None:
+            if _indent(t) <= column:
+                state = "complete"
+                break
+            indent = _indent(t)
+        if _indent(t) < indent:
+            state = "complete"
+            break
+        rows.append((t[indent:], j))
+        j += 1
+    out, joining = [], False
+    for text, src in rows:
+        if not folded:
+            out += [(c, src) for c in (text or "")] + [("\n", src)]
+        elif text is None:
+            out.append(("\n", src))
+            joining = False
+        elif text[:1] in (" ", "\t"):
+            if out and out[-1][0] != "\n":
+                out.append(("\n", src))
+            out += [(c, src) for c in text] + [("\n", src)]
+            joining = False
+        else:
+            out += ([(" ", src)] if joining else []) + [(c, src) for c in text]
+            joining = True
+    return out, state, j
+
+
+def _quoted_scalar(window: list, k: int, i: int, quote: str) -> tuple:
+    """A double- or single-quoted value from ``window[k][i:]``: escapes undone (double quotes), ``''`` a quote
+    (single quotes), and a line break inside it folded (a space; blank lines, breaks)."""
+    out, j, s = [], k, window[k]
+    while True:
+        if i >= len(s):
+            while out and out[-1][0] in " \t" and out[-1][1] == j:
+                out.pop()
+            j, blanks = j + 1, 0
+            while j < len(window) and window[j] != FILE_EDGE and not window[j].strip():
+                blanks, j = blanks + 1, j + 1
+            if j >= len(window):
+                return out, "incomplete", j
+            if window[j] == FILE_EDGE:
+                return out, "unsupported", j
+            out += [(c, j) for c in ("\n" * blanks if blanks else " ")]
+            s, i = window[j], _indent(window[j])
+            continue
+        c = s[i]
+        if quote == "'":
+            if c == "'" and s[i + 1:i + 2] == "'":
+                out.append(("'", j))
+                i += 2
+                continue
+            if c == "'":
+                return out, "complete", j + 1
+            out.append((c, j))
+            i += 1
+            continue
+        if c == '"':
+            return out, "complete", j + 1
+        if c != "\\":
+            out.append((c, j))
+            i += 1
+            continue
+        if i + 1 >= len(s):  # an escaped line break: the lines join with nothing between
+            j += 1
+            if j >= len(window):
+                return out, "incomplete", j
+            if window[j] == FILE_EDGE:
+                return out, "unsupported", j
+            s, i = window[j], _indent(window[j])
+            continue
+        e = s[i + 1]
+        if e in _ESCAPES:
+            out.append((_ESCAPES[e], j))
+            i += 2
+            continue
+        size = _HEX_ESCAPES.get(e, 0)
+        digits = s[i + 2:i + 2 + size]
+        if not size or not re.fullmatch(r"[0-9A-Fa-f]{%d}" % size, digits) or int(digits, 16) > 0x10FFFF:
+            return out, "unsupported", j + 1
+        out.append((chr(int(digits, 16)), j))
+        i += 2 + size
+
+
+def _logical_lines(chars: list) -> list:
+    """The shell's command lines of a value given as (character, source line) pairs: split at line breaks, a line
+    that ends in a backslash continued on the next. Each is (text, set of its source lines)."""
+    out, text, src = [], [], set()
+    for c, s in chars + [("\n", None)]:
+        if c == "\n":
+            if text and text[-1] == "\\":
+                text.pop()
+                continue
+            if text:
+                out.append(("".join(text), src))
+            text, src = [], set()
+            continue
+        text.append(c)
+        src.add(s)
+    return out
+
+
+# ─── A command line as the shell reads it ───────────────────────────────────
+# A test runner counts where a command starts: the first word of a simple command (quotes removed), after
+# environment assignments and the usual wrappers; `bash -c '…'` and `sh -c "…"` are read as the command line they
+# are given. A runner named inside an argument (`echo "pytest logs"`) is not a command.
+
 _QUOTED_TEXT = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
+# Any mention of a test runner, for a value this reader could not read: then the step cannot be called clean.
+_RUNNER_TEXT = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
+                          r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
+_RUNNERS = frozenset(("pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "unittest"))
+_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh"))
+_ONE_WORD_WRAPPERS = frozenset(("sudo", "env", "time", "nice", "exec", "command", "npx", "pnpx", "bunx", "xvfb-run"))
+_RUN_WRAPPERS = frozenset(("uv", "poetry", "pipenv", "hatch", "pdm", "rye"))
+_SHELL_DEPTH = 3  # `bash -c "sh -c '…'"`: as deep as a command line is read
 
 
-def _runs_tests(command: str) -> bool:
+def _shell_commands(line: str) -> list:
+    """The simple commands of a command line, each a list of its words with quotes and escapes undone. A ``#``
+    starting a word begins a comment."""
+    commands, words, word, inword, i, n = [], [], [], False, 0, len(line)
+
+    def end_word():
+        nonlocal word, inword
+        if inword:
+            words.append("".join(word))
+        word, inword = [], False
+
+    def end_command():
+        nonlocal words
+        end_word()
+        if words:
+            commands.append(words)
+        words = []
+
+    while i < n:
+        c = line[i]
+        if c == "'":
+            close = line.find("'", i + 1)
+            close = n if close < 0 else close
+            word.append(line[i + 1:close])
+            inword, i = True, close + 1
+        elif c == '"':
+            i, inword = i + 1, True
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n and line[i + 1] in '"\\$`':
+                    i += 1
+                word.append(line[i])
+                i += 1
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            word.append(line[i + 1])
+            inword, i = True, i + 2
+        elif c == "#" and not inword:
+            break
+        elif c.isspace():
+            end_word()
+            i += 1
+        elif line.startswith("$(", i):
+            end_command()
+            i += 2
+        elif c in ";&|()`\n":
+            end_command()
+            i += 1
+        else:
+            word.append(c)
+            inword, i = True, i + 1
+    end_command()
+    return commands
+
+
+def _command_words(words: list) -> list:
+    """A simple command's words without its environment assignments and wrappers (``sudo``, ``env``, ``npx``,
+    ``uv run``, ``python -m``, ``timeout 60``…)."""
+    while words:
+        first = words[0].rsplit("/", 1)[-1]
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) or first in _ONE_WORD_WRAPPERS:
+            words = words[1:]
+            if first == "xvfb-run" and words[:1] == ["-a"]:
+                words = words[1:]
+        elif (first in _RUN_WRAPPERS and words[1:2] == ["run"]) or (first == "bundle" and words[1:2] == ["exec"]):
+            words = words[2:]
+        elif re.fullmatch(r"python[\d.]*", first) and words[1:2] == ["-m"]:
+            words = words[2:]
+        elif first == "coverage" and words[1:3] == ["run", "-m"]:
+            words = words[3:]
+        elif first == "timeout" and len(words) > 1:
+            words = words[2:]
+        else:
+            break
+    return words
+
+
+def _is_runner(words: list) -> bool:
+    name = words[0].rsplit("/", 1)[-1].lower()
+    if name in _RUNNERS:
+        return True
+    if name in ("npm", "yarn", "pnpm"):
+        rest = words[2:] if words[1:2] in (["run"], ["run-script"]) else words[1:]
+        return bool(rest) and bool(re.match(r"test\b", rest[0]))
+    if name in ("go", "cargo"):
+        return words[1:2] == ["test"]
+    return name == "make" and words[1:2] in (["test"], ["check"])
+
+
+def _runs_tests(command: str, depth: int = 0) -> bool:
     """Whether a shell command line runs a test runner in command position."""
-    plain = _QUOTED_TEXT.sub('""', command)
-    for part in re.split(r"&&|\|\||\$\(|[;|&()`\n]", plain):
-        part = part.strip()
-        wrapper = _WRAPPER.match(part)
-        while wrapper:
-            part = part[wrapper.end():]
-            wrapper = _WRAPPER.match(part)
-        if _COMMAND_RUNNER.match(part):
+    for words in _shell_commands(command):
+        words = _command_words(words)
+        if not words:
+            continue
+        if words[0].rsplit("/", 1)[-1] in _SHELLS:
+            for n, flag in enumerate(words[1:], 1):
+                if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", flag):
+                    if n + 1 < len(words) and depth < _SHELL_DEPTH and _runs_tests(words[n + 1], depth + 1):
+                        return True
+                    break
+                if not flag.startswith("-"):
+                    break
+            continue
+        if _is_runner(words):
             return True
     return False
 

@@ -524,14 +524,16 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
   or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
   fetch. Other files are read from the diff's lines only;
-- in a workflow, a soft failure (`|| true`, `; true`…) counts on the command whose failure it tolerates, its own
-  logical line with `\` continuations joined and a folded (`run: >`) block's lines folded as YAML folds them: a step
-  runs with `bash -e`, so a later `rm -f x || true` does not let an earlier failing test pass. A shell other than
-  bash or sh, or `set +e`, is not read;
-- in a workflow, what a step or job runs is read from its `run:` commands, a test runner counting only where a
-  command starts (after `&&`, `;`, `|`, environment assignments and wrappers such as `python -m`, `npx`, `uv run`),
-  never inside a quoted argument: an action it `uses:`, a reusable workflow it calls, a `bash -c "…"` string or a
-  script a command runs is not read, so a test run there is not recognised.
+- in a workflow, a step's `run:` value is read as YAML gives it to the shell (plain, quoted with its escapes and
+  line folding, literal `|` and folded `>` blocks with their indentation indicator), and a soft failure (`|| true`,
+  `; true`…) counts on the command line whose failure it tolerates, `\` continuations joined: a step runs with
+  `bash -e`, so a later `rm -f x || true` does not let an earlier failing test pass. A YAML form this reader does
+  not implement (a tag, an anchor or alias, a flow collection, an unknown escape) around a test runner makes the
+  verdict `INCOMPLETE`. A shell other than bash or sh, or `set +e`, is not read;
+- in a workflow, a test runner counts only where a command starts (after `&&`, `;`, `|`, environment assignments and
+  wrappers such as `python -m`, `npx`, `uv run`; inside `bash -c '…'` or `sh -c "…"` too), never inside an
+  argument: an action a step `uses:`, a reusable workflow it calls, or a script a command runs is not read, so a
+  test run there is not recognised.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`

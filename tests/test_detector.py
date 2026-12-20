@@ -425,6 +425,59 @@ class CheckWeakened(unittest.TestCase):
                         "cd app && pytest || true", "make lint; pytest; true", "./node_modules/.bin/jest || :"):
             self.assertTrue(one("        run: " + command, ".github/workflows/ci.yml"), command)
 
+    def test_a_shell_given_the_tests_as_its_command_string(self):
+        # `bash -c "…"` runs its argument: it is read as a command line (found in review).
+        wf = ".github/workflows/ci.yml"
+        for command in ('bash -c "pytest -q" || true', "sh -c 'pytest -q' || true", 'bash -euxc "pytest" || :',
+                        "bash -c 'sh -c \"jest --ci\"' || true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+        self.assertEqual(one("        run: bash -c 'echo pytest' || true", wf), [])
+        quoted = hunk(wf, "      - name: Tests", "        run: |", '          "./.venv/bin/pytest" -q || true', added=[2])
+        self.assertEqual([f.rule for f in detector.detect(quoted)], ["check-weakened"])
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: bash -c \"pytest -q\"", "  lint:",
+                   added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_double_quoted_escapes_are_decoded(self):
+        wf = ".github/workflows/ci.yml"
+        self.assertTrue(one('        run: "echo setup\\n pytest -q || true"', wf))
+        self.assertTrue(one('        run: "echo setup;\\tpytest -q || true"', wf))
+        self.assertTrue(one('        run: "\\x70ytest -q || true"', wf))
+        self.assertEqual(one('        run: "echo setup\\npytest -q\\necho done || true"', wf), [])
+        # A quoted scalar folded across lines is one value.
+        multi = hunk(wf, "      - name: Tests", '        run: "pytest -q', '          || true"', "      - run: x",
+                     added=[2])
+        self.assertEqual([f.rule for f in detector.detect(multi)], ["check-weakened"])
+
+    def test_a_switched_off_step_is_read_as_its_shell_receives_it(self):
+        # `npm run` and `test` folded by `>-` are `npm run test` (found in review).
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    steps:", "      - run: >-",
+                   "          npm run", "          test", "  lint:", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_more_indented_lines_of_a_folded_block_keep_their_line_breaks(self):
+        # With an explicit indentation indicator, lines more indented than it are not folded (found in review).
+        wf = ".github/workflows/ci.yml"
+        kept = hunk(wf, "      - name: Tests", "        run: >2-", "            pytest -q",
+                    "            rm -f test.log || true", "      - run: echo done", added=[3])
+        self.assertEqual(detector.detect(kept), [])
+        folded = hunk(wf, "      - name: Tests", "        run: >2-", "          pytest -q", "          || true",
+                      "      - run: echo done", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(folded)], ["check-weakened"])
+
+    def test_a_yaml_form_the_reader_does_not_implement_is_unresolved(self):
+        # Fail closed: a tag, an anchor or a flow value around a test runner is not read as clean.
+        wf = ".github/workflows/ci.yml"
+        for value in ("!!str pytest -q || true", "&tests pytest -q || true"):
+            unresolved = []
+            self.assertEqual(detector.detect(hunk(wf, "      - run: " + value, "      - run: x", added=[0]),
+                                             unresolved=unresolved), [], value)
+            self.assertEqual(unresolved, [(wf, 1)], value)
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: !!str pytest -q", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+
     def test_a_folded_block_is_one_command_line(self):
         # YAML folds `>` lines of the same indentation into one line: `pytest -q || exit 0` (found in review).
         for indicator in (">", ">-", ">+"):
