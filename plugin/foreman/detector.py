@@ -213,14 +213,30 @@ class Finding:
 
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-# Bidirectional overrides and isolates, zero-width characters and the BOM: they reorder or hide what is shown.
-_INVISIBLE_CHARS = re.compile("[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+# Bidirectional marks, overrides and isolates, the zero-width space, word joiner and invisible operators, and the
+# BOM: they reorder or hide what is shown. The zero-width joiner and non-joiner (U+200C, U+200D) stay: they reorder
+# nothing, and emoji sequences and words in Persian or Indic scripts need them.
+_INVISIBLE_CHARS = re.compile("[\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 
 
 def printable(text: Optional[str]) -> str:
     """Text that may carry a file's name, to print: no line break, no control character its author chose, and no
     character that reorders or hides the text around it."""
     return _INVISIBLE_CHARS.sub("", _CONTROL_CHARS.sub(" ", text or ""))
+
+
+def one_line(text, limit: int = 0) -> str:
+    """Text from outside Foreman (a pull request's title, a branch, a path, gh's or git's words, a model's answer)
+    to print inside one of Foreman's lines: ``printable``, its whitespace folded to single spaces so it cannot
+    start a line of its own, and cut at ``limit`` (when given) with a visible "..."."""
+    one = " ".join(printable("" if text is None else str(text)).split())
+    return one if limit <= 0 or len(one) <= limit else one[:max(1, limit - 3)].rstrip() + "..."
+
+
+def shown_lines(text, prefix: str = "  | ", limit: int = 200) -> list:
+    """Several lines of outside text (a command's output), each ``one_line`` behind ``prefix``, so none of them
+    reads as a line of Foreman's own. Empty lines are dropped."""
+    return [prefix + one_line(line, limit) for line in str(text or "").splitlines() if line.strip()]
 
 
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
@@ -2474,8 +2490,8 @@ class Report:
 def format_findings(findings: Iterable[Finding], indent: str = "  ") -> str:
     lines = []
     for f in findings:
-        lines.append("%s[%s] %s  %s" % (indent, f.rule, f.location, f.message))
-        lines.append("%s    fix: %s" % (indent, f.fix))
+        lines.append("%s[%s] %s  %s" % (indent, one_line(f.rule), f.location, one_line(f.message)))
+        lines.append("%s    fix: %s" % (indent, one_line(f.fix)))
     return "\n".join(lines)
 
 
@@ -3122,7 +3138,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     root = find_repo(args.repo)
     if not root:
-        print("foreman: %s is not inside a git repository" % args.repo, file=sys.stderr)
+        print("foreman: %s is not inside a git repository" % one_line(args.repo), file=sys.stderr)
         return 2
     try:
         repo = Repo(root)
@@ -3130,12 +3146,12 @@ def main(argv=None) -> int:
                             sarif=[os.path.abspath(p) for p in args.sarif], sarif_threshold=args.sarif_threshold,
                             sarif_scope=args.sarif_scope)
     except GitError as e:
-        print("foreman: %s" % e, file=sys.stderr)
+        print("foreman: %s" % one_line(e), file=sys.stderr)  # one line: a line break here forged `::error::`
         return 2
     blocking = report.blockers + (report.allowed if args.strict else [])
     marked = [] if args.strict else report.allowed
     for err in report.errors:  # a report that was asked for and cannot be read: the run says so and fails
-        print("foreman: %s" % err, file=sys.stderr)
+        print("foreman: %s" % one_line(err), file=sys.stderr)
     out = sys.stderr if args.json else sys.stdout
     if os.environ.get("GITHUB_ACTIONS"):
         for f in report.allowed:
@@ -3159,7 +3175,7 @@ def main(argv=None) -> int:
         if report.notes:
             print("Notes (they do not block):")
             for n in report.notes:
-                print("  [%s] %s  %s" % (n.rule, n.location, n.message))
+                print("  [%s] %s  %s" % (one_line(n.rule), n.location, one_line(n.message)))
     return 2 if report.errors else (1 if blocking else 0)
 
 

@@ -409,8 +409,7 @@ def _event(item: dict, text: str, at: str) -> None:
 
 
 def _one_line(text: str, limit: int) -> str:
-    one = " ".join(detector.printable(str(text or "")).split())
-    return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
+    return detector.one_line(text or "", limit)
 
 
 def _label(item: dict) -> str:
@@ -829,7 +828,7 @@ def line(item: dict) -> str:
         _WORDS["owner"].get(owner.get("status"), "?")
     parts.append("owner %s" % word)
     parts.append("merge %s" % _WORDS["merge"].get(stage_of(item, "merge").get("status"), "?"))
-    return " > ".join(parts)
+    return _one_line(" > ".join(parts), 400)
 
 
 def _same_path(path: str) -> str:
@@ -855,7 +854,7 @@ def board_lines(slug: str, root: str, width: int = 78, limit: int = 6) -> list:
     out = ["Pipeline (%d change%s):" % (len(items), "" if len(items) == 1 else "s")]
     for item in items[:limit]:
         t = item["target"]
-        name = "#%s" % t.get("number") if t.get("kind") == "pr" else str(t.get("branch") or "?")
+        name = "#%s" % t.get("number") if t.get("kind") == "pr" else _one_line(t.get("branch") or "?", 40)
         head = "  %s  %s" % (name, shown_stage(item))
         out.append(head if len(head) <= width else head[:width - 3] + "...")
         text = "    " + line(item)
@@ -867,16 +866,16 @@ def board_lines(slug: str, root: str, width: int = 78, limit: int = 6) -> list:
 
 def _when(at: str) -> str:
     m = re.match(r"\d{4}-(\d{2}-\d{2})T(\d{2}:\d{2})", at or "")
-    return "%s %s" % (m.group(1), m.group(2)) if m else (at or "?")[:11]
+    return "%s %s" % (m.group(1), m.group(2)) if m else _one_line(at or "?", 11)
 
 
 def format_item(item: dict, width: int = 78, events: int = 8) -> str:
     import textwrap
     t = item["target"]
-    name = "PR #%s" % t.get("number") if t.get("kind") == "pr" else "branch %s" % t.get("branch")
-    lines = ["Pipeline: %s %s" % (item.get("repo"), name)]
+    name = "PR #%s" % t.get("number") if t.get("kind") == "pr" else "branch %s" % _one_line(t.get("branch"), 80)
+    lines = ["Pipeline: %s %s" % (_one_line(item.get("repo"), 120), name)]
     if t.get("kind") == "pr" and t.get("branch"):
-        lines[0] += " (%s)" % t["branch"]
+        lines[0] += " (%s)" % _one_line(t["branch"], 80)
     if t.get("title"):
         lines.append("  " + _one_line(t["title"], width - 2))
     lines.append("  stage: %s, head %s, updated %s UTC" % (shown_stage(item), (item.get("head") or "-")[:7],
@@ -884,17 +883,17 @@ def format_item(item: dict, width: int = 78, events: int = 8) -> str:
     lines.append("  " + line(item))
     for name_ in ("gate", "review", "owner", "merge"):
         s = stage_of(item, name_)
-        detail = s.get("detail") or ""
+        detail = _one_line(s.get("detail"), 600)
         if name_ == "review" and s.get("model"):
-            detail = (detail + " " if detail else "") + "[%s]" % s["model"]
-        lines.append(textwrap.fill("%-7s %-8s %s" % (name_, s.get("status"), detail), width=width,
+            detail = (detail + " " if detail else "") + "[%s]" % _one_line(s["model"], 80)
+        lines.append(textwrap.fill("%-7s %-8s %s" % (name_, _one_line(s.get("status"), 20), detail), width=width,
                                    initial_indent="  ", subsequent_indent=" " * 19, break_long_words=True))
     lines.append("  bounces %d of %d" % (int(item.get("bounces") or 0), int(item.get("max_bounces") or 0)))
     evs = item.get("events") or []
     if evs:
         lines.append("Last events:")
         for e in evs[-events:]:
-            lines.append(textwrap.fill(str(e.get("text") or ""), width=width, initial_indent="  %s  " % _when(
+            lines.append(textwrap.fill(_one_line(e.get("text"), 300), width=width, initial_indent="  %s  " % _when(
                 e.get("at")), subsequent_indent=" " * 15, break_long_words=True))
     if t.get("kind") == "pr" and item.get("stage") not in DONE:
         lines.append("Next: `/foreman merge %s` or `/foreman reject %s [note]`." % (t.get("number"), t.get("number")))

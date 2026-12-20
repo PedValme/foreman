@@ -452,8 +452,13 @@ def _place(cwd: str, word: str) -> str:
 
 
 def _short(command: str, limit: int = 80) -> str:
-    one = " ".join(command.split())
-    return one if len(one) <= limit else one[:limit - 3] + "..."
+    """A command, a path or git's words in one of Foreman's messages: one clean line (``detector.one_line``)."""
+    return detector.one_line(command, limit)
+
+
+def _args(act: "Action") -> str:
+    """The command's words, whole: an approval's rule key is its message, so two commands are never cut to one."""
+    return detector.one_line(" ".join(act.args))
 
 
 @dataclass
@@ -965,7 +970,7 @@ def _parse_gh(words: list, cwd: str, located: bool, moved: bool = False):
         if writes:
             return Action("api-write", cwd, words[i + 1:], located=located, unread=(
                 "`gh api` %s: it changes a branch on GitHub with no commit or push Foreman reads. Approve only if "
-                "you have checked what it writes." % writes)), "api"
+                "you have checked what it writes." % _short(writes, 0))), "api"
         return None, "api"
     if i < len(words) and words[i] == "repo":
         j = skip_flags(i + 1)
@@ -1442,16 +1447,17 @@ def _commit_message(act: Action, errors: Optional[list] = None) -> str:
             continue
         full = _resolve(act.cwd, path)
         if os.path.exists(full) and not os.path.isfile(full):  # a FIFO or a device would hold the hook
-            errors.append("the commit message file %s is not a regular file" % path)
+            errors.append("the commit message file %s is not a regular file" % _short(path, 0))
             continue
         try:
             with open(full, "r", encoding="utf-8", errors="replace") as fh:
                 text = fh.read(_MAX_MESSAGE_BYTES + 1)
         except OSError as e:
-            errors.append("the commit message file %s cannot be read: %s" % (path, e.strerror or e))
+            errors.append("the commit message file %s cannot be read: %s" % (_short(path, 0),
+                                                                            _short(e.strerror or e, 0)))
             continue
         if len(text.encode("utf-8")) > _MAX_MESSAGE_BYTES:
-            errors.append("the commit message file %s is over 64 KB and was not read whole" % path)
+            errors.append("the commit message file %s is over 64 KB and was not read whole" % _short(path, 0))
         parts.append(text)
     return "\n".join(parts)
 
@@ -1481,10 +1487,10 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         deadline = time.monotonic() + HOOK_BUDGET_SECONDS
     if act.hooks_bypassed:
         out.reasons.append("`%s` skips the repository's git hooks. Run the command without it; if a hook fails, fix "
-                           "what it reports." % act.bypass_flag)
+                           "what it reports." % _short(act.bypass_flag, 0))
     if not os.path.isdir(act.cwd):
         out.errors.append("the working directory %s does not exist on the Hermes host (a remote terminal backend?)"
-                          % act.cwd)
+                          % _short(act.cwd, 0))
         out.lasting = True  # with a remote backend it never will: an "always" answer covers that place and kind
         out.state.append("not on this host: %s %s" % (act.kind, act.cwd))
         return out
@@ -1492,13 +1498,13 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         # Only "not a git repository" means there is none: any other failure is one Foreman could not read past.
         root = detector.find_repo(act.cwd, deadline=deadline, strict=True)
     except GitError as e:
-        out.errors.append(str(e))
+        out.errors.append(_short(e, 0))
         return out
     if not root:
         if not act.located:
             out.reasons.append("Foreman cannot tell which repository this runs in: the session directory %s is not a "
                                "git repository. Re-run it with `workdir` set to the repository, or as `git -C <repo> "
-                               "...`." % act.cwd)
+                               "...`." % _short(act.cwd, 0))
         return out  # the command names a place that is not a repository: git or gh fails on its own
     out.repos.append(root)
     _remember_gated_repo(root)
@@ -1535,7 +1541,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         if act.kind in ("push", "repo-create"):  # last: an annotation that cannot be read keeps what the range showed
             _tag_annotation_findings(repo, act, out.findings)
     except GitError as e:
-        out.errors.append(str(e))
+        out.errors.append(_short(e, 0))
     if repo.timed_out and not out.errors:  # a probe that ran out of time reads as "there is none": not a clean pass
         out.errors.append(repo.timed_out)
     return out
@@ -1828,7 +1834,8 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
     if group:
         out.notes.append("`git push %s` publishes to every remote of the group %s (%s); Foreman inspects the "
                          "current branch against one place only. Push to each remote on its own, or approve if you "
-                         "have checked what each one receives." % (" ".join(act.args), target, ", ".join(group)))
+                         "have checked what each one receives." % (_args(act), _short(target, 0),
+                                                                   _short(", ".join(group), 0)))
         # An "always" answer covers only what each member would receive when the person approved: every ref, and
         # each member's own push settings.
         out.state.append(every_ref())
@@ -1840,18 +1847,18 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         # Every tag goes, each with the commits it points to, whatever branch they are on.
         out.notes.append("`git push %s` publishes every tag, with the history each one points to; Foreman inspects "
                          "only the current branch. Push each tag by name (`git push origin tag <name>`), or approve "
-                         "if you have checked them." % " ".join(act.args))
+                         "if you have checked them." % _args(act))
         out.state.append(every_ref())
         if len(positional) <= 1:
             # Tags alone: git sends no branch and applies no remote.<name>.push; a mirror still mirrors.
             if mirrored:
                 out.notes.append("`git push %s` mirrors (remote.%s.mirror=true): it can delete or rewrite any "
                                  "ref on the remote, branches included. Approve only if you have checked what it publishes."
-                                 % (" ".join(act.args), remote))
+                                 % (_args(act), _short(remote, 0)))
             return None
     if options & {"all", "mirror", "branches"} or len(positional) > 2:
         out.notes.append("`git push %s` publishes more than one branch; Foreman inspects only the current one. Push "
-                         "each branch on its own, or approve if you have checked them." % " ".join(act.args))
+                         "each branch on its own, or approve if you have checked them." % _args(act))
         out.state.append(every_ref())
         out.state += ["%s %s" % (r, repo.try_git("rev-parse", "--verify", "-q", _src(r)) or "?") for r in positional[1:]]
     # What Foreman cannot resolve to one branch it cannot inspect: a wildcard or unresolvable refspec, or a bare push
@@ -1869,8 +1876,8 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
     if unresolved or configured:
         out.notes.append("`git push %s` publishes %s; Foreman inspects only the current branch. Push one named branch, "
                          "or approve if you have checked what it publishes." % (
-                             " ".join(act.args), "refs Foreman cannot resolve (%s)" % ", ".join(unresolved)
-                             if unresolved else "what the configuration adds (%s)" % ", ".join(configured)))
+                             _args(act), "refs Foreman cannot resolve (%s)" % _short(", ".join(unresolved), 0)
+                             if unresolved else "what the configuration adds (%s)" % _short(", ".join(configured), 0)))
         out.state.append(every_ref())
         # and the object each source names: a path's blob (`HEAD:file`) changes with no ref moving
         out.state += ["%s %s" % (r, repo.try_git("rev-parse", "--verify", "-q", _src(r)) or "?") for r in unresolved]
@@ -1931,7 +1938,7 @@ def _history_no_remote_has(repo: Repo, act: Action, remote: str, head: str, base
     if not unpublished or (count("%s..%s" % (base, head)) if base else unpublished) >= unpublished:
         return
     what = "`%s` publishes %d commits that no remote has yet" % (
-        "git push %s" % " ".join(act.args) if act.kind == "push" else _LABELS[act.kind].strip("`"), unpublished)
+        "git push %s" % _args(act) if act.kind == "push" else _LABELS[act.kind].strip("`"), unpublished)
     out.state.append(every_ref())
     if unpublished > _MAX_UNPUBLISHED:
         out.notes.append("%s, too many to read. Approve only if you have checked them for secrets, tests and "
@@ -2202,10 +2209,10 @@ def _dedupe(findings: Iterable) -> list:
 
 
 def _line(f: Finding) -> str:
-    text = "- [%s] %s — %s" % (f.rule, f.location or "(command)", f.message)
+    text = "- [%s] %s — %s" % (_short(f.rule, 0), f.location or "(command)", _short(f.message, 0))
     if f.allowed:
         return text + " (marked `%s`; id %s)" % (MARKER, f.short_id)
-    return text + "\n  Fix: " + f.fix
+    return text + "\n  Fix: " + _short(f.fix, 0)
 
 
 def _list(findings: list) -> str:
@@ -2264,7 +2271,7 @@ def directive(what: str, outcome: Outcome) -> Optional[dict]:
     parts = []
     if outcome.errors:
         parts.append("Foreman could not inspect %s: %s. Approve only if you have checked the change yourself."
-                     % (what, "; ".join(dict.fromkeys(outcome.errors))))
+                     % (what, "; ".join(dict.fromkeys(_short(e, 0) for e in outcome.errors))))
     parts += outcome.notes
     if parts and outcome.sarif_notes:
         parts.append(detector.compact_notes(outcome.sarif_notes))
@@ -2479,8 +2486,17 @@ def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs
     finally:
         _HOOK_SESSION.reset(token)
     if config == "ask" and not (result and result.get("action") == "block"):  # what the gate refuses stays refused
-        return _approve("\n\n".join([_HERMES_CONFIG_ASK % _short(command, 80)] + ([result["message"]] if result
-                                                                                 else [])), [_once()])
+        return _printable(_approve("\n\n".join([_HERMES_CONFIG_ASK % _short(command, 80)] + (
+            [result["message"]] if result else [])), [_once()]))
+    return _printable(result)
+
+
+def _printable(result: Optional[dict]) -> Optional[dict]:
+    """A hook's answer as the person and the agent read it: each of its lines through ``detector.printable``, so
+    no escape sequence, control character or bidirectional override from a path, a command or git's words that a
+    message quotes reaches the screen (each quote is also put on one line where it is written)."""
+    if isinstance(result, dict) and isinstance(result.get("message"), str):
+        result = dict(result, message="\n".join(detector.printable(l) for l in result["message"].split("\n")))
     return result
 
 
@@ -2511,7 +2527,7 @@ def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optiona
         except Exception as e:  # never raise: Hermes would block the tool with a stack trace instead
             logger.warning("foreman: pre_tool_call failed", exc_info=True)
             return _approve("Foreman could not inspect `%s`: %s: %s. Approve only if you have checked the change "
-                            "yourself." % (_short(command, 120), type(e).__name__, e), [_once()])
+                            "yourself." % (_short(command, 120), type(e).__name__, _short(e, 300)), [_once()])
     try:
         return gate_write(tool_name, args, task_id=task_id if isinstance(task_id, str) else "")
     except Exception:
@@ -2629,7 +2645,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         try:
             o = evaluate(act, deadline)
         except Exception as e:
-            o = Outcome(errors=["%s: %s" % (type(e).__name__, e)])
+            o = Outcome(errors=["%s: %s" % (type(e).__name__, _short(e, 0))])
         passing = passing or (bool(o.errors) and not o.lasting)
         total.findings += o.findings
         total.reasons += o.reasons
@@ -2637,8 +2653,15 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.sarif_notes += o.sarif_notes
         total.state += o.state
         total.repos += o.repos
-        total.errors += ["%s in %s: %s" % (_LABELS[act.kind], act.cwd, err) for err in o.errors]
+        total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
     total.lasting = not passing
+    if not (total.errors and total.lasting):
+        # The message is shown cleaned (one line per quoted value), so two commands that differ only in what the
+        # cleaning folds (a line break, a zero-width character, where one argument ends) could share it: an
+        # "always" answer covers the command as it was written, never another one shown the same way. Only an
+        # error that lasts (a directory not on this host) stays keyed on its place and kind.
+        total.state.append(json.dumps([command, [[a.kind, a.cwd, list(a.args), list(a.inline_config)]
+                                                 for a in actions]], separators=(",", ":")))
     result = directive(what, total)
     _pipeline_gate(total, what, result, deadline)
     return result
@@ -2668,7 +2691,7 @@ def gate_process_input(data: str, session_id=None, task_id: str = "") -> Optiona
         return result
     note = ("This is input to the background process %s, read as a command run in %s, where it started. A process can "
             "move to another directory, and Foreman cannot tell what reads its input: approve only if you have checked "
-            "what it publishes." % (_short(str(session_id), 40), cwd))
+            "what it publishes." % (_short(str(session_id), 40), _short(cwd, 0)))
     return _approve("\n\n".join([note] + ([result["message"]] if result else [])), [_once()])
 
 
@@ -2855,7 +2878,8 @@ def _sarif_write_guard(paths: list, task_id: str = "") -> Optional[dict]:
         fold = (lambda p: p.lower()) if os.name == "nt" else (lambda p: p)
         if any(fold(r) == fold(key) for r in reports):
             return {"action": "block", "message": "Foreman blocked this write: %s is a SARIF report that %s names as a "
-                    "gate. Run the scanner again to regenerate it; do not edit it." % (rel, detector.CONFIG_FILE)}
+                    "gate. Run the scanner again to regenerate it; do not edit it." % (_short(rel, 0),
+                                                                                      detector.CONFIG_FILE)}
     return None
 
 
@@ -2946,7 +2970,7 @@ def on_pre_verify(coding: bool = False, attempt: int = 0, changed_paths=None, se
             return None
         from . import pipeline
         with pipeline.hook_context():
-            return _pre_verify(attempt, changed_paths, session_id)
+            return _printable(_pre_verify(attempt, changed_paths, session_id))
     except Exception:
         logger.warning("foreman: pre_verify failed", exc_info=True)
         return None
@@ -3072,7 +3096,8 @@ def _blockers_directive(roots: list, blockers: list) -> Optional[dict]:
     lines = []
     for root, f in blockers[:MAX_LISTED]:
         where = os.path.join(root, f.location) if many else f.location
-        lines.append("- [%s] %s — %s\n  Fix: %s" % (f.rule, where, f.message, f.fix))
+        lines.append("- [%s] %s — %s\n  Fix: %s" % (_short(f.rule, 0), _short(where, 0), _short(f.message, 0),
+                                                   _short(f.fix, 0)))
     if len(blockers) > MAX_LISTED:
         lines.append("- ... and %d more" % (len(blockers) - MAX_LISTED))
     return {"action": "continue", "message":

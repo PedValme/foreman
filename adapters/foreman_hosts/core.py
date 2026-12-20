@@ -1320,12 +1320,16 @@ def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
         from . import standin  # the board as it is, on a stand-in for Hermes's context; `status` for the pinned one
         return standin.run(host, name, rest, cwd, session, answer)
     if name == "status":
-        where = os.path.expanduser(rest) if rest else cwd
+        path, problem = commands.status_path(rest)  # quotes read as in Hermes: `status "<path with spaces>"`
+        if problem:
+            return problem
+        where = os.path.expanduser(path) if path else cwd
         if not where or not (os.path.isabs(where) or cwd):
             return "Foreman: this session has no working directory. Give a path: `%s <path>`." % host.person("status")
         if not os.path.isabs(where):
             where = os.path.join(cwd, where)
-        return commands.cmd_status(os.path.normpath(where))
+        # the path as read, never parsed again: a quote or a backslash in it is part of the name
+        return commands.format_verdict(commands.verdict(os.path.normpath(where)))
     if name == "allow":
         if rest and not host.attended():
             return ("Foreman: allowing a finding needs a person at the session, and nobody is attending this one. "

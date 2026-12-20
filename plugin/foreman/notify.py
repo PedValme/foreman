@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Optional
 
-from . import board, grants
+from . import board, detector, grants
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,9 @@ def destination() -> str:
 
 
 def valid_target(target: str) -> bool:
-    return bool(_TARGET.match(target or "")) and target.split(":", 1)[0] not in LOCAL_SURFACES
+    # no control, bidirectional or zero-width character: the target is shown, and passed to `hermes send`
+    return (bool(_TARGET.match(target or "")) and detector.printable(target) == target
+            and target.split(":", 1)[0] not in LOCAL_SURFACES)
 
 
 def _set(key: str, value) -> Optional[str]:
@@ -89,7 +91,7 @@ def _set(key: str, value) -> Optional[str]:
 
 # ─── The message ─────────────────────────────────────────────────────────────
 
-_INVISIBLE = re.compile("[\u0000-\u0008\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+_INVISIBLE = re.compile("[\u0000-\u0008\u000b-\u001f\u007f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _MARKUP = re.compile(r"[*`~|<>\[\]\\{}]")
 ZWSP = "\u200b"
 
@@ -97,7 +99,7 @@ ZWSP = "\u200b"
 def clean(text, width: int) -> str:
     """Third-party text (a PR title, a branch, a model's words) made inert on every platform: one line, no markup
     (Markdown, HTML), no Hermes media directive, no @mention, no link a chat would make clickable."""
-    t = _INVISIBLE.sub("", " ".join(str(text or "").split()))
+    t = _INVISIBLE.sub("", detector.one_line(text or ""))
     t = re.sub(r"(?i)media\s*:", "media ", t)              # `MEDIA:<path>` would make Hermes attach a local file
     t = _MARKUP.sub(" ", t)
     t = re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])", " ", t)  # _italic_, but keep snake_case words
@@ -338,6 +340,7 @@ _HOW = ("It goes out with `hermes send` through Hermes's terminal tool: your own
 def _describe(target: str) -> str:
     if not target:
         return "not set"
+    target = detector.one_line(target, 120)  # notify_to is a setting anyone may have edited by hand
     platform, _, chat = target.partition(":")
     return "%s (%s)" % (target, "chat %s" % chat if chat else "your %s home channel, set with /sethome there"
                         % platform.title())
@@ -355,14 +358,15 @@ def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None)
                             "rejected, with the commands to merge or reject it when it waits. " + _HOW)]
         if last:
             e = last[0]
-            lines.append("Last: %s %s, %s" % (e.get("kind"), e.get("id"), (
+            lines.append("Last: %s %s, %s" % (detector.one_line(e.get("kind"), 40), detector.one_line(e.get("id"), 120), (
                 "sent" + (" — Hermes said: %s" % clean(e["hermes_said"], 160) if e.get("hermes_said") else ""))
-                if e.get("sent") else "not sent (%s)" % e.get("why_not")))
+                if e.get("sent") else "not sent (%s)" % detector.one_line(e.get("why_not"), 160)))
         lines.append("Usage: /foreman notify on [telegram|discord:#ops|...] · to <target> · off · test")
         return "\n".join(lines)
     if sub == "off":
         problem = _set("notify", "off")
-        return "Foreman: notifications are off." if problem is None else "Foreman: cannot save it: %s" % problem
+        return ("Foreman: notifications are off." if problem is None
+                else "Foreman: cannot save it: %s" % detector.one_line(problem, 300))
     if sub in ("on", "to"):
         here = (platform or "").lower()
         new = words[1] if len(words) > 1 else (here if valid_target(here) else target)
@@ -373,7 +377,7 @@ def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None)
                     "`telegram:<chat id>`, `discord:#channel`, `slack:<channel id>`." % sub)
         problem = _set("notify_to", new) or (_set("notify", "on") if sub == "on" else None)
         if problem:
-            return "Foreman: cannot save it: %s" % problem
+            return "Foreman: cannot save it: %s" % detector.one_line(problem, 300)
         state = "on" if sub == "on" or enabled() else "still off (`/foreman notify on`)"
         return board.wrap("Foreman: notifications are %s, to %s. `/foreman notify test` sends a sample now. %s"
                           % (state, _describe(new), _HOW))
@@ -385,8 +389,8 @@ def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         _append_log({"key": "test", "kind": "test", "id": "", "at": int(time.time()), "sent": sent,
                      "where": target, "why_not": why, "hermes_said": _LAST["detail"] if sent else ""})
         if sent:
-            return "Foreman: sent this to %s:\n%s\n%s\n%s" % (target, "-" * 40, text, "-" * 40)
-        return "Foreman: the test was NOT sent to %s: %s" % (target, why)
+            return "Foreman: sent this to %s:\n%s\n%s\n%s" % (detector.one_line(target), "-" * 40, text, "-" * 40)
+        return "Foreman: the test was NOT sent to %s: %s" % (detector.one_line(target), detector.one_line(why, 300))
     return "Usage: /foreman notify [on [target] | to <target> | off | test]"
 
 

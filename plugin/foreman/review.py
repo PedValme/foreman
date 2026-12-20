@@ -331,13 +331,11 @@ def _strip_prefixes(evidence: str) -> str:
     return "\n".join(l[1:] if l[:1] in ("+", "-") else l for l in evidence.splitlines())
 
 
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # C0, C1, the line and paragraph separators
-
-
 def _one_line(value: Any) -> str:
     """Text a model wrote, as one line: no line or paragraph separator, and no control character (an escape
-    sequence can move a terminal's cursor back over a line that is Foreman's own)."""
-    return " ".join(_CONTROL.sub(" ", str(value)).split())
+    sequence can move a terminal's cursor back over a line that is Foreman's own), no bidirectional override or
+    zero-width character."""
+    return detector.one_line(value)
 
 
 def _one_line_each(record: dict) -> None:
@@ -1260,26 +1258,26 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
     show_path = (platform or "").lower() in TEXT_PLATFORMS
     if r.get("verdict") in ("NO_REPOSITORY", "ERROR"):
         return "Foreman review: %s. %s" % ("no repository" if r["verdict"] == "NO_REPOSITORY" else "could not run",
-                                           r.get("message", ""))
+                                           _one_line(r.get("message", "")))
     lines = ["Foreman review: %s" % r["verdict"]]
     if r.get("cached"):
         lines.append("Same diff as the review of %s: this is the stored result; the model was not called again "
                      "(`/foreman review --fresh` runs it again)." % (r.get("time") or "earlier"))
     t = r["target"]
-    lines.append("Target: %s%s — %s" % (t["title"], " vs %s" % t["base"] if t.get("base") and t["kind"] != "pr"
-                                        else "", r.get("slug", "")))
+    lines.append("Target: %s%s — %s" % (_one_line(t["title"]), " vs %s" % _one_line(t["base"])
+                                        if t.get("base") and t["kind"] != "pr" else "", _one_line(r.get("slug", ""))))
     m = r.get("model")
     if m:
         routed = (m["source"] == "default" or not m["model"]) and m.get("ran") and m.get("same_as_author") is None
         if routed:
-            lines.append("Reviewer: %s (the model Hermes routed the review to)" % m["ran"])
+            lines.append("Reviewer: %s (the model Hermes routed the review to)" % _one_line(m["ran"]))
         elif m["source"] == "default" or not m["model"]:
             lines.append("Reviewer: the host's default model")  # its name is not reliably known to a plugin
         else:
             how = {"setting": "the reviewer_model setting", "fallback": "your Hermes fallback model",
                    "task": "%s in Hermes's auxiliary models" % TASK_TITLE}[m["source"]]
-            lines.append("Reviewer: %s (%s)" % (_label(m["provider"] or None, m["model"]), how))
-        lines += r.get("model_notes", [])
+            lines.append("Reviewer: %s (%s)" % (_one_line(_label(m["provider"] or None, m["model"])), how))
+        lines += [_one_line(n) for n in r.get("model_notes", [])]  # they name models from the configuration
         if not r.get("error") and m["same_as_author"] is True:
             lines.append(TASK_SAME_MODEL if m["source"] == "task" else SAME_MODEL)
         elif not r.get("error") and m["same_as_author"] is None:
@@ -1288,11 +1286,11 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
     lines.append("Coverage: %s." % _one_line(r["coverage"]["note"]))
     det = r["deterministic"]
     lines.append("Deterministic gate: %s" % (det.get("verdict") or ("BLOCKED" if det["blocked"] else "CLEAN")))
-    lines += ["  [%s] %s — %s" % (d["rule"], _one_line(d["location"]), _one_line(d["message"]))
+    lines += ["  [%s] %s — %s" % (_one_line(d["rule"]), _one_line(d["location"]), _one_line(d["message"]))
               for d in det["findings"]]
     lines += ["  could not inspect: %s" % _one_line(e) for e in det.get("errors") or []]
     if det.get("note"):
-        lines.append("  (%s)" % det["note"])
+        lines.append("  (%s)" % _one_line(det["note"]))
     if r["verdict"] == NOT_REVIEWED:
         lines.append("Model review: no stored review of this exact diff; the model was not called.")
     elif r.get("error"):
@@ -1304,17 +1302,17 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
         if r["findings"]:
             lines.append("Model findings (each quote checked against the diff):")
             for f in r["findings"]:
-                lines.append("  %s %s%s — %s" % (f["severity"], _one_line(f["file"]), ":%d" % f["line"] if f["line"] else "",
-                                                 f["title"]))
-                lines.append("      why: %s" % f["why"])
+                lines.append("  %s %s%s — %s" % (_one_line(f["severity"]), _one_line(f["file"]),
+                                                 ":%d" % f["line"] if f["line"] else "", _one_line(f["title"])))
+                lines.append("      why: %s" % _one_line(f["why"]))
                 lines.append("      evidence: %s" % _short(f["evidence"], 300))
-                lines.append("      fix: %s" % f["fix"])
+                lines.append("      fix: %s" % _one_line(f["fix"]))
         else:
             lines.append("Model findings: none verified.")
         if r.get("dropped_unverified"):
             lines.append("Dropped: %d finding(s) whose quote is not in the diff (unverified)." % r["dropped_unverified"])
         if r.get("summary"):
-            lines.append("Model summary: %s" % r["summary"])
+            lines.append("Model summary: %s" % _one_line(r["summary"]))
         mv = r.get("model_verdict", "")
         if _model_verdict(mv) == "CONCERNS" and not r["findings"] and r["verdict"] != "BLOCKED":
             lines.append("The model had concerns without verifiable evidence (its own verdict was CONCERNS, and no "
@@ -1326,7 +1324,7 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
     # A messaging gateway turns a local file path in a reply into an attachment (Telegram sent the review's JSON,
     # found in a real session), so the path is shown only where it stays text.
     if r.get("saved") and show_path:
-        lines.append("Saved: %s" % r["saved"])
+        lines.append("Saved: %s" % _one_line(r["saved"]))
     return "\n".join(lines)
 
 
