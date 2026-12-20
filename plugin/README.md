@@ -594,6 +594,13 @@ followed by the same line in another test of that file is covered by it.
   off;
 - a SARIF report replaced by a separate command (`cp empty.sarif results.sarif`): generate it in a CI step the agent
   cannot edit;
+- a branch that follows a base other than the default branch (`develop`) is compared with that base's current tip,
+  so once the base moved ahead with a change to a test, the push is refused for it;
+- in a Hermes home that is itself a git repository, git commands on the whole folder (`reset --hard`, `stash`,
+  `checkout -- .`) are not read as writing its `config.yaml`;
+- a push branch the shell fills in is read only when it is the current branch exactly as `$(git branch
+  --show-current)`, `$(git rev-parse --abbrev-ref HEAD)` or `$(git symbolic-ref --short HEAD)` (or in backticks),
+  as `HEAD`; any other asks;
 - in YOLO mode or with approvals off, the cases that ask a person pass without one.
 
 **Where it runs:**

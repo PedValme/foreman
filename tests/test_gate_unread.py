@@ -458,7 +458,7 @@ class WhatTheShellFillsIn(_Rigged):
         self.assertEqual(kinds("git push $(echo origin) rig:main"), [("push", os.sep + "w", True)])
         for command in ("git push $(echo origin) rig:main", "git $(echo push) origin rig:main",
                         "git commit $(echo --no-verify) -m x", "git -C $(git rev-parse --show-toplevel) commit -m x",
-                        "git push origin $(git branch --show-current)", "git -c $(echo core.hooksPath=/dev/null) commit -m x"):
+                        "git push origin $(cat branch.txt)", "git -c $(echo core.hooksPath=/dev/null) commit -m x"):
             d = terminal(command, self.root)
             self.assertEqual((d or {}).get("action"), "approve", command)
         self.assertIn("/foreman merge", terminal("echo $(gh pr merge 5)", self.root)["message"])  # what it runs, read
@@ -466,6 +466,24 @@ class WhatTheShellFillsIn(_Rigged):
         # a message from a substitution is a value, not an option, and is read as before
         self.assertIsNone(terminal('git commit -m "$(echo clean)"', self.root))
         self.assertIn(["git", "push"], gate.segments("echo $((1<<2)); git push"))
+
+    def test_the_current_branch_from_git_is_head(self):
+        # Foreman can work these out: the branch the shell is on, which a push of HEAD names too
+        for spelt in ("$(git branch --show-current)", '"$(git rev-parse --abbrev-ref HEAD)"',
+                      "`git symbolic-ref --short HEAD`", "\"`git branch --show-current`\""):
+            command = "git push -u origin %s" % spelt
+            self.assertEqual([(k, u) for k, _c, u in kinds(command)], [("push", False)], command)
+            self.assertIn("HEAD", gate.parse_actions(command, os.sep)[0].args, command)
+            self.assertIsNone(terminal(command, self.root), command)  # feature, clean
+        self.git("checkout", "-q", "rig")
+        self.assertEqual(terminal("git push -u origin $(git branch --show-current)", self.root)["action"], "block")
+        self.git("checkout", "-q", "feature")
+        # anything else still asks, and says how to write it
+        for command in ("git push origin $(cat branch.txt)", "git push origin $(git branch --show-current):main",
+                        "git -C ../x push origin $(git branch --show-current)"):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+            self.assertIn("HEAD", d["message"], command)
 
     def test_the_last_input_redirection_is_the_one_read(self):
         self.write("app.py", "x = 3\n")

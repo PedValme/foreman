@@ -506,6 +506,12 @@ _FED = ("`%s` takes its arguments from `xargs` or a `{}` placeholder: Foreman ca
         "it with its arguments written out, or approve if you have checked what it publishes.")
 _FILLED = ("%s takes `%s` from the shell when it runs (a substitution or a variable): Foreman cannot read which "
            "command, option or branch that is. Write it out, or approve if you have checked what it does.")
+_FILLED_PUSH = ("`git push` takes `%s` from the shell when it runs (a substitution or a variable): Foreman cannot read "
+                "which remote or branch that is. Write the branch out, or use `HEAD` for the current one, or approve "
+                "if you have checked what it publishes.")
+# The current branch as the shell asks git for it: a push of it is a push of HEAD (where git runs where the shell does).
+_CURRENT_BRANCH = re.compile(r"^(?:\$\(\s*(?:%s)\s*\)|`\s*(?:%s)\s*`)$" % ((
+    r"git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)",) * 2))
 _EXPANDED = ("%s runs in a folder the shell fills in (`$…`, a substitution): Foreman cannot tell which repository that "
              "is. Write the path out, or approve if you have checked what it records.")
 
@@ -760,11 +766,11 @@ _PUSH_FORCE_FLAG = re.compile(r"^(-[uqv]*f[uqvf]*|--force|--force-if-includes|--
 
 
 def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
-    hooks_bypassed, bypass, i, inline, elsewhere, filled = False, "", 0, [], "", ""
+    hooks_bypassed, bypass, i, inline, elsewhere, filled, moved = False, "", 0, [], "", "", False
     while i < len(words):
         w = words[i]
         if w == "-C" and i + 1 < len(words):
-            cwd, located = _place(cwd, words[i + 1]), True
+            cwd, located, moved = _place(cwd, words[i + 1]), True, True
             i += 2
         elif w == "-c" and i + 1 < len(words):
             if _expands(words[i + 1]):  # a setting the shell writes: it may be any, core.hooksPath included
@@ -800,12 +806,14 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
         return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
                       unread=unread or (_FILLED % ("`git commit`", _short(filled, 60)) if filled else "")), sub
     if sub == "push":
+        if not moved:  # the shell's branch is git's only where both run in the same folder
+            rest = [_Word("HEAD") if _expands(a) and _CURRENT_BRANCH.match(a) else a for a in rest]
         flag = next((a for a in rest if _NO_VERIFY.match(a)), "")
         filled = filled or next((a for k, a in enumerate(rest) if _expands(a)
                                  and not (k and rest[k - 1] in ("-o", "--push-option"))), "")
         return Action("push", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
                       inline_config=inline,
-                      unread=unread or (_FILLED % ("`git push`", _short(filled, 60)) if filled else "")), sub
+                      unread=unread or (_FILLED_PUSH % _short(filled, 60) if filled else "")), sub
     if sub == "subtree" and "push" in rest:
         return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, unread=(
             "`git subtree push` publishes a history it builds from one folder at that moment: Foreman cannot read it "
