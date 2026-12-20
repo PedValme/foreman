@@ -478,8 +478,8 @@ def take_repo_option(args) -> tuple:
         w = text[i:j]
         if w == "--repo" or w.startswith("--repo="):
             start = i + len("--repo=") if w.startswith("--repo=") else j
-            if w == "--repo" and not text[start:].strip():
-                return out, None, REPO_USAGE
+            if (w == "--repo" and not text[start:].strip()) or w == "--repo=":
+                return out, None, REPO_USAGE  # `--repo=` with nothing after `=` never takes the next word
             value, i, _quoted, problem = read_word(text, start)
             if problem:
                 return out, None, problem

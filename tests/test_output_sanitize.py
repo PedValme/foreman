@@ -365,7 +365,7 @@ class StatusArguments(GitRepoCase):
 
     def test_repo_option_refuses_an_unclosed_quote_and_an_empty_value(self):
         self.assertEqual(board.take_repo_option('7 --repo "/a/b fix "typo"')[1:], (None, board.UNCLOSED))
-        for args in ('7 --repo ""', "7 --repo", "7 --repo="):
+        for args in ('7 --repo ""', "7 --repo", "7 --repo=", "7 --repo= --yes", "7 --repo= acme/w"):
             self.assertEqual(board.take_repo_option(args)[1:], (None, board.REPO_USAGE), args)
 
     def test_repo_suffix_round_trips_the_value_as_it_was_read(self):
