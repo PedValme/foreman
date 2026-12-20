@@ -182,6 +182,8 @@ def _fresh_session(env):
         if last.get("stopReason") in ("error", "aborted"):
             raise RuntimeError("pi could not answer: %s"
                                % (_short(str(last.get("errorMessage") or err)) or str(last.get("stopReason"))))
+        if code != 0:  # a session that exited with an error is no review, whatever its last message looks like
+            raise RuntimeError("pi exited with code %d: %s" % (code, _short(err) or "no reason given"))
         blocks = last.get("content") if isinstance(last.get("content"), list) else []
         final = "".join(b.get("text", "") for b in blocks
                         if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))

@@ -109,6 +109,22 @@ class TheScript(GitRepoCase):
                    + "\ndef test_x():\n    assert True\n")
         self.commit("switch a test off")
 
+    def test_pull_request_target_on_the_base_branch_is_refused_whatever_the_base_comes_from(self):
+        # The default checkout under pull_request_target is the base branch: head is then the base, the range is
+        # empty and would read CLEAN. An explicit `base` (the pull request's base SHA) must not skip the guard.
+        self.git("checkout", "-q", "main")
+        sha = self.git("rev-parse", "HEAD").strip()
+        for env in ({"FOREMAN_BASE": sha}, {"FOREMAN_BASE": "main"}):
+            code, out = self.run_action(GITHUB_EVENT_NAME="pull_request_target", **env)
+            self.assertEqual(code, 2, out)
+            self.assertIn("pull_request_target", out)
+        # a real change on a head that is not behind the base still runs under that event
+        self.git("checkout", "-q", "feature")
+        self.write("app.py", "x = 2\n")
+        self.commit("a change")
+        code, out = self.run_action(GITHUB_EVENT_NAME="pull_request_target", FOREMAN_BASE=sha)
+        self.assertEqual(code, 0, out)
+
     def test_a_clean_change_passes_and_a_rigged_one_fails(self):
         self.write("app.py", "x = 2\n")
         self.commit("a change")
