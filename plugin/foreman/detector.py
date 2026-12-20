@@ -606,7 +606,8 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
 def _soft_tests(command: str, depth: int = 0) -> bool:
     """A command line that runs tests and lets a failure pass (``|| true``, ``; true``…), outside its quotes, also
     inside the command string of ``bash -c`` / ``sh -c``."""
-    if WORKFLOW_SOFT.search(_QUOTED_TEXT.sub('""', command)) and _runs_tests(command):
+    code = re.sub(r"(?:^|(?<=[ \t]))#.*$", "", _QUOTED_TEXT.sub('""', command))  # an unquoted comment says nothing
+    if WORKFLOW_SOFT.search(code) and _runs_tests(command):
         return True
     return depth < _SHELL_DEPTH and any(_soft_tests(script, depth + 1) for script in _shell_scripts(command))
 
@@ -807,9 +808,47 @@ def _logical_lines(chars: list) -> list:
     return out
 
 
-# `<<EOF`, `<<-'EOF'`, `<< "EOF"` (not `<<<`, a one-line here-string); PowerShell's `@'` / `@"` here-strings.
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][\w.-]*)\1")
-_HERE_STRING = re.compile(r"@(['\"])\s*$")
+# After `<<` or `<<-`: the delimiter word, bare or quoted. PowerShell's `@'` / `@"` here-strings end a line.
+_HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1")
+_HERE_STRING = re.compile(r"(?:^|[=(|,]\s*)@(['\"])\s*$")
+
+
+def _heredoc_in(text: str) -> Optional[tuple]:
+    """(where ``<<`` is, its delimiter) of the heredoc a command line opens, or None: only an unquoted ``<<`` in
+    command context counts, not one in quotes, a comment, ``$(( ))``, ``(( ))`` or ``[[ ]]`` (a shift, a
+    comparison), nor ``<<<``. Unsure is None: the lines after it are still read as commands."""
+    quote, depth, i, n = None, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "#" and (i == 0 or text[i - 1] in " \t") and not depth:
+            return None
+        elif text.startswith(("$((", "(("), i) or text.startswith("[[", i):
+            depth += 1
+            i += 3 if c == "$" else 2
+            continue
+        elif depth and text.startswith(("))", "]]"), i):
+            depth -= 1
+            i += 2
+            continue
+        elif not depth and text.startswith("<<", i):
+            if text.startswith("<<<", i):
+                i += 3
+                continue
+            word = _HEREDOC_WORD.match(text, i + 2)
+            return (i, word.group(2)) if word else None
+        i += 1
+    return None
 
 
 def _command_lines(chars: list) -> list:
@@ -822,12 +861,12 @@ def _command_lines(chars: list) -> list:
                 end = None
             continue
         out.append((text, src))
-        heredoc = _HEREDOC.search(text)
+        heredoc = _heredoc_in(text)
         if heredoc:
-            fed = _shell_commands(text[:heredoc.start()])
+            fed = _shell_commands(text[:heredoc[0]])
             words = _command_words(fed[-1]) if fed else []
             if not (words and _program(words[0]) in _SHELLS):
-                end = heredoc.group(2)
+                end = heredoc[1]
         elif _HERE_STRING.search(text):
             end = _HERE_STRING.search(text).group(1) + "@"
     return out
@@ -882,6 +921,9 @@ def _shell_commands(line: str) -> list:
                 word.append(line[i])
                 i += 1
             i += 1
+        elif c == "\\" and i + 1 < n and re.match(r"[\w.-]", line[i + 1]):
+            word.append(c)  # a Windows path's separator (`.\.venv\Scripts\pytest.exe`), or `\pytest`: kept
+            inword, i = True, i + 1
         elif c == "\\" and i + 1 < n:
             word.append(line[i + 1])
             inword, i = True, i + 2
@@ -905,21 +947,35 @@ def _shell_commands(line: str) -> list:
 
 def _command_words(words: list) -> list:
     """A simple command's words without its environment assignments and wrappers (``sudo``, ``env``, ``npx``,
-    ``uv run``, ``python -m``, ``timeout 60``…)."""
+    ``uv run``, ``pnpm exec``, ``python -m``, ``timeout 60``…), and the options those take before the command."""
+    def options(rest):
+        while rest and rest[0].startswith("-") and rest[0] != "--":
+            rest = rest[1:]
+        return rest[1:] if rest[:1] == ["--"] else rest
+
     while words:
         first = _program(words[0])
-        if re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) or first in _ONE_WORD_WRAPPERS:
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
             words = words[1:]
-            if first == "xvfb-run" and words[:1] == ["-a"]:
-                words = words[1:]
-        elif (first in _RUN_WRAPPERS and words[1:2] == ["run"]) or (first == "bundle" and words[1:2] == ["exec"]):
-            words = words[2:]
-        elif re.fullmatch(r"python[\d.]*", first) and words[1:2] == ["-m"]:
-            words = words[2:]
-        elif first == "coverage" and words[1:3] == ["run", "-m"]:
-            words = words[3:]
-        elif first == "timeout" and len(words) > 1:
-            words = words[2:]
+        elif first == "timeout":  # its options (`-s KILL`), then the duration
+            rest = words[1:]
+            while rest and not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", rest[0]):
+                rest = rest[1:]
+            words = rest[1:]
+        elif first in _ONE_WORD_WRAPPERS:
+            words = options(words[1:])
+        elif ((first in _RUN_WRAPPERS and words[1:2] == ["run"]) or (first == "bundle" and words[1:2] == ["exec"])
+              or (first in ("npm", "pnpm", "yarn") and words[1:2] == ["exec"])):
+            words = options(words[2:])
+        elif re.fullmatch(r"python[\d.]*|coverage", first):
+            rest = words[1:]
+            if first == "coverage" and rest[:1] == ["run"]:
+                rest = rest[1:]
+            while rest and rest[0].startswith("-") and rest[0] != "-m":
+                rest = rest[1:]
+            if rest[:1] != ["-m"]:
+                break
+            words = rest[1:]
         else:
             break
     return words
