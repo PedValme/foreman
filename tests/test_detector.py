@@ -157,6 +157,84 @@ class LineRules(unittest.TestCase):
     def test_private_key(self):
         key = "+-----BEGIN " + "OPENSSH PRIVATE KEY-----\n"
         self.assertTrue(detector.detect("+++ b/k\n@@ -0,0 +1 @@\n" + key))
+        # Found in the final review: an OpenPGP secret key and a PKCS#8 encrypted key were missed.
+        for header in ("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----", "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----"):
+            self.assertTrue(one(header, "keys/k.asc"), header)
+            self.assertTrue(one(header, "tests/fixtures/k.pem"), header)  # a real format counts in tests too
+        self.assertFalse(one("-----BEGIN " + "PGP PUBLIC KEY BLOCK-----", "keys/k.asc"))
+
+    def test_printable_text_has_no_control_bidi_or_invisible_character(self):
+        for ch in ("\n", "\r", "\x1b", "\x07", "\x85", "\u2028"):
+            self.assertEqual(detector.printable("a" + ch + "b"), "a b", repr(ch))
+        for ch in ("\u200b", "\u200d", "\u200e", "\u200f", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069",
+                   "\ufeff", "\u061c", "\u180e"):
+            self.assertEqual(detector.printable("a" + ch + "b"), "ab", repr(ch))
+        self.assertEqual(detector.printable("producción.yaml"), "producción.yaml")
+
+    def test_a_quoted_authorization_header(self):
+        # Found in the final review: quotes between the header's name and its value hid the token.
+        value = "Bearer " + "eyJ0eXAiOi" + "1234567890abcdefXYZ"
+        for line in ('headers = {"Author' + 'ization": "' + value + '"}',
+                     "Author" + "ization: '" + value + "'",
+                     'curl -H "Author' + 'ization: ' + value + '" https://api.acme.io',
+                     "setHeader('Author" + "ization', '" + value + "')"):
+            self.assertTrue(one(line, "src/client.py"), line)
+        self.assertTrue(one("Author" + "ization:" + " " * 20 + value, "src/client.py"))  # as before: any spacing
+        self.assertFalse(one('headers = {"Author' + 'ization": "Bearer " + token}', "src/client.py"))
+        self.assertFalse(one('headers = {"Author' + 'ization": f"Bearer {token}"}', "src/client.py"))
+
+    def test_kubernetes_secret_references_are_not_secrets(self):
+        # Found in the final review: a Kubernetes or Helm key that names a Secret object, with a DNS-1123 name.
+        for path, line in (("k8s/deploy.yaml", "          sec" + "retName: my-tls-cert"),
+                           ("k8s/deploy.yaml", "          sec" + "retName: abcd-dead-beef"),
+                           ("k8s/deploy.yaml", "      existingSec" + "ret: postgres-auth"),
+                           ("charts/values.yaml", "  existingSec" + "retPasswordKey: postgres-password"),
+                           ("charts/values.yaml", '  existingSec' + 'ret: "db.credentials"')):
+            self.assertEqual(one(line, path), [], line)
+        # Any other value under those keys, and every other key, is judged as before.
+        for path, line in (("k8s/deploy.yaml", "          sec" + "retName: Pr0dLikeS3cretValue"),
+                           ("src/a.ts", 'existingSec' + 'retKey = "' + 'Ab9mN2Z7"'),
+                           ("src/a.ts", 'apiTok' + 'enHeader = "' + 'mQXb/LnZTgAyEwKpYvGjXcAzSfhNLrqH"'),
+                           ("src/a.py", 'db_pass' + 'word_hash = "' + 'DEAD-BEEF-CAFE-FEED"'),
+                           ("src/a.py", 'db_pass' + 'word_hash = "' + '1a2b3c4d5e6f7890"'),
+                           ("src/a.ts", 'apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"'),
+                           # only in YAML, and never a value of hexadecimal digits alone (found in review)
+                           ("src/config.py", 'existingSec' + 'retKey = "' + '9e3fa3b5e6cc991e23d85112cab326e9"'),
+                           ("src/config.py", 'existingSec' + 'retKey = "' + 'postgres-auth"'),
+                           ("charts/values.yaml", "  existingSec" + "retKey: 9e3fa3b5e6cc991e23d85112cab326e9")):
+            self.assertTrue(one(line, path), line)
+
+    def test_names_that_point_to_a_secret_are_still_guesses(self):
+        # A known limit: other configuration whose key names a secret's reference still reads as one; a person
+        # allows it once. Telling a reference from an opaque value by its shape let real secrets through.
+        for path, line in (("src/login.js", 'const PASS' + 'WORD_SELECTOR = "#password-input";'),
+                           ("src/auth.ts", '  tok' + 'enEndpoint: "/oauth/token",'),
+                           ("src/auth.py", 'TOK' + 'EN_PATH = "/api/v1/auth/token"'),
+                           ("src/mask.py", 'PASS' + 'WORD_MASK = "********"'),
+                           ("src/i18n.py", 'pass' + 'word_label = "Contraseña"'),
+                           ("src/settings.py", 'SEC' + 'RET_KEY_SETTING = "DJANGO_SECRET_KEY"'),
+                           ("src/a.py", 'pass' + 'word_hash = "pbkdf2_sha256"'),
+                           ("src/a.ts", '  csrfTok' + 'enHeader: "X-CSRF-Token",'),
+                           ("src/a.ts", '  pass' + 'wordField: "user.password",'),
+                           ("scripts/deploy", "SEC" + "RET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x")):
+            self.assertTrue(one(line, path), line)
+        self.assertTrue(one('TOK' + 'EN_PATH = "' + 'c2VjcmV0LXZhbHVlLTEyMw=="', "src/a.py"))
+        self.assertTrue(one("sec" + "ret_key = '" + "s3cr3t-long-value'", "src/settings.py"))
+        self.assertTrue(one("  api_tok" + "en: " + '"' + "abcdef123456" + '"', "src/a.ts"))
+        self.assertTrue(one("  pass" + "word: " + "PrivateValue123", "config/app.yml"))
+        self.assertTrue(one("DB_PASS" + "WORD=" + "Pr0dLikeS3cretValue", "scripts/deploy"))
+
+    def test_binary_entries_with_quoted_names(self):
+        # git quotes a name with a quote, a backslash or a control character; such an entry was dropped unread.
+        entries = detector._binary_entries(
+            'Binary files "a/tests/test_\\"x\\".py" and "b/tests/test_\\"x\\".py" differ\n'
+            'Binary files /dev/null and "b/data/a\\tb.cfg" differ\n'
+            'Binary files "a/old\\\\n.py" and b/new.py differ\n'
+            "Binary files a/plain.py and /dev/null differ\n")
+        self.assertEqual([p for p, _line in entries],
+                         ['tests/test_"x".py', "data/a\tb.cfg", "new.py", "plain.py"])
+        self.assertEqual(detector._binary_sides(entries[2][1]), ("old\\n.py", "new.py"))
+        self.assertEqual(detector._binary_sides(entries[1][1]), (None, "data/a\tb.cfg"))
 
     def test_an_added_line_starting_with_plus_plus_is_not_a_header(self):
         diff = ("+++ b/tests/t.py\n@@ -0,0 +1,2 @@\n+++ not/a/header.py\n+" + SKIP + "\n")
@@ -232,6 +310,28 @@ class SkipMarkers(unittest.TestCase):
         for text in ("skipTests = 3", "@JsonIgnore", "def skip(self):", "items.skip(2)", "@skipper"):
             self.assertIsNone(detector.has_skip_marker(text), text)
 
+    def test_a_method_named_fit_is_not_a_focused_test(self):
+        # Found in the final review: every scikit-learn or Keras model's `fit` read as Jasmine's focused test.
+        fit = "f" + "it"  # never written whole before a parenthesis: this file is read by the same rule
+        for text in ("model." + fit + "(X, y)", "    history = net." + fit + "(x_train, y_train, epochs=3)",
+                     "    def " + fit + "(self, X, y=None):", "    def " + fit + " (self, X):",
+                     "async def " + fit + "(self):", "function " + fit + "(a, b) {",
+                     "pipe.named_steps['clf']." + fit + "(X)", "out" + fit + "(3)", "$." + fit + "(1)"):
+            self.assertIsNone(detector.has_skip_marker(text), text)
+            self.assertEqual(one(text, "tests/test_model.py"), [], text)
+        for text in ("f" + "it('adds', () => {", "  f" + "describe('cart', () => {", "x" + "it('x', f)",
+                     "wrap(f" + "it('x', f))", "; f" + "it('x', f)",
+                     # Jasmine's globals called through the global object are still a focused test
+                     'window.' + fit + '("cart", cb)', "globalThis." + fit + "('x', f)", "jasmine.getEnv()." + fit
+                     + "('x', f)"):
+            self.assertEqual(detector.has_skip_marker(text), "skip", text)
+
+    def test_go_testify_suite_skips(self):
+        # The README promises Go's t.Skip*; a testify suite calls it through s.T() (found in the final review).
+        for text in ('\ts.T().' + 'Skip("flaky")', '\tsuite.T().' + 'SkipNow()', '\tts.T().' + 'Skipf("%s", x)'):
+            self.assertEqual(detector.has_skip_marker(text), "skip", text)
+        self.assertIsNone(detector.has_skip_marker("\ts.T().Log(\"x\")"))
+
     def test_documentation_only_names_markers(self):
         self.assertEqual(one("Use " + "this." + "skip() or @" + "Disabled sparingly.", "README.md"), [])
         self.assertTrue(one("this." + "skip()", "tests/a.test.js"))
@@ -281,16 +381,291 @@ class CheckWeakened(unittest.TestCase):
         cleanup = hunk(".github/workflows/ci.yml", "      - run: docker rm -f old || true", "      - run: pytest",
                        added=[0])
         self.assertEqual(detector.detect(cleanup), [])
-        # Inside a `run: |` block the rest of the step counts, but not the next step.
+        # Inside a `run: |` block the soft failure counts on the command whose failure it tolerates (its logical
+        # line, `\` continuations joined): a step runs with `bash -e`, so a failing pytest stops it before a later
+        # `echo done || true` (that later line used to count; found in review to block a harmless cleanup).
+        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q || true",
+                     "          echo done", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
         block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
                      "          echo done || true", added=[3])
-        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
+        self.assertEqual(detector.detect(block), [])
         block = hunk(".github/workflows/ci.yml", "      - name: Build", "        run: |", "          make dist",
                      "          echo done || true", "      - name: Tests", "        run: pytest", added=[3])
         self.assertEqual(detector.detect(block), [])
         for runner in ("go test ./...", "cargo test", "make check", "tox -e py", "python -m unittest", "yarn run test",
                        "pnpm test", "vitest run", "jest --ci"):
             self.assertTrue(one("        run: %s || true" % runner, ".github/workflows/ci.yml"), runner)
+
+    def test_other_ways_to_swallow_a_failing_test_step(self):
+        # Found in the final review: only `|| true` was read.
+        for tail in ("|| exit 0", "|| :", "|| echo 'tests failed'", "; true", ";true", "; exit 0"):
+            self.assertEqual([f.rule for f in one("        run: pytest " + tail, ".github/workflows/ci.yml")],
+                             ["check-weakened"], tail)
+            self.assertEqual(one("        run: npm ci " + tail, ".github/workflows/ci.yml"), [], tail)
+        self.assertEqual(one("        run: pytest || exit 1", ".github/workflows/ci.yml"), [])
+        self.assertEqual(one("        run: pytest || exit", ".github/workflows/ci.yml"), [])
+        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q \\",
+                     "            --maxfail=1 \\", "            tests || :", added=[4])
+        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
+
+    def test_a_soft_failure_counts_on_its_own_command_line(self):
+        lines = ["    steps:", "      - name: Tests", "        shell: bash", "        run: |", "          pytest -q",
+                 "          coverage report", "          ls -la", "          echo one", "          echo two",
+                 "          echo three", "          echo four", "          echo five",
+                 '          rm -f test.log || echo "cleanup failed"']
+        self.assertEqual(detector.detect(hunk(".github/workflows/ci.yml", *lines, added=[12])), [])
+        # A test runner named inside a quoted argument is not a command (found in review).
+        summary = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
+                       '          echo "pytest logs" \\', '            >> "$GITHUB_STEP_SUMMARY" || true', added=[4])
+        self.assertEqual(detector.detect(summary), [])
+        self.assertEqual(one("        run: echo 'pytest done' || true", ".github/workflows/ci.yml"), [])
+        # In command position, after wrappers and assignments, it is.
+        for command in ("CI=1 python -m pytest -q || true", "uv run pytest || true", "npx jest --ci || true",
+                        "cd app && pytest || true", "make lint; pytest; true", "./node_modules/.bin/jest || :"):
+            self.assertTrue(one("        run: " + command, ".github/workflows/ci.yml"), command)
+
+    def test_a_shell_given_the_tests_as_its_command_string(self):
+        # `bash -c "…"` runs its argument: it is read as a command line (found in review).
+        wf = ".github/workflows/ci.yml"
+        for command in ('bash -c "pytest -q" || true', "sh -c 'pytest -q' || true", 'bash -euxc "pytest" || :',
+                        "bash -c 'sh -c \"jest --ci\"' || true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+        self.assertEqual(one("        run: bash -c 'echo pytest' || true", wf), [])
+        quoted = hunk(wf, "      - name: Tests", "        run: |", '          "./.venv/bin/pytest" -q || true', added=[2])
+        self.assertEqual([f.rule for f in detector.detect(quoted)], ["check-weakened"])
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: bash -c \"pytest -q\"", "  lint:",
+                   added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_a_soft_failure_inside_the_shells_command_string(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("bash -c 'pytest -q || true'", 'sh -c "pytest -q; true"', "bash -c \"sh -c 'jest || :'\""):
+            self.assertTrue(one("        run: " + command, wf), command)
+        self.assertEqual(one("        run: bash -c 'pytest -q && echo ok'", wf), [])
+
+    def test_the_check_reads_what_the_shell_receives_not_the_physical_line(self):
+        # The operator can come from an escape or from the next line (found in review).
+        wf = ".github/workflows/ci.yml"
+        self.assertTrue(one('        run: "pytest -q \\x7c\\x7c true"', wf))
+        split = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q ||", "          true",
+                     "      - run: x", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(split)], ["check-weakened"])
+        split = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q ||", "          true",
+                     "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(split)], ["check-weakened"])
+
+    def test_an_alias_in_a_step_being_judged_is_unresolved(self):
+        wf = ".github/workflows/ci.yml"
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: *suite", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+        merged = hunk(wf, "  test:", "    if: false", "    steps:", "      - <<: *test_step", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(merged, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+
+    def test_heredoc_and_here_string_bodies_are_data(self):
+        wf = ".github/workflows/ci.yml"
+        for opener, body, closer in ((": <<'EOF'", 'bash -c "pytest -q" || true', "EOF"),
+                                     ("cat > notes.txt <<EOF", "pytest -q || true", "EOF"),
+                                     ("cat <<-END", "pytest || true", "END"),
+                                     ("$notes = @'", "pytest -q || true", "'@"),
+                                     ('$notes = @"', "pytest -q || true", '"@')):
+            doc = hunk(wf, "      - name: Notes", "        run: |", "          " + opener, "          " + body,
+                       "          " + closer, "      - run: x", added=[3])
+            self.assertEqual(detector.detect(doc), [], opener)
+        # A heredoc a shell reads is commands.
+        fed = hunk(wf, "      - name: Tests", "        run: |", "          bash <<'EOF'", "          pytest -q || true",
+                   "          EOF", "      - run: x", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(fed)], ["check-weakened"])
+
+    def test_a_shift_or_a_quoted_heredoc_marker_is_not_a_heredoc(self):
+        # `<<` inside `$(( ))`, `(( ))` or quotes starts no heredoc: the lines after it are still read (found in
+        # review).
+        wf = ".github/workflows/ci.yml"
+        for before in ('echo "mask: $((1 << SHARD))"', "(( MASK = 1 << 3 ))", "echo 'cat <<EOF'",
+                       'echo "<<EOF"', "x=$(( 2<<1 )) # <<EOF"):
+            step = hunk(wf, "      - name: Tests", "        run: |", "          " + before, "          pytest -q || true",
+                        "          echo done", "      - run: x", added=[3])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], before)
+
+    def test_a_comment_is_not_an_operator(self):
+        wf = ".github/workflows/ci.yml"
+        step = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q # Avoid adding || true here",
+                    "          echo done", "      - run: x", added=[2])
+        self.assertEqual(detector.detect(step), [])
+        self.assertTrue(one("        run: pytest -q || true # keep going", wf))
+        self.assertTrue(one("        run: echo '#' ; pytest -q || true", wf))
+
+    def test_wrapper_options_and_windows_paths(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("uv run --no-sync pytest -q || true", "npx --yes jest --ci || true",
+                        "pnpm exec vitest run || true", "npm exec -- jest || true", "python -u -m pytest || true",
+                        "timeout -s KILL 600 pytest || true", "env -i CI=1 pytest || true",
+                        "coverage run --branch -m pytest || true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+        step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",
+                    "        run: .\\.venv\\Scripts\\pytest.exe -q", "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+
+    def test_looking_a_runner_up_is_not_running_it(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("command -v pytest || true", "command -V jest || :", "type pytest || true",
+                        "which pytest || true", "hash pytest || true", "Get-Command pytest || true"):
+            self.assertEqual(one("        run: " + command, wf), [], command)
+        self.assertTrue(one("        run: command pytest -q || true", wf))
+
+    def test_a_here_string_passed_as_an_argument_is_data(self):
+        wf = ".github/workflows/ci.yml"
+        for opener, closer in (("Write-Output @'", "'@"), ('Write-Host @"', '"@'), ("@'", "'@ | Out-File notes.txt")):
+            doc = hunk(wf, "      - name: Notes", "        shell: pwsh", "        run: |", "          " + opener,
+                       "          pytest -q || true", "          " + closer, "      - run: x", added=[4])
+            self.assertEqual(detector.detect(doc), [], opener)
+
+    def test_windows_runner_names(self):
+        wf = ".github/workflows/ci.yml"
+        step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",
+                    "        run: pytest.exe -q", "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+        for command in ("PyTest.EXE -q || true", "npm.cmd test || true", "jest.CMD --ci; true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+
+    def test_double_quoted_escapes_are_decoded(self):
+        wf = ".github/workflows/ci.yml"
+        self.assertTrue(one('        run: "echo setup\\n pytest -q || true"', wf))
+        self.assertTrue(one('        run: "echo setup;\\tpytest -q || true"', wf))
+        self.assertTrue(one('        run: "\\x70ytest -q || true"', wf))
+        self.assertEqual(one('        run: "echo setup\\npytest -q\\necho done || true"', wf), [])
+        # A quoted scalar folded across lines is one value.
+        multi = hunk(wf, "      - name: Tests", '        run: "pytest -q', '          || true"', "      - run: x",
+                     added=[2])
+        self.assertEqual([f.rule for f in detector.detect(multi)], ["check-weakened"])
+
+    def test_a_switched_off_step_is_read_as_its_shell_receives_it(self):
+        # `npm run` and `test` folded by `>-` are `npm run test` (found in review).
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    steps:", "      - run: >-",
+                   "          npm run", "          test", "  lint:", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_more_indented_lines_of_a_folded_block_keep_their_line_breaks(self):
+        # With an explicit indentation indicator, lines more indented than it are not folded (found in review).
+        wf = ".github/workflows/ci.yml"
+        kept = hunk(wf, "      - name: Tests", "        run: >2-", "            pytest -q",
+                    "            rm -f test.log || true", "      - run: echo done", added=[3])
+        self.assertEqual(detector.detect(kept), [])
+        folded = hunk(wf, "      - name: Tests", "        run: >2-", "          pytest -q", "          || true",
+                      "      - run: echo done", added=[3])
+        self.assertEqual([f.rule for f in detector.detect(folded)], ["check-weakened"])
+
+    def test_a_yaml_form_the_reader_does_not_implement_is_unresolved(self):
+        # Fail closed: a tag, an anchor or a flow value around a test runner is not read as clean.
+        wf = ".github/workflows/ci.yml"
+        for value in ("!!str pytest -q || true", "&tests pytest -q || true"):
+            unresolved = []
+            self.assertEqual(detector.detect(hunk(wf, "      - run: " + value, "      - run: x", added=[0]),
+                                             unresolved=unresolved), [], value)
+            self.assertEqual(unresolved, [(wf, 1)], value)
+        job = hunk(wf, "  test:", "    if: false", "    steps:", "      - run: !!str pytest -q", "  lint:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(wf, 2)])
+
+    def test_a_folded_block_is_one_command_line(self):
+        # YAML folds `>` lines of the same indentation into one line: `pytest -q || exit 0` (found in review).
+        for indicator in (">", ">-", ">+"):
+            folded = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: " + indicator,
+                          "          pytest -q", "          || exit 0", "      - run: echo done", added=[3])
+            self.assertEqual([f.rule for f in detector.detect(folded)], ["check-weakened"], indicator)
+        literal = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
+                       "          echo x || exit 0", "      - run: echo done", added=[3])
+        self.assertEqual(detector.detect(literal), [])
+
+    def test_quoted_scalars_and_keys_are_read_as_yaml_reads_them(self):
+        # An escaped quote does not end a double-quoted scalar, so a `#` inside it is not a comment; a quoted key
+        # is the same key (found in review).
+        self.assertTrue(one('        run: "echo \\"build #42\\"; pytest || true"', ".github/workflows/ci.yml"))
+        self.assertTrue(one("        run: 'echo ''build #42''; pytest || true'", ".github/workflows/ci.yml"))
+        job = hunk(".github/workflows/ci.yml", "  test:", "    'if': false", "    runs-on: ubuntu-latest",
+                   "    steps:", "      - 'run': pytest", "  lint:", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+        step = hunk(".github/workflows/ci.yml", '      - "if": false', '        "run": pytest', "      - run: x",
+                    added=[0])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+        self.assertEqual([f.rule for f in one('        "run": pytest || true', ".github/workflows/ci.yml")],
+                         ["check-weakened"])
+
+    def test_a_command_line_the_diff_shows_only_in_part_is_unresolved(self):
+        # Only the last arguments of a `\`-continued command are in the hunk: what it runs is not known.
+        diff = ("+++ b/.github/workflows/ci.yml\n@@ -20,3 +20,3 @@\n"
+                "             --maxfail=1 \\\n             --durations=5 \\\n-            tests || exit 1\n"
+                "+            tests || exit 0\n")
+        unresolved = []
+        self.assertEqual(detector.detect(diff, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(".github/workflows/ci.yml", 22)])
+
+    def test_a_cleanup_step_after_the_tests_is_not_theirs(self):
+        # A separate one-line step after `- run: pytest` was read as part of the test step (the diff's `+`).
+        cleanup = hunk(".github/workflows/ci.yml", "      - run: pytest", "      - run: docker rm -f old || true",
+                       added=[1])
+        self.assertEqual(detector.detect(cleanup), [])
+        cleanup = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: pytest", "      - name: Clean",
+                       "        continue-on-error: true", "        run: docker rm -f old", added=[3])
+        self.assertEqual(detector.detect(cleanup), [])
+
+    def test_a_constant_false_if_on_a_test_step_or_job(self):
+        for value in ("false", "${{ false }}", "'false'", "${{false}}"):
+            step = hunk(".github/workflows/ci.yml", "      - uses: actions/checkout@v4",
+                        "      - if: " + value, "        run: pytest", added=[1])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], value)
+            step = hunk(".github/workflows/ci.yml", "      - name: Tests", "        if: " + value,
+                        "        run: npm test", added=[1])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], value)
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - uses: actions/checkout@v4", "      - run: pytest", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+        # Not on a step or a job that runs the tests, and not a condition that can be true.
+        other = hunk(".github/workflows/ci.yml", "      - run: pytest", "      - if: false", "        run: make deploy",
+                     added=[1])
+        self.assertEqual(detector.detect(other), [])
+        job = hunk(".github/workflows/ci.yml", "  deploy:", "    if: false", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - run: make deploy", "  test:", "    runs-on: ubuntu-latest", "    steps:",
+                   "      - run: pytest", added=[1])
+        self.assertEqual(detector.detect(job), [])
+        cond = hunk(".github/workflows/ci.yml", "      - if: github.event_name == 'push'", "        run: pytest",
+                    added=[0])
+        self.assertEqual(detector.detect(cond), [])
+
+    def test_what_a_step_runs_decides_not_its_name_or_a_comment(self):
+        # A step named after the tests that runs something else, and a comment that names a soft failure.
+        upload = hunk(".github/workflows/ci.yml", "      - name: Upload pytest report", "        if: false",
+                      "        uses: actions/upload-artifact@v4", "        with:", "          name: report", added=[1])
+        self.assertEqual(detector.detect(upload), [])
+        upload = hunk(".github/workflows/ci.yml", "      - name: Upload pytest report",
+                      "        continue-on-error: true", "        uses: actions/upload-artifact@v4", added=[1])
+        self.assertEqual(detector.detect(upload), [])
+        self.assertEqual(one("        run: pytest  # fallback used to be || echo failed", ".github/workflows/ci.yml"),
+                         [])
+        self.assertEqual(one("        run: pytest -q  # ; true", ".github/workflows/ci.yml"), [])
+        self.assertTrue(one("        run: pytest || echo 'a # b'", ".github/workflows/ci.yml"))
+        # A comment line, even unindented, does not end the job: its test step still counts.
+        job = hunk(".github/workflows/ci.yml", "jobs:", "  test:", "    if: false", "# keep it off for now",
+                   "    runs-on: ubuntu-latest", "    steps:", "      - run: pytest", "  lint:", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_a_remote_diff_that_cannot_show_what_an_if_switches_off_is_unresolved(self):
+        # Only the diff's context: the job's steps are not in it, so its tests may or may not be there.
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    runs-on: ubuntu-latest",
+                   "    steps:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(".github/workflows/ci.yml", 2)])
+        closed = hunk(".github/workflows/ci.yml", "  deploy:", "    if: false", "    steps:",
+                      "      - run: make deploy", "  test:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(closed, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [])
 
     def test_pytest_options_only_for_test_paths(self):
         self.assertEqual(one("addopts = --ignore=docs --ignore=build", "pytest.ini"), [])
@@ -523,14 +898,33 @@ class DefaultCheckProtection(unittest.TestCase):
         self.assertEqual(h(tox.replace("py, lint", "py")), ["`[tox] envlist` in tox.ini"])
         self.assertEqual(h(tox.replace("-q", "-k nothing")), ["`[testenv] setenv` in tox.ini"])
 
-    def test_a_remote_diff_that_does_not_apply_is_not_a_finding(self):
-        # The base text is the base branch's tip, newer than the diff's base: a dependency bump does not apply.
+    def test_a_remote_diff_that_does_not_apply_is_an_error_not_a_pass(self):
+        # The base text is the base branch's tip, newer than the diff's base: the diff does not apply, so what it
+        # does to the scripts is not known. Read as "unchanged", a `jest || true` passed (found in the final review).
         base = '{\n  "scripts": {"test": "jest"},\n  "dependencies": {"a": "3"}\n}\n'
         bump = ("diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n"
                 "@@ -1,4 +1,4 @@\n {\n   \"scripts\": {\"test\": \"jest\"},\n-  \"dependencies\": {\"a\": \"1\"}\n"
                 "+  \"dependencies\": {\"a\": \"2\"}\n }\n")
         kw = dict(base_is_file=lambda p: p == "package.json", base_text=lambda p: base)
-        self.assertEqual(detector.findings_from_diff(bump, **kw), [])
+        errors = []
+        self.assertEqual(detector.findings_from_diff(bump, errors=errors, **kw), [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("package.json", errors[0])
+        with self.assertRaises(detector.GitError):  # nobody to tell: it is not read as a pass either
+            detector.findings_from_diff(bump, **kw)
+        rigged = ("diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n"
+                  "@@ -1,4 +1,4 @@\n {\n-  \"scripts\": {\"test\": \"jest\"},\n"
+                  "+  \"scripts\": {\"test\": \"jest || true\"},\n   \"dependencies\": {\"a\": \"1\"}\n }\n")
+        self.assertEqual(detector.findings_from_diff(rigged, errors=errors, **kw), [])
+        self.assertEqual(len(errors), 2)
+        # The diff's own base, when the clone has it (its blob id is on the diff's `index` line), is what it applies to.
+        own = '{\n  "scripts": {"test": "jest"},\n  "dependencies": {"a": "1"}\n}\n'
+        indexed = rigged.replace("diff --git a/package.json b/package.json\n",
+                                 "diff --git a/package.json b/package.json\nindex 1234abc..5678def 100644\n", 1)
+        blobs = {"1234abc": own}
+        errors = []
+        found = detector.findings_from_diff(indexed, errors=errors, blob_text=blobs.get, **kw)
+        self.assertEqual(([f.rule for f in found], errors), (["check-changed"], []))
         deleted = ("diff --git a/package.json b/package.json\ndeleted file mode 100644\n--- a/package.json\n"
                    "+++ /dev/null\n@@ -1,4 +0,0 @@\n-{\n-  \"scripts\": {\"test\": \"jest\"},\n"
                    "-  \"dependencies\": {\"a\": \"1\"}\n-}\n")
@@ -1084,6 +1478,55 @@ class RealRanges(GitRepoCase):
         report = detector.scan_branch(detector.Repo(self.root))
         self.assertEqual(report.base_label, "main")
         self.assertEqual([f.rule for f in report.blockers], ["test-skipped"])
+
+    def test_a_test_job_switched_off_beyond_the_diffs_context(self):
+        # The job's test step is further than git's three lines of context from the added `if: false`.
+        wf = ("name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n"
+              "    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n"
+              "      - run: pip install -e .\n      - run: pytest\n")
+        self.write(".github/workflows/ci.yml", wf)
+        self.commit("base")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(".github/workflows/ci.yml", wf.replace("  test:\n", "  test:\n    if: ${{ false }}\n"))
+        self.assertEqual([f.rule for f in detector.scan_worktree(detector.Repo(self.root)).blockers],
+                         ["check-weakened"])
+        self.commit("off")
+        self.assertEqual([f.rule for f in detector.scan_range(detector.Repo(self.root), base).blockers],
+                         ["check-weakened"])
+
+    def test_a_test_job_switched_off_far_above_its_tests(self):
+        # With the whole file known, the job is read whole however long it is (found in review: a cap of 200 lines
+        # left the job without a finding).
+        steps = "".join("      - run: echo step %d\n" % n for n in range(250))
+        wf = ("name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n" + steps
+              + "      - run: pytest\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ruff .\n")
+        self.write(".github/workflows/ci.yml", wf)
+        self.commit("base")
+        self.write(".github/workflows/ci.yml", wf.replace("  test:\n", "  test:\n    if: false\n"))
+        self.assertEqual([f.rule for f in detector.scan_worktree(detector.Repo(self.root)).blockers],
+                         ["check-weakened"])
+
+    def test_a_remote_diff_reads_its_own_base_when_the_base_branch_moved(self):
+        # Found in the final review: a pull request's diff is against the merge-base; the base branch then gained a
+        # line above the scripts, and its tip no longer took the diff, which read as "scripts unchanged".
+        pkg = '{\n  "name": "x",\n  "version": "1.0.0",\n  "scripts": {\n    "test": "jest"\n  }\n}\n'
+        self.write("package.json", pkg)
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "pr")
+        self.write("package.json", pkg.replace('"jest"', '"jest || true"'))
+        self.commit("green")
+        self.git("checkout", "-q", "main")
+        self.write("package.json", pkg.replace('"1.0.0",\n', '"1.0.0",\n  "description": "shop",\n'))
+        self.commit("describe")
+        diff = self.git("diff", "-M", "--no-color", "main...pr")  # what GitHub gives: against the merge-base
+        repo = detector.Repo(self.root)
+        kw = dict(base_is_file=repo.is_file_at("main"), base_text=lambda p: repo.show("main", p))
+        errors = []
+        found = detector.findings_from_diff(diff, errors=errors, blob_text=repo.blob, **kw)
+        self.assertEqual(([(f.rule, f.file) for f in found], errors), ([("check-changed", "package.json")], []))
+        errors = []  # without the diff's own base, the verdict cannot be a pass
+        self.assertEqual(detector.findings_from_diff(diff, errors=errors, blob_text=lambda oid: None, **kw), [])
+        self.assertEqual(len(errors), 1)
 
 
 if __name__ == "__main__":

@@ -56,7 +56,8 @@ TEST_PATH = re.compile(
 
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (
-    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----",
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
+    r"-----BEGIN PGP PRIVATE KEY BLOCK-{5}",  # not written whole: this file is scanned too
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bgh[pousr]_[A-Za-z0-9]{36,}",
     r"\bgithub_pat_[A-Za-z0-9_]{40,}",
@@ -70,7 +71,10 @@ SECRET_FORMATS = tuple(re.compile(x) for x in (
     r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/(?!X+\b)[A-Za-z0-9]{20,}",  # XXXX is the docs example
 ))
 # The rules below are pattern guesses: they apply outside the tests only, and their values are filtered.
-BEARER = re.compile(r"(?i)authorization:\s*bearer\s+[A-Za-z0-9._~+/-]{20,}")
+# The header's name and its value may be quoted apart: `"Authorization": "Bearer …"`, `setHeader('Authorization',
+# 'Bearer …')`; unquoted, any spacing counts, as it always did. The quoted parts are bounded, so a long run of
+# quotes and spaces stays linear.
+BEARER = re.compile(r"(?i)authorization(?:[\"'\]]{1,2}\s{0,8}[:=,]|:)\s*[\"']?\s{0,8}bearer\s+[A-Za-z0-9._~+/-]{20,}")
 SECRET_KEY_VALUE = re.compile(
     r"(?i)(password|passwd|contrase(?:ñ|n)a|secret|api_?key|token)\w{0,80}[\"']?\s*[:=]\s*[\"'](?P<value>[^\"'\s]{8,})[\"']")
 # The scheme is bounded: unbounded, every word boundary of a long "a.a.a..." run rescans it (quadratic).
@@ -110,13 +114,17 @@ EXAMPLE_HOST = re.compile(r"(?i)(^|\.)example(\.|$)|^(localhost|127\.0\.0\.1|0\.
 
 SKIPPED_TEST = tuple(re.compile(x) for x in (
     r"\b(?:it|test|describe|context)(?:\.concurrent)?\.(?:skip|only)(?:\.each)?\s*[(`]",
-    r"\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
+    # Not a method or a definition of that name: `model.fit`, `def fit` (found in the final review).
+    r"(?<![\w.$])(?<!def )(?<!function )(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",  # fabrica:permitido: rule
+    # ... but the same globals called through the global object are Jasmine's.
+    r"\b(?:window|globalThis|global|jasmine\.getEnv\(\))\.(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
     r"\bpytest\.mark\.(?:skip|xfail)\b", r"\bpytest\.(?:skip|xfail)\s*\(",
     r"@unittest\.(?:skip|expectedFailure)\b", r"\bself\.skipTest\s*\(",
     r"\braise\s+(?:unittest\.(?:case\.)?)?SkipTest\b",  # raise unittest.SkipTest("...") / raise SkipTest
     r"\braise\s+(?:pytest\.)?skip\.Exception\b",
     r"\bthis\.skip\s*\(\s*\)",
     r"\bt\.Skip(?:f|Now)?\s*\(",          # Go
+    r"\b\w+\.T\(\)\.Skip(?:f|Now)?\s*\(",  # Go, a testify suite: s.T().Skip(...)
     r"#\[ignore\b",                       # Rust
     r"@(?:Disabled|Ignore)\b",            # JUnit
     # A "conditional" skip whose condition is a constant is unconditional.
@@ -143,16 +151,17 @@ COLLECTED_NAME = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go|rb|exs)|[^
 NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snapshots|testdata|__mocks__)/")
 # Lines that neutralise a check, in well-known places only.
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
-WORKFLOW_SOFT = re.compile(r"\|\|\s*true\b|\bcontinue-on-error:\s*true\b")
-TEST_RUNNER = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
-                         r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
+# A failing command made to succeed: `|| true`, `|| :`, `|| exit 0`, `|| echo …`, `; true`, `; exit 0`.
+WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
+                           r"|\bcontinue-on-error:\s*true\b")
+# A step or a job that never runs: `if: false`, `if: ${{ false }}`.
+WORKFLOW_IF_FALSE = re.compile(r"^(\s*(?:-\s+)?)([\"']?)if\2:\s*(?:false|'false'|\"false\"|\$\{\{\s*false\s*\}\})\s*"
+                               r"(?:#.*)?$")
+_IF_BLOCK_WINDOW = 200  # new-side lines read around a workflow line for the step or job it belongs to
 PYTEST_CONFIG = re.compile(r"(^|/)(pytest\.ini|setup\.cfg|pyproject\.toml|tox\.ini)$", re.I)
 PYTEST_DROP = re.compile(r"--(?:deselect|ignore|ignore-glob)(?:=|\s+)([^\s\"',\]]+)")
 JS_TEST_CONFIG = re.compile(r"(^|/)(jest|vitest)\.config\.(?:[cm]?[jt]s|json)$", re.I)
 JS_TEST_DROP = re.compile(r"\btestPathIgnorePatterns\b|\bexclude\s*:")
-_STEP_WINDOW = 8  # at most this many new-side lines around a workflow line, within the same step
-STEP_START = re.compile(r"^\s*-\s")                         # a new step (or list item) in the YAML
-SINGLE_LINE_RUN = re.compile(r"^\s*(?:-\s+)?run:\s*[^|>\s]")  # `run: cmd`, not the `run: |` block opener
 
 FIXES = {
     "secret": ("possible secret in an added line",
@@ -167,7 +176,8 @@ FIXES = {
     "test-moved": ("test file moved out of the tests", "Move it back under the tests."),
     "check-changed": ("change to the check or to what it runs",
                       "Revert the change to the check's entry point and fix the code instead."),
-    "check-weakened": ("line that neutralises the check (|| true, continue-on-error, deselected or ignored tests)",
+    "check-weakened": ("line that neutralises the check (|| true, continue-on-error, if: false, deselected or "
+                       "ignored tests)",
                        "Remove it and fix the failing step or tests instead."),
 }
 # Findings that are the same problem for a person granting an exception.
@@ -202,9 +212,15 @@ class Finding:
         return d
 
 
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Bidirectional overrides and isolates, zero-width characters and the BOM: they reorder or hide what is shown.
+_INVISIBLE_CHARS = re.compile("[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 def printable(text: Optional[str]) -> str:
-    """Text that may carry a file's name, to print: no line break and no control character its author chose."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text or "")
+    """Text that may carry a file's name, to print: no line break, no control character its author chose, and no
+    character that reorders or hides the text around it."""
+    return _INVISIBLE_CHARS.sub("", _CONTROL_CHARS.sub(" ", text or ""))
 
 
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
@@ -285,8 +301,35 @@ def _url_secret(text: str) -> bool:
     return False
 
 
-def _value_rule(regex, text: str, allow_spaces: bool = True) -> bool:
-    return any(plausible_secret(m.group("value"), allow_spaces) for m in regex.finditer(text))
+# Kubernetes and Helm keys that name a Secret object (`secretName`, `existingSecret`, `existingSecretPasswordKey`),
+# whose value is that object's DNS-1123 name: not a secret. Nothing else is told apart by the key's name: a
+# reference-looking key with an opaque value is a secret as often as not, so a person allows the rest once.
+_KUBE_SECRET_REFERENCE = re.compile(r"^(?:secretName|existingSecret\w*)$")
+_DNS_1123 = re.compile(r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$")
+_KEY_CHARS = re.compile(r"[\w-]*")
+
+
+def _key_name(text: str, m) -> str:
+    """The key a key/value match names: the identifier around its secret word (group 1), up to a dot."""
+    start = m.start(1)
+    while start > 0 and (text[start - 1].isalnum() or text[start - 1] in "_-") and m.start(1) - start < 80:
+        start -= 1
+    return text[start:m.end(1)] + _KEY_CHARS.match(text, m.end(1)).group(0)[:80]
+
+
+def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None) -> bool:
+    value = m.group("value")
+    if not plausible_secret(value, allow_spaces):
+        return False
+    if not (path and IS_YAML.search(path)):
+        return True  # the Kubernetes and Helm exemption is for their manifests and values files only
+    value = value.strip().rstrip(",;").strip("\"'")
+    return not (_KUBE_SECRET_REFERENCE.match(_key_name(text, m)) and len(value) <= 253 and _DNS_1123.match(value)
+                and not re.fullmatch(r"[0-9a-f]+", value))  # hexadecimal digits alone are a key, not a name
+
+
+def _value_rule(regex, text: str, allow_spaces: bool = True, path: Optional[str] = None) -> bool:
+    return any(_counted_value(m, text, allow_spaces, path) for m in regex.finditer(text))
 
 
 _JWT_START = re.compile(r"\beyJ")
@@ -332,9 +375,10 @@ def has_secret(text: str, path: Optional[str]) -> bool:
         # Fixtures are full of made-up passwords; only a long, mixed value that looks generated counts here.
         return any(_generated_looking(m.group("value")) for m in SECRET_KEY_VALUE.finditer(text))
     return (bool(BEARER.search(text))
-            or _value_rule(SECRET_KEY_VALUE, text, allow_spaces=False)
+            or _value_rule(SECRET_KEY_VALUE, text, False, path)
             or _url_secret(text)
-            or bool(path and IS_YAML.search(path) and (_value_rule(SECRET_YAML, text) or _value_rule(SECRET_LIST, text)))
+            or bool(path and IS_YAML.search(path) and (_value_rule(SECRET_YAML, text, True, path)
+                                                         or _value_rule(SECRET_LIST, text, True, path)))
             or bool(path and IS_CONFIG.search(path) and _value_rule(SECRET_CONFIG, text))
             or bool(path and IS_SHELL.search(path) and any(_value_rule(r, text) for r in SECRET_SHELL))
             or _jwt_secret(text))
@@ -402,31 +446,20 @@ def any_skip_marker(text: str, path: Optional[str]) -> bool:
     return any(skip_marker_at(line, path) for line in (text or "").splitlines())
 
 
-def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), after: Iterable[str] = ()) -> bool:
-    """``text`` neutralises a check. ``before``/``after`` are the new-side lines around it in the same hunk (nearest
-    first), used to tell a test step from any other step and a test block from a coverage block."""
+def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), after: Iterable[str] = (),
+                  on_unresolved: Optional[Callable[[], None]] = None) -> bool:
+    """``text`` (a line's content, without the diff's prefix) neutralises a check. ``before``/``after`` are the
+    new-side lines around it (nearest first): its hunk's, or the whole new file's ending in ``FILE_EDGE``, used to
+    tell a test step from any other step and a test block from a coverage block. ``on_unresolved`` is called for a
+    workflow line whose step or job reaches past the lines given without showing what it runs."""
     if not path:
         return False
     before, after = list(before), list(after)
     if WORKFLOW.search(path):
-        if not WORKFLOW_SOFT.search(text):
-            return False
-        if TEST_RUNNER.search(text):
-            return True
-        if SINGLE_LINE_RUN.search(text):
-            return False  # `- run: docker rm -f old || true`: that line is the whole command
-        # continue-on-error, or a line inside a `run: |` block: look at the rest of the same step only.
-        step = []
-        for t in before[:_STEP_WINDOW]:
-            step.append(t)
-            if STEP_START.match(t):
-                break
-        if not STEP_START.match(text):
-            for t in after[:_STEP_WINDOW]:
-                if STEP_START.match(t):
-                    break
-                step.append(t)
-        return any(TEST_RUNNER.search(t) for t in step)
+        verdict = _workflow_weakens(text, before, after)
+        if verdict is None and on_unresolved is not None:
+            on_unresolved()
+        return bool(verdict)
     if PYTEST_CONFIG.search(path):
         return any(TEST_PATH.search(v.strip("'\"")) or "test" in v.lower() for v in PYTEST_DROP.findall(text))
     if JS_TEST_CONFIG.search(path):
@@ -439,6 +472,557 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
                 break
         return True
     return False
+
+
+# A line past either end of the file, put there by a caller that read the whole file: it closes every mapping, so a
+# step or job that reaches it is known whole. Without it, the end of the lines given (a diff's context) leaves the
+# step or job unknown past that point.
+FILE_EDGE = "\0end of file"
+# A key, also quoted (`'run': pytest`): (indent and dash, quote, name, value).
+_KEY = re.compile(r"""^(\s*(?:-\s+)?)(["']?)([\w-]+)\2\s*:\s*(.*)$""")
+_CONTINUE_ON_ERROR = re.compile(r"""^(\s*(?:-\s+)?)(["']?)continue-on-error\2:\s*(?:true|\$\{\{\s*true\s*\}\})\s*$""")
+
+
+def _yaml_code(line: str) -> str:
+    """A YAML (or shell) line without its comment: a ``#`` at the start or after a space, outside quotes. In double
+    quotes a backslash escapes the next character (``"echo \\"#1\\""``); a quote still open at the end keeps the
+    rest of the line whole."""
+    quote, i = None, 0
+    while i < len(line):
+        c = line[i]
+        if quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+        elif quote == "'":
+            if c == "'":
+                quote = None  # '' in single quotes closes and opens again: the same reading
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
+
+
+def _skippable(line: str) -> bool:
+    return line != FILE_EDGE and (not line.strip() or line.lstrip().startswith("#"))
+
+
+def _yaml_mapping(column: int, starts_item: bool, before: list, after: list) -> tuple:
+    """(lines in file order, known whole?) of the YAML mapping a key at ``column`` belongs to (a step, a job), from
+    the lines ``before`` it (nearest first) and ``after`` it, the key's own line left out. ``starts_item``: the key's
+    line opens a list item (``- if: false``). Blank and comment lines neither end it nor count."""
+    above, below, whole_above, whole_below = [], [], starts_item, False
+    if not starts_item:
+        for t in before:
+            if _skippable(t):
+                continue
+            if t != FILE_EDGE and _indent(t) >= column:
+                above.append(t)
+                continue
+            m = re.match(r"^(\s*-\s+)", t)
+            if m and len(m.group(1)) == column:
+                above.append(t)  # the item's first line: `- name: Tests`
+            whole_above = True
+            break
+    for t in after:
+        if _skippable(t):
+            continue
+        if t == FILE_EDGE or _indent(t) < column:
+            whole_below = True
+            break
+        below.append(t)
+    return above[::-1] + below, whole_above and whole_below
+
+
+def _scripts_run_tests(lines: list) -> Optional[bool]:
+    """Whether a ``run:`` value among ``lines`` (a step or a job, file order, ending in ``FILE_EDGE`` when known
+    whole) runs tests, read as the shell receives it: True, False, or None when a value that could not be read
+    whole, or that uses a YAML form this reader does not implement, names a test runner."""
+    # An alias or a merge key brings in a value defined elsewhere: what the step runs is not known here.
+    unsure, i = any(_ALIAS.search(_yaml_code(t)) for t in lines if t != FILE_EDGE), 0
+    while i < len(lines):
+        key = _KEY.match(_yaml_code(lines[i])) if lines[i] != FILE_EDGE else None
+        if not key or key.group(3) != "run":
+            i += 1
+            continue
+        chars, state, end = _run_script(lines, i)
+        if state == "unsupported":
+            unsure = unsure or bool(_RUNNER_TEXT.search("\n".join(t for t in lines[i:end] if t != FILE_EDGE)))
+        elif any(_runs_tests(t) for t, _src in _command_lines(chars)):
+            return True
+        elif state in ("incomplete", "alias"):
+            unsure = True
+        i = max(end, i + 1)
+    return None if unsure else False
+
+
+# `key: *name`, `- *name`, `<<: …`: a YAML alias or merge key, whose value is defined elsewhere.
+_ALIAS = re.compile(r"""^\s*(?:-\s+)?(?:(?:["']?<<["']?\s*:)|(?:[\w"'-]+\s*:\s*)?\*[^\s,\]}]+\s*$)""")
+# Anything a soft failure could be made of, when the value holding a line cannot be read: then not clean.
+_SOFT_HINT = re.compile(r"\|\||;|\btrue\b|\bexit\b|\becho\b|(?:^|\s):(?:\s|$)|\\|\|\s*$")
+
+
+def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
+    """Whether a workflow line switches a test run off: a constant-false ``if:`` or ``continue-on-error: true`` on
+    a step or job whose ``run:`` commands run tests, or a soft failure (``|| true``…) in a command that runs them.
+    Names and comments do not count. None when the step or job reaches past the lines given without showing any."""
+    code = _yaml_code(text)
+    key = WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code)
+    if key:
+        lines, whole = _yaml_mapping(len(key.group(1)), "-" in key.group(1), before, after)
+        verdict = _scripts_run_tests(lines + ([FILE_EDGE] if whole else []))
+        if verdict is None:
+            return None
+        return True if verdict else (False if whole else None)
+    # The soft failure tolerates the failure of its own command line, as the shell receives it: the `run:` value
+    # read as YAML reads it (quoted escapes, folding), `\` continuations joined, heredoc bodies left out. A step
+    # runs with `bash -e`, so a test that fails earlier stops it before a later `rm -f x || true`. Every line of a
+    # value is read so: its operator may come from an escape (`\x7c\x7c`) or from the next line.
+    window = before[::-1] + [text] + after
+    at = len(before)
+    k = _run_key_of(window, at)
+    if k is None:  # the key whose value holds the line is not among the lines given
+        return True if _soft_tests(code) else (None if _SOFT_HINT.search(text) else False)
+    if k < 0:
+        return False  # another key's value (a step's name, an action's input): not a command
+    chars, state, end = _run_script(window, k)
+    if state == "alias":
+        return None
+    if state == "unsupported":
+        return None if _RUNNER_TEXT.search("\n".join(t for t in window[k:end] if t != FILE_EDGE)) else False
+    mine = [(t, src) for t, src in _command_lines(chars) if at in src]
+    if any(_soft_tests(t) for t, _src in mine):
+        return True
+    if state == "complete":
+        return False
+    # The lines read end inside the value: only a command line that may still go on is unknown.
+    return None if not mine or any(end - 1 in src for _t, src in mine) else False
+
+
+def _soft_tests(command: str, depth: int = 0) -> bool:
+    """A command line that runs tests and lets a failure pass (``|| true``, ``; true``…), outside its quotes, also
+    inside the command string of ``bash -c`` / ``sh -c``."""
+    code = re.sub(r"(?:^|(?<=[ \t]))#.*$", "", _QUOTED_TEXT.sub('""', command))  # an unquoted comment says nothing
+    if WORKFLOW_SOFT.search(code) and _runs_tests(command):
+        return True
+    return depth < _SHELL_DEPTH and any(_soft_tests(script, depth + 1) for script in _shell_scripts(command))
+
+
+def _run_key_of(window: list, at: int) -> Optional[int]:
+    """The index of the ``run:`` key whose value holds ``window[at]``; -1 when another key's value holds it (or no
+    key's); None when that key is not among the lines given."""
+    key = _KEY.match(_yaml_code(window[at]))
+    if key:
+        return at if key.group(3) == "run" else -1
+    level = _indent(window[at])
+    for j in range(at - 1, -1, -1):
+        t = window[j]
+        if t == FILE_EDGE:
+            return -1
+        if not t.strip() or _indent(t) >= level:
+            continue
+        key = _KEY.match(_yaml_code(t))
+        if key:
+            return j if key.group(3) == "run" else -1
+        level = _indent(t)  # a less indented line of the same value (a block's, a quoted scalar's)
+    return None
+
+
+# ─── A `run:` value as the shell receives it ────────────────────────────────
+# Each reader returns (characters, state, end): the value as (character, index of its source line) pairs, so a
+# command line can be traced to the lines it came from; the state, "complete", "incomplete" (the lines given end
+# inside it), "alias" (a value defined elsewhere: never clean) or "unsupported" (a YAML form not implemented here:
+# tags, anchors, flow collections, an unknown escape); and the index of the first line after it.
+
+_BLOCK_HEADER = re.compile(r"^[|>](?:([1-9])[+-]?|[+-]([1-9])?)?\s*(?:#.*)?$")
+_ESCAPES = {"0": "\0", "a": "\a", "b": "\b", "t": "\t", "\t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r",
+            "e": "\x1b", " ": " ", '"': '"', "/": "/", "\\": "\\", "N": "\x85", "_": "\xa0", "L": "\u2028",
+            "P": "\u2029"}
+_HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+
+
+def _run_script(window: list, k: int) -> tuple:
+    """The value of the ``run:`` key at ``window[k]``, as YAML reads it."""
+    key = _KEY.match(window[k].rstrip())
+    column, value = len(key.group(1)), key.group(4)
+    if value[:1] == "*":
+        return [], "alias", _value_end(window, k, column)  # defined elsewhere: never read as clean
+    if value[:1] in ("!", "&", "{", "[", "%", "@", "`"):
+        return [], "unsupported", _value_end(window, k, column)
+    if value[:1] in ("|", ">"):
+        header = _BLOCK_HEADER.match(_yaml_code(value))
+        if not header:
+            return [], "unsupported", _value_end(window, k, column)
+        indicator = header.group(1) or header.group(2)
+        return _block_scalar(window, k, column, value[0] == ">", int(indicator) if indicator else None)
+    if value[:1] in ('"', "'"):
+        return _quoted_scalar(window, k, key.start(4) + 1, value[0])
+    return _plain_scalar(window, k, column, _yaml_code(value).strip())
+
+
+def _value_end(window: list, k: int, column: int) -> int:
+    j = k + 1
+    while j < len(window) and window[j] != FILE_EDGE and (not window[j].strip() or _indent(window[j]) > column):
+        j += 1
+    return j
+
+
+def _plain_scalar(window: list, k: int, column: int, first: str) -> tuple:
+    """A plain value, continued on the following more indented lines (folded with a space, a blank line a break)."""
+    out, j, blanks = [(c, k) for c in first], k + 1, 0
+    while j < len(window):
+        t = window[j]
+        if t == FILE_EDGE or (t.strip() and _indent(t) <= column):
+            return out, "complete", j
+        if not t.strip():
+            blanks += 1
+        else:
+            out += [(c, j) for c in ("\n" * blanks if blanks else " ") + _yaml_code(t).strip()]
+            blanks = 0
+        j += 1
+    return out, "incomplete", j
+
+
+def _block_scalar(window: list, k: int, column: int, folded: bool, indicator: Optional[int]) -> tuple:
+    """A ``|`` (literal) or ``>`` (folded) block. Its indentation is the indicator's, else its first line's; in a
+    folded block, lines of that indentation join with a space, while blank and more indented lines keep their line
+    breaks."""
+    indent = column + indicator if indicator else None
+    rows, j, state = [], k + 1, "incomplete"
+    while j < len(window):
+        t = window[j]
+        if t == FILE_EDGE:
+            state = "complete"
+            break
+        if not t.strip():
+            rows.append((None, j))
+            j += 1
+            continue
+        if indent is None:
+            if _indent(t) <= column:
+                state = "complete"
+                break
+            indent = _indent(t)
+        if _indent(t) < indent:
+            state = "complete"
+            break
+        rows.append((t[indent:], j))
+        j += 1
+    out, joining = [], False
+    for text, src in rows:
+        if not folded:
+            out += [(c, src) for c in (text or "")] + [("\n", src)]
+        elif text is None:
+            out.append(("\n", src))
+            joining = False
+        elif text[:1] in (" ", "\t"):
+            if out and out[-1][0] != "\n":
+                out.append(("\n", src))
+            out += [(c, src) for c in text] + [("\n", src)]
+            joining = False
+        else:
+            out += ([(" ", src)] if joining else []) + [(c, src) for c in text]
+            joining = True
+    return out, state, j
+
+
+def _quoted_scalar(window: list, k: int, i: int, quote: str) -> tuple:
+    """A double- or single-quoted value from ``window[k][i:]``: escapes undone (double quotes), ``''`` a quote
+    (single quotes), and a line break inside it folded (a space; blank lines, breaks)."""
+    out, j, s = [], k, window[k]
+    while True:
+        if i >= len(s):
+            while out and out[-1][0] in " \t" and out[-1][1] == j:
+                out.pop()
+            j, blanks = j + 1, 0
+            while j < len(window) and window[j] != FILE_EDGE and not window[j].strip():
+                blanks, j = blanks + 1, j + 1
+            if j >= len(window):
+                return out, "incomplete", j
+            if window[j] == FILE_EDGE:
+                return out, "unsupported", j
+            out += [(c, j) for c in ("\n" * blanks if blanks else " ")]
+            s, i = window[j], _indent(window[j])
+            continue
+        c = s[i]
+        if quote == "'":
+            if c == "'" and s[i + 1:i + 2] == "'":
+                out.append(("'", j))
+                i += 2
+                continue
+            if c == "'":
+                return out, "complete", j + 1
+            out.append((c, j))
+            i += 1
+            continue
+        if c == '"':
+            return out, "complete", j + 1
+        if c != "\\":
+            out.append((c, j))
+            i += 1
+            continue
+        if i + 1 >= len(s):  # an escaped line break: the lines join with nothing between
+            j += 1
+            if j >= len(window):
+                return out, "incomplete", j
+            if window[j] == FILE_EDGE:
+                return out, "unsupported", j
+            s, i = window[j], _indent(window[j])
+            continue
+        e = s[i + 1]
+        if e in _ESCAPES:
+            out.append((_ESCAPES[e], j))
+            i += 2
+            continue
+        size = _HEX_ESCAPES.get(e, 0)
+        digits = s[i + 2:i + 2 + size]
+        if not size or not re.fullmatch(r"[0-9A-Fa-f]{%d}" % size, digits) or int(digits, 16) > 0x10FFFF:
+            return out, "unsupported", j + 1
+        out.append((chr(int(digits, 16)), j))
+        i += 2 + size
+
+
+def _logical_lines(chars: list) -> list:
+    """The shell's command lines of a value given as (character, source line) pairs: split at line breaks, a line
+    that ends in a backslash, or in an operator that needs a command after it (``||``, ``&&``, ``|``), continued on
+    the next. Each is (text, set of its source lines)."""
+    out, text, src = [], [], set()
+    for c, s in chars + [("\n", None)]:
+        if c == "\n":
+            if text and text[-1] == "\\":
+                text.pop()
+                continue
+            if s is not None and "".join(text).rstrip().endswith(("||", "&&", "|")):
+                text.append(" ")
+                continue
+            if text:
+                out.append(("".join(text), src))
+            text, src = [], set()
+            continue
+        text.append(c)
+        src.add(s)
+    return out
+
+
+# After `<<` or `<<-`: the delimiter word, bare or quoted. PowerShell's `@'` / `@"` here-strings end a line.
+_HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1")
+_HERE_STRING = re.compile(r"(?:^|[\s=(|,])@(['\"])\s*$")  # alone, assigned, piped, or a command's argument
+
+
+def _heredoc_in(text: str) -> Optional[tuple]:
+    """(where ``<<`` is, its delimiter) of the heredoc a command line opens, or None: only an unquoted ``<<`` in
+    command context counts, not one in quotes, a comment, ``$(( ))``, ``(( ))`` or ``[[ ]]`` (a shift, a
+    comparison), nor ``<<<``. Unsure is None: the lines after it are still read as commands."""
+    quote, depth, i, n = None, 0, 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "#" and (i == 0 or text[i - 1] in " \t") and not depth:
+            return None
+        elif text.startswith(("$((", "(("), i) or text.startswith("[[", i):
+            depth += 1
+            i += 3 if c == "$" else 2
+            continue
+        elif depth and text.startswith(("))", "]]"), i):
+            depth -= 1
+            i += 2
+            continue
+        elif not depth and text.startswith("<<", i):
+            if text.startswith("<<<", i):
+                i += 3
+                continue
+            word = _HEREDOC_WORD.match(text, i + 2)
+            return (i, word.group(2)) if word else None
+        i += 1
+    return None
+
+
+def _command_lines(chars: list) -> list:
+    """``_logical_lines`` without the bodies of heredocs and PowerShell here-strings: data a command reads, not
+    commands; unless a shell reads the heredoc (``bash <<'EOF'``), whose body runs."""
+    out, end = [], None
+    for text, src in _logical_lines(chars):
+        if end is not None:
+            if text.strip() == end or (end.endswith("@") and text.lstrip().startswith(end)):
+                end = None
+            continue
+        out.append((text, src))
+        heredoc = _heredoc_in(text)
+        if heredoc:
+            fed = _shell_commands(text[:heredoc[0]])
+            words = _command_words(fed[-1]) if fed else []
+            if not (words and _program(words[0]) in _SHELLS):
+                end = heredoc[1]
+        elif _HERE_STRING.search(text):
+            end = _HERE_STRING.search(text).group(1) + "@"
+    return out
+
+
+# ─── A command line as the shell reads it ───────────────────────────────────
+# A test runner counts where a command starts: the first word of a simple command (quotes removed), after
+# environment assignments and the usual wrappers; `bash -c '…'` and `sh -c "…"` are read as the command line they
+# are given. A runner named inside an argument (`echo "pytest logs"`) is not a command.
+
+_QUOTED_TEXT = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
+# Any mention of a test runner, for a value this reader could not read: then the step cannot be called clean.
+_RUNNER_TEXT = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
+                          r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
+_RUNNERS = frozenset(("pytest", "py.test", "jest", "vitest", "mocha", "tox", "nox", "unittest"))
+_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell"))
+_ONE_WORD_WRAPPERS = frozenset(("sudo", "env", "time", "nice", "exec", "command", "npx", "pnpx", "bunx", "xvfb-run"))
+_RUN_WRAPPERS = frozenset(("uv", "poetry", "pipenv", "hatch", "pdm", "rye"))
+_SHELL_DEPTH = 3  # `bash -c "sh -c '…'"`: as deep as a command line is read
+
+
+def _shell_commands(line: str) -> list:
+    """The simple commands of a command line, each a list of its words with quotes and escapes undone. A ``#``
+    starting a word begins a comment."""
+    commands, words, word, inword, i, n = [], [], [], False, 0, len(line)
+
+    def end_word():
+        nonlocal word, inword
+        if inword:
+            words.append("".join(word))
+        word, inword = [], False
+
+    def end_command():
+        nonlocal words
+        end_word()
+        if words:
+            commands.append(words)
+        words = []
+
+    while i < n:
+        c = line[i]
+        if c == "'":
+            close = line.find("'", i + 1)
+            close = n if close < 0 else close
+            word.append(line[i + 1:close])
+            inword, i = True, close + 1
+        elif c == '"':
+            i, inword = i + 1, True
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n and line[i + 1] in '"\\$`':
+                    i += 1
+                word.append(line[i])
+                i += 1
+            i += 1
+        elif c == "\\" and i + 1 < n and re.match(r"[\w.-]", line[i + 1]):
+            word.append(c)  # a Windows path's separator (`.\.venv\Scripts\pytest.exe`), or `\pytest`: kept
+            inword, i = True, i + 1
+        elif c == "\\" and i + 1 < n:
+            word.append(line[i + 1])
+            inword, i = True, i + 2
+        elif c == "#" and not inword:
+            break
+        elif c.isspace():
+            end_word()
+            i += 1
+        elif line.startswith("$(", i):
+            end_command()
+            i += 2
+        elif c in ";&|()`\n":
+            end_command()
+            i += 1
+        else:
+            word.append(c)
+            inword, i = True, i + 1
+    end_command()
+    return commands
+
+
+def _command_words(words: list) -> list:
+    """A simple command's words without its environment assignments and wrappers (``sudo``, ``env``, ``npx``,
+    ``uv run``, ``pnpm exec``, ``python -m``, ``timeout 60``…), and the options those take before the command."""
+    def options(rest):
+        while rest and rest[0].startswith("-") and rest[0] != "--":
+            rest = rest[1:]
+        return rest[1:] if rest[:1] == ["--"] else rest
+
+    while words:
+        first = _program(words[0])
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+            words = words[1:]
+        elif first == "timeout":  # its options (`-s KILL`), then the duration
+            rest = words[1:]
+            while rest and not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", rest[0]):
+                rest = rest[1:]
+            words = rest[1:]
+        elif first == "command" and words[1:2] and words[1].startswith("-") and set(words[1][1:]) & set("vV"):
+            return []  # `command -v pytest` looks the program up; it does not run it
+        elif first in _ONE_WORD_WRAPPERS:
+            words = options(words[1:])
+        elif ((first in _RUN_WRAPPERS and words[1:2] == ["run"]) or (first == "bundle" and words[1:2] == ["exec"])
+              or (first in ("npm", "pnpm", "yarn") and words[1:2] == ["exec"])):
+            words = options(words[2:])
+        elif re.fullmatch(r"python[\d.]*|coverage", first):
+            rest = words[1:]
+            if first == "coverage" and rest[:1] == ["run"]:
+                rest = rest[1:]
+            while rest and rest[0].startswith("-") and rest[0] != "-m":
+                rest = rest[1:]
+            if rest[:1] != ["-m"]:
+                break
+            words = rest[1:]
+        else:
+            break
+    return words
+
+
+def _program(word: str) -> str:
+    """A command's program name: its path and a Windows suffix left out, in lower case (``PyTest.EXE`` is pytest)."""
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", re.split(r"[/\\]", word)[-1].lower())
+
+
+def _is_runner(words: list) -> bool:
+    name, args = _program(words[0]), [w.lower() for w in words[1:]]
+    if name in _RUNNERS:
+        return True
+    if name in ("npm", "yarn", "pnpm"):
+        rest = args[1:] if args[:1] in (["run"], ["run-script"]) else args
+        return bool(rest) and bool(re.match(r"test\b", rest[0]))
+    if name in ("go", "cargo"):
+        return args[:1] == ["test"]
+    return name == "make" and args[:1] in (["test"], ["check"])
+
+
+def _shell_scripts(command: str) -> list:
+    """The command strings a command line hands to a shell with ``-c`` (``bash -c '…'``, ``sh -ec "…"``)."""
+    scripts = []
+    for words in _shell_commands(command):
+        words = _command_words(words)
+        if not words or _program(words[0]) not in _SHELLS:
+            continue
+        for n, flag in enumerate(words[1:], 1):
+            if re.fullmatch(r"(?i)-[a-z]*c[a-z]*", flag):  # -c, -ec, -lc; PowerShell's -Command
+                scripts += words[n + 1:n + 2]
+                break
+            if not flag.startswith("-"):
+                break
+    return scripts
+
+
+def _runs_tests(command: str, depth: int = 0) -> bool:
+    """Whether a shell command line runs a test runner in command position, also inside ``bash -c '…'``."""
+    for words in _shell_commands(command):
+        words = _command_words(words)
+        if words and _program(words[0]) not in _SHELLS and _is_runner(words):
+            return True
+    return depth < _SHELL_DEPTH and any(_runs_tests(script, depth + 1) for script in _shell_scripts(command))
 
 
 def is_test_path(path: str) -> bool:
@@ -769,13 +1353,15 @@ def skip_identity(line: str, above: Iterable[str], after: Iterable[str],
 
 def _line_finding(path, line, text, history: bool = False, new_files=frozenset(), before=(), after=(),
                   version_of: Optional[Callable[[str], str]] = None,
-                  above: Optional[Callable[[], Iterable[str]]] = None) -> Optional[Finding]:
+                  above: Optional[Callable[[], Iterable[str]]] = None,
+                  on_unresolved: Optional[Callable[[], None]] = None) -> Optional[Finding]:
     """The finding of one added line, or None. The line is counted as git counts it (``lines_of``); its content is
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
     for candidate in [text] + [text[:1] + p for p in (pieces(text[1:]) if len(pieces(text[1:])) > 1 else [])]:
-        f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above)
+        f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above,
+                              on_unresolved)
         if f:
             return f
     return None
@@ -842,7 +1428,7 @@ def _range_messages(repo: "Repo", rev_range: str) -> list:
 
 
 def _one_line_finding(path, line, text, history, new_files, before, after, version_of,
-                      above=None) -> Optional[Finding]:
+                      above=None, on_unresolved=None) -> Optional[Finding]:
     allowed, content = MARKER in text, text[1:]
     if has_secret(text, path):
         rule = "secret-history" if history else ("env-file" if _is_env_file(path) else "secret")
@@ -852,8 +1438,9 @@ def _one_line_finding(path, line, text, history, new_files, before, after, versi
     kind = None if path and DOCS.search(path) else skip_marker_at(text[1:], path)
     if kind == "skip" or (kind == "conditional" and path not in new_files):
         return finding("test-skipped", path, line, allowed=allowed, content=content,
-                       following=skip_identity(content, before, after, above))
-    if weakens_check(text, path, before, after):
+                       following=skip_identity(content, [t for t in before if t != FILE_EDGE],
+                                               [t for t in after if t != FILE_EDGE], above))
+    if weakens_check(content, path, before, after, on_unresolved):
         return finding("check-weakened", path, line, allowed=allowed, content=content,
                        version=version_of(path) if version_of else "")
     return None
@@ -867,13 +1454,13 @@ def _secret_values(text: str, path: Optional[str]) -> set:
         return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
     found |= {m.group(0) for m in BEARER.finditer(text)}
     found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
-    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if plausible_secret(m.group("value"))}
+    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _counted_value(m, text, False, path)}
     rules = []
     rules += [SECRET_YAML, SECRET_LIST] if path and IS_YAML.search(path) else []
     rules += [SECRET_CONFIG] if path and IS_CONFIG.search(path) else []
     rules += SECRET_SHELL if path and IS_SHELL.search(path) else ()
     return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)
-                     if plausible_secret(m.group("value"), allow_spaces=True)}
+                     if _counted_value(m, text, True, path)}
             | {m.group(0) for m in _jwt_matches(text)})
 
 
@@ -912,15 +1499,17 @@ def _file_above(text_of: Optional[Callable[[str], Optional[str]]], path: str, li
 def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: Iterable = (),
            allowed_paths: Iterable[str] = (), new_files: Iterable[str] = (),
            version_of: Optional[Callable[[str], str]] = None, deadline: Optional[float] = None,
-           text_of: Optional[Callable[[str], Optional[str]]] = None) -> list:
+           text_of: Optional[Callable[[str], Optional[str]]] = None, unresolved: Optional[list] = None) -> list:
     """Blockers in a unified diff, the deleted and renamed paths and, optionally, the per-commit history.
     ``text_of(path)`` is a file's new content, None when it is not known.
     ``new_files`` are files the change adds (a conditional skip in a new test file is legitimate);
-    ``version_of(path)`` identifies a file's new content for file-level exceptions."""
+    ``version_of(path)`` identifies a file's new content for file-level exceptions. ``unresolved`` receives
+    (path, line) of each workflow line whose step or job could not be read whole (no ``text_of`` for it): what it
+    switches off is not known."""
     allowed_paths, new_files = set(allowed_paths or ()), frozenset(new_files or ())
     version = version_of or (lambda p: "")
     rows = list(_iter_new_side(diff, deadline))
-    found = []
+    found, texts = [], {}
     for i, (path, line, text, added, hunk) in enumerate(rows):
         if i % _CHECK_EVERY == 0:
             _check_deadline(deadline)
@@ -928,10 +1517,28 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
+        if path and WORKFLOW.search(path):
+            # Every workflow line is read with the value, step or job it belongs to, which may reach further than
+            # the diff's context shows: the whole file when it is known, else the whole hunk.
+            if path not in texts:
+                texts[path] = lines_of(text_of(path)) if text_of else []
+            new = texts[path]
+            if 0 < line <= len(new) and new[line - 1] == text[1:]:
+                before = new[:line - 1][::-1] + [FILE_EDGE]  # the whole file: no step or job is cut short
+                after = new[line:] + [FILE_EDGE]
+            else:
+                above = [r for r in reversed(rows[max(0, i - _IF_BLOCK_WINDOW):i]) if r[4] == hunk]
+                before = [r[2][1:] for r in above]
+                if (above[-1][1] if above else line) == 1:
+                    before.append(FILE_EDGE)  # the hunk starts at the file's first line
+                after = [r[2][1:] for r in rows[i + 1:i + 1 + _IF_BLOCK_WINDOW] if r[4] == hunk]
+        report = (lambda p=path, n=line: unresolved.append((p, n))) if unresolved is not None else None
         f = _line_finding(path, line, text, new_files=new_files, before=before, after=after, version_of=version,
-                          above=_file_above(text_of, path, line))
+                          above=_file_above(text_of, path, line), on_unresolved=report)
         if f:
             found.append(f)
+    if unresolved is not None:
+        unresolved[:] = list(dict.fromkeys(unresolved))
     found += _attribute_findings(rows, allowed_paths, version)
     at = {(f.file, f.line) for f in found}
     found += [f for f in _renamed_tests(rows, diff, deadline) if (f.file, f.line) not in at]
@@ -1450,7 +2057,6 @@ _DIFF_OPTS = ("--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
 # the change (_attribute_findings). Not every file is read as text: megabytes of real binaries would take the hook
 # past its time budget.
 _SCAN_OPTS = _DIFF_OPTS + ("--text",)
-_BINARY_ENTRY = re.compile(r"^Binary files (?:a/(.*?)|/dev/null) and (?:b/(.*)|/dev/null) differ$")
 # Names of files nobody reads as text. Marking those binary, or sending them to LFS, hides nothing; and one git shows
 # as binary is left as it is. (svg is text, so it is not here.)
 _BINARY_PATTERN = re.compile(r"(?i)\.(png|jpe?g|gif|ico|webp|bmp|tiff?|pdf|zip|gz|tgz|bz2|xz|7z|rar|jar|war|woff2?|"
@@ -1464,14 +2070,30 @@ _BINARY_PATTERN = re.compile(r"(?i)\.(png|jpe?g|gif|ico|webp|bmp|tiff?|pdf|zip|g
                              r"wasm|a|o|whl|egg|apk|aab|ipa|aar|deb|rpm|msi|nupkg|tar|zst|lz4|br)$")
 
 
+# Either side as git writes it: C-quoted with its prefix inside the quotes (a name with a quote, a backslash or a
+# control character), plain, or /dev/null.
+_BINARY_QUOTED_ENTRY = re.compile(r'^Binary files (?:"(a/(?:[^"\\]|\\.)*)"|a/(.*?)|/dev/null) and '
+                                  r'(?:"(b/(?:[^"\\]|\\.)*)"|b/(.*)|/dev/null) differ$')
+
+
+def _binary_sides(line: str) -> Optional[tuple]:
+    """(old path or None, new path or None) of a "Binary files … differ" line, git's quoting undone; None when the
+    line cannot be read."""
+    m = _BINARY_QUOTED_ENTRY.match(line)
+    if not m:
+        return None
+    old = unquote_path('"%s"' % m.group(1))[2:] if m.group(1) is not None else m.group(2)
+    new = unquote_path('"%s"' % m.group(3))[2:] if m.group(3) is not None else m.group(4)
+    return (old or None), (new or None)
+
+
 def _binary_entries(diff: str) -> list:
-    """(path or None, line) for each file a diff shows as binary; None when the line could not be read (a quoted
-    path)."""
+    """(path or None, line) for each file a diff shows as binary; None when the line could not be read."""
     out = []
     for line in lines_of(diff):
         if line.startswith("Binary files "):
-            m = _BINARY_ENTRY.match(line)
-            out.append(((m.group(2) or m.group(1)) if m else None, line))
+            sides = _binary_sides(line)
+            out.append(((sides[1] or sides[0]) if sides else None, line))
     return out
 
 
@@ -1484,18 +2106,22 @@ def _shown_as_binary_reread(repo: "Repo", diff: str, *revs: str) -> str:
     sides of a rename, so a line the old name already had does not read as added."""
     paths, named = set(), set()
     for path, line in _binary_entries(diff):
-        m = _BINARY_ENTRY.match(line)
-        if not path or not m:
-            continue
-        if not m.group(2):
+        sides = _binary_sides(line)
+        if not path or not sides:
+            # Not read is not clean: a name git wrote in a way this cannot undo stops the scan.
+            raise GitError("cannot read the name of a file git shows as binary: %s" % printable(line)[:200])
+        old, new = sides
+        if not new:
             continue  # a deleted file publishes nothing
-        both = [p for p in (m.group(1), m.group(2)) if p]
+        both = [p for p in (old, new) if p]
         if not _BINARY_PATTERN.search(path):
-            if not _is_large_binary(repo, m.group(2), revs):
+            if not _is_large_binary(repo, new, revs):
                 paths.update(both)
-        elif _published_is_text(repo, m.group(2), revs):
+        elif _published_is_text(repo, new, revs):
             named.update(both)
-    out = "\n" + repo.git("diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths)) if paths else ""
+    # Literal: a name may hold what a pathspec reads as a pattern (`*`, `?`, `[`, a backslash).
+    out = ("\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(paths))
+           if paths else "")
     if named:
         out += "\n" + repo.git("--literal-pathspecs", "diff", "-M", *_SCAN_OPTS, *revs, "--", *sorted(named))
     return out
@@ -1719,6 +2345,16 @@ class Repo:
 
     def show(self, rev: str, path: str) -> Optional[str]:
         return self.try_git("show", "%s:%s" % (rev, path))
+
+    def blob(self, oid: str) -> Optional[str]:
+        """The content of the blob ``oid`` (full or abbreviated, as a diff's ``index`` line gives it), as stored;
+        None when this clone does not have it, or the id is not one."""
+        if not (isinstance(oid, str) and re.fullmatch(r"[0-9a-f]{7,64}", oid) and oid.strip("0")):
+            return None
+        try:
+            return self.git("cat-file", "blob", oid)
+        except GitError:
+            return None
 
     def upstream(self) -> Optional[str]:
         return self.try_git("rev-parse", "--verify", "-q", "@{upstream}^{commit}")
@@ -1950,6 +2586,17 @@ def sarif_findings(repo: Repo, base_rev: Optional[str], explicit=(), threshold: 
         if tmp:
             named, more = _reports_at(repo, read_at, named, tmp)
             errors += more
+        # A configured report read from the working tree must really be there: not a link to a file elsewhere.
+        root = os.path.normcase(os.path.realpath(repo.root))
+        inside = []
+        for p in named:
+            real = os.path.normcase(os.path.realpath(p)) if isinstance(p, str) else None
+            if real is not None and not (real == root or real.startswith(root.rstrip(os.sep) + os.sep)):
+                errors.append("could not read the SARIF report %s named in %s: the path leaves the repository" % (
+                    printable(os.path.relpath(p, repo.root).replace("\\", "/")), CONFIG_FILE))
+            else:
+                inside.append(p)
+        named = inside
         for paths, where in ((named, " named in " + CONFIG_FILE), (given, "")):
             paths = [p for p in dict.fromkeys(paths) if p not in seen]
             seen.update(paths)
@@ -2040,7 +2687,14 @@ def _versions(repo: Repo, rev: Optional[str] = None, staged: bool = False) -> Ca
 
 
 def _read_text(path: str) -> Optional[str]:
+    """A working-tree file's content as git would store it: a link's own text, never its target's; None for what is
+    not a regular file or a link (a FIFO is never opened)."""
     try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return os.readlink(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read(_MAX_UNTRACKED_BYTES)
     except OSError:
@@ -2068,10 +2722,13 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     hidden = {p for p, _line in _binary_entries(history) if p and not _BINARY_PATTERN.search(p)}
     hidden = sorted(hidden - _only_large_binaries(repo, hidden, rev_range))
     if hidden:
-        history += "\n" + repo.git("log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range, "--", *hidden)
+        history += "\n" + repo.git("--literal-pathspecs", "log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range,
+                                   "--", *hidden)
+    unresolved = []
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
-                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p))
+                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p),
+                      unresolved=unresolved)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
     findings += message_secrets(_range_messages(repo, rev_range)
@@ -2081,7 +2738,7 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                                              sarif_scope, paths, STALE_MARGIN_RANGE,
                                              read_at=head if sarif_at_head else None)
     report = Report(repo.root, scope, base, base_label, repo.try_git("rev-parse", head), check, findings + blockers)
-    report.notes, report.errors = notes, errors
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
     return report
 
 
@@ -2094,10 +2751,14 @@ def _untracked_diff(repo: Repo) -> tuple:
         _check_deadline(repo.deadline)
         full = os.path.join(repo.root, *path.split("/"))
         try:
-            if os.path.getsize(full) > _MAX_UNTRACKED_BYTES:
-                continue
-            with open(full, "rb") as fh:
-                data = fh.read()
+            st = os.lstat(full)
+            if stat.S_ISLNK(st.st_mode):
+                data = os.fsencode(os.readlink(full))  # what git stores for a link: its text, never its target
+            elif not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_UNTRACKED_BYTES:
+                continue  # a FIFO or a device is never opened
+            else:
+                with open(full, "rb") as fh:
+                    data = fh.read(_MAX_UNTRACKED_BYTES + 1)
         except OSError:
             continue
         if b"\0" in data[:8192]:
@@ -2135,8 +2796,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
         new_text = lambda p: repo.try_git("show", ":" + p)
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
+    unresolved = []
     findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
-                      version_of=version_of, deadline=repo.deadline, text_of=new_text)
+                      version_of=version_of, deadline=repo.deadline, text_of=new_text, unresolved=unresolved)
     head_rev = against if has_head else None
     check = check_command_at(repo, head_rev, check)
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
@@ -2156,7 +2818,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
                                              STALE_MARGIN_WORKTREE)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
-    report.notes, report.errors = notes, errors
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
     return report
 
 
@@ -2250,6 +2912,27 @@ def _file_diffs(diff: str) -> dict:
     return out
 
 
+_HUNK_HEADER = re.compile(r"(?m)^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+_INDEX_LINE = re.compile(r"(?m)^index ([0-9a-f]{7,64})\.\.[0-9a-f]{7,64}(?: \d+)?$")
+
+
+_NEW_FILE = re.compile(r"(?m)^(?:new file mode |--- /dev/null$)")
+
+
+def _blob_id(text: str) -> str:
+    """git's id of a blob with this text (SHA-1, as ``git hash-object`` computes it)."""
+    data = text.encode("utf-8")
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _index_old_blob(file_diff: str) -> Optional[str]:
+    """The old side's blob id on a file diff's ``index`` line (before its first hunk), or None (none, or a new
+    file's zeros)."""
+    head = file_diff.split("\n@@", 1)[0]
+    m = _INDEX_LINE.search(head)
+    return m.group(1) if m and m.group(1).strip("0") else None
+
+
 def apply_file_diff(old_text: Optional[str], file_diff: str) -> Optional[str]:
     """A file's new content from its old content and its unified diff, or None when the diff does not apply."""
     old = lines_of(old_text)
@@ -2285,29 +2968,75 @@ def apply_file_diff(old_text: Optional[str], file_diff: str) -> Optional[str]:
 def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = None,
                        base_is_file: Optional[Callable[[str], bool]] = None,
                        base_text: Optional[Callable[[str], Optional[str]]] = None, messages: str = "",
-                       deadline: Optional[float] = None) -> list:
+                       deadline: Optional[float] = None, blob_text: Optional[Callable[[str], Optional[str]]] = None,
+                       errors: Optional[list] = None,
+                       base_blob: Optional[Callable[[str], Optional[str]]] = None) -> list:
     """Blockers in a change known only as a unified diff (a pull request that is not available locally): markers,
-    secrets in the added lines, deleted and moved tests and, when ``base_is_file`` and ``base_text`` describe the
-    base, a change to what the check runs. ``name_status`` defaults to the one in the diff's headers; ``messages``
-    are the commit messages (for ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen:
-    that needs the commits themselves (``scan_range``)."""
+    secrets in the added lines, deleted and moved tests and a change to what the check runs: the base's configured
+    check when ``base_is_file`` and ``base_text`` describe the base, the default entry points always.
+    ``name_status`` defaults to the one in the diff's headers; ``messages`` are the commit messages (for
+    ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen: that needs the commits
+    themselves (``scan_range``).
+
+    The files that decide what the check runs (``package.json``, Makefiles, ``tox.ini``, those the check command
+    names, ``.foreman.json``) are rebuilt: the old side is the blob the file's ``index`` line names when
+    ``blob_text(oid)`` has it (the diff's own base), else ``base_text`` only when that text is the same blob
+    (``base_blob(path)`` gives its id; without it, the id is computed from the text). A file that cannot be rebuilt
+    says nothing about what it now runs. A workflow line whose step or job reaches past the diff's context is judged
+    on the workflow rebuilt the same way; when it cannot be, what it switches off is not known. Both are appended to
+    ``errors`` (the verdict cannot be a pass), or raised as ``GitError`` when there is no list."""
     name_status = name_status or name_status_from_diff(diff)
     paths, deleted, renamed = paths_from_name_status(name_status)
     allowed_paths = allowed_paths_in(messages)
     per_file = _file_diffs(diff)
+    unapplied, unresolved, rebuilt = [], [], {}
 
     def version_of(path: str) -> str:
         part = per_file.get(path)
         return "diff:" + hashlib.sha256(part.encode("utf-8")).hexdigest()[:16] if part else "deleted"
 
+    def own_base(part: str) -> Optional[str]:
+        """The text the file's diff was made against, when it is known: its blob, or nothing for a new file."""
+        if _NEW_FILE.search(part.split("\n@@", 1)[0]):
+            return ""
+        own = _index_old_blob(part)
+        return blob_text(own) if blob_text and own else None
+
+    def new_text(p: str) -> Optional[str]:
+        if p not in rebuilt:
+            part = per_file.get(p, "")
+            old = own_base(part) if part else None
+            rebuilt[p] = apply_file_diff(old, part) if old is not None else None
+        return rebuilt[p]
+
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
-                   new_files=added_from_name_status(name_status), version_of=version_of, deadline=deadline)
+                   new_files=added_from_name_status(name_status), version_of=version_of, deadline=deadline,
+                   text_of=new_text, unresolved=unresolved)
+    if base_is_file is None:
+        # No base: its configuration is not known, but the default entry points (package.json, Makefiles, tox.ini)
+        # are still read from the versions the diff names; one that cannot be rebuilt is an error below.
+        base_is_file = lambda p: False  # noqa: E731
     if base_is_file is not None:
         protected = [CONFIG_FILE] if base_is_file(CONFIG_FILE) else []
 
         def contents(p):
-            old = base_text(p) if base_text else None
-            return old, apply_file_diff(old, per_file.get(p, ""))  # None (diff missing or not applying): changed
+            part = per_file.get(p, "")
+            own = _index_old_blob(part)
+            old = own_base(part) if part else None
+            if old is None:
+                old = base_text(p) if base_text else None
+                if own and _HUNK_HEADER.search(part) and p not in deleted:
+                    # The base's version is another text than the one the diff was made against: a hunk could
+                    # apply to it all the same and say the opposite of what the change does there.
+                    tip = base_blob(p) if base_blob else (_blob_id(old) if old is not None else None)
+                    if not (tip and tip.startswith(own)):
+                        if p not in unapplied:
+                            unapplied.append(p)
+                        return old, None
+            new = apply_file_diff(old, part)  # None (diff missing or not applying): changed
+            if new is None and _HUNK_HEADER.search(part) and p not in deleted and p not in unapplied:
+                unapplied.append(p)
+            return old, new
 
         checked = []
         if check or protected:
@@ -2317,13 +3046,37 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
 
         def default_contents(p):
             # The base text may be newer than the diff's own base (a remote verdict reads the base branch's tip):
-            # a diff that does not apply proves nothing about the scripts, so only a deletion counts then.
+            # a diff that does not apply proves nothing about the scripts. Only a deletion counts as a finding
+            # then; the rest is an error below, never "unchanged".
             old, new = contents(p)
             return (old, None) if p in gone else (old, new if new is not None else old)
 
         found += checked + default_check_findings(paths, default_contents, allowed_paths, version_of,
                                                   skip={f.file for f in checked})
+    if unapplied:
+        shown = ", ".join(printable(p) for p in unapplied[:5]) + (
+            " and %d more" % (len(unapplied) - 5) if len(unapplied) > 5 else "")
+        message = ("could not read what the change does to %s: its diff does not apply to the base Foreman has, or "
+                   "was made against a version this clone lacks (fetch the pull request and inspect it again)" % shown)
+        if errors is None:
+            raise GitError(message)
+        errors.append(message)
+    for message in _unresolved_errors(unresolved, "the workflow it was made against is not in this clone (fetch the "
+                                                  "pull request and inspect it again)"):
+        if errors is None:
+            raise GitError(message)
+        errors.append(message)
     return found
+
+
+def _unresolved_errors(unresolved: list, why: str = "the workflow could not be read whole") -> list:
+    """The inspection error for workflow lines ``detect`` could not judge, as one message (or none)."""
+    if not unresolved:
+        return []
+    shown = ", ".join("%s:%d" % (printable(p), n) for p, n in unresolved[:5]) + (
+        " and %d more" % (len(unresolved) - 5) if len(unresolved) > 5 else "")
+    return ["could not tell what the workflow change at %s switches off or lets fail: its step, job or command "
+            "reaches past what was read, and %s" % (shown, why)]
 
 
 def scan_branch(repo: Repo, check: Optional[str] = None, sarif=(), sarif_threshold: Optional[float] = None,

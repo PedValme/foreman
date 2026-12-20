@@ -915,7 +915,8 @@ class Incomplete(PipelineCase):
         self.assertIn("Deterministic gate: INCOMPLETE", review.format_review(r))
 
     def test_a_pull_request_reads_the_report_committed_in_its_head(self):
-        self.write("reports/scan.sarif", json.dumps({"version": "2.1.0", "runs": []}))
+        self.write("reports/scan.sarif", json.dumps({"version": "2.1.0", "runs": [
+            {"tool": {"driver": {"name": "scanner"}}, "results": []}]}))  # a scan that found nothing
         self.commit("add the scan")
         view = pr_view(head=self.git("rev-parse", "HEAD").strip())
         view["baseRefOid"] = self.base

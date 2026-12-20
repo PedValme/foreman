@@ -23,6 +23,9 @@ block and are not listed.
 non-blocking "could not read SARIF" note, or, with ``unreadable="error"`` (what the detector always passes, for a
 report named in .foreman.json and for ``--sarif``), an entry of ``errors``: the caller then refuses a clean verdict
 (the hooks ask for approval, ``/foreman status`` says so, CI exits 2). ``parse_file`` raises ``SarifError``.
+As SARIF defines them, an empty ``runs`` (no tool was run) and a run whose ``results`` is absent or null (the tool
+computed none) are such errors; only ``results: []`` is a scan that found nothing. Text from the report (rule ids,
+messages, the tool's name) is kept to one printable line.
 """
 from __future__ import annotations
 
@@ -30,12 +33,13 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import unquote
 
-from .detector import Finding, GitTimeout, fingerprint, _check_deadline
+from .detector import Finding, GitTimeout, fingerprint, printable, _check_deadline
 
 MAX_BYTES = 20 * 1024 * 1024
 _DEADLINE_EVERY = 5000  # results between two looks at the clock
@@ -177,16 +181,20 @@ def repo_path(uri: str, base_id: Optional[str], run: dict, root: str) -> str:
 
 # ─── Reading ─────────────────────────────────────────────────────────────────
 
-def _one_line(text, limit: int = 240) -> str:
-    out = " ".join(str(text).split())
-    return out if len(out) <= limit else out[:limit - 3] + "..."
+def _one_line(text, limit: int = 240, shown: bool = True) -> str:
+    """The report's words on one line. ``shown`` (what Foreman prints): no line break, control character, escape
+    sequence's ESC, bidirectional override or zero-width character (a rule id with a line break printed a line that
+    read as Foreman's verdict), cut at ``limit``. Not ``shown``: the words as the report has them, whole, for a
+    finding's identity, so two results that differ only in what is cleaned or cut stay two findings."""
+    out = " ".join((printable(str(text)) if shown else str(text)).split())
+    return out if len(out) <= limit or not shown else out[:limit - 3] + "..."
 
 
-def _message(result: dict, rule: dict, rule_id: str) -> str:
+def _message(result: dict, rule: dict, rule_id: str, shown: bool = True) -> str:
     msg = _dict(result.get("message"))
     for text in (msg.get("text"), msg.get("markdown"), _dict(rule.get("shortDescription")).get("text")):
         if isinstance(text, str) and text.strip():
-            return _one_line(text)
+            return _one_line(text, shown=shown)
     return rule_id
 
 
@@ -194,9 +202,12 @@ def _suppressed(result: dict) -> bool:
     return any(isinstance(s, dict) and s.get("status") in (None, "accepted") for s in _list(result.get("suppressions")))
 
 
-def _make(rule: str, file: str, line: int, message: str, severity: str, key: str = "") -> Finding:
+def _make(rule: str, file: str, line: int, message: str, severity: str, key: str = "",
+          identity: Optional[tuple] = None) -> Finding:
+    """``identity`` is (rule, message) as the report has them, when what is shown was cleaned."""
+    rule_id, text = identity or (rule, message)
     return Finding(rule, file, line, message, FIX, severity=severity,
-                   fingerprint=fingerprint(rule, file, message, "", "%s:%d" % (key, line)))
+                   fingerprint=fingerprint(rule_id, file, text, "", "%s:%d" % (key, line)))
 
 
 def note(rule: str, file: str, message: str) -> Finding:
@@ -205,8 +216,10 @@ def note(rule: str, file: str, message: str) -> Finding:
 
 
 def _tool_name(run: dict) -> str:
+    """The tool's name as shown: one line, spaces as hyphens, cut short. A finding's identity uses the name itself."""
     name = _dict(_dict(run.get("tool")).get("driver")).get("name")
-    return _one_line(name, 60).replace(" ", "-") if isinstance(name, str) and name.strip() else "unknown"
+    shown = _one_line(name, 60).replace(" ", "-") if isinstance(name, str) else ""
+    return shown or "unknown"
 
 
 def _index(value) -> int:
@@ -238,9 +251,12 @@ def _rule_for(result: dict, rules: list, extensions: list = ()) -> dict:
 
 def _read_json(path: str) -> dict:
     try:
-        size = os.path.getsize(path)
+        st = os.stat(path)
     except OSError as e:
         raise SarifError("cannot read the file (%s)" % (e.strerror or e.__class__.__name__))
+    if not stat.S_ISREG(st.st_mode):  # a FIFO would block the read, a device never end it
+        raise SarifError("not a regular file")
+    size = st.st_size
     if size > MAX_BYTES:
         raise SarifError("the file is %d MB, over the %d MB limit" % (size // (1024 * 1024), MAX_BYTES // (1024 * 1024)))
     try:
@@ -277,6 +293,8 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
     out, below = SarifResult(), []
     touched = None if changed is None else {_key(p) for p in changed}
     seen = 0
+    if not doc["runs"]:  # SARIF: no tool was run
+        raise SarifError("it has no runs: no tool was run")
     for run in doc["runs"]:
         run = _dict(run)
         tool = _tool_name(run)
@@ -284,6 +302,8 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
         extensions = _list(_dict(run.get("tool")).get("extensions"))
         if any(_dict(i).get("executionSuccessful") is False for i in _list(run.get("invocations"))):
             out.errors.append((name, "it is of a run that failed, as %s says in it (executionSuccessful: false)" % tool))
+        if not isinstance(run.get("results"), list):  # SARIF: absent or null, the tool computed no results
+            out.errors.append((name, "a run of %s has no results array: the tool did not compute results" % tool))
         for raw in _list(run.get("results")):
             seen += 1
             if seen % _DEADLINE_EVERY == 0:
@@ -294,8 +314,9 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             if result.get("kind") not in (None, "fail"):  # pass, review, open, informational, notApplicable
                 continue
             rule = _rule_for(result, rules, extensions)
-            rule_id = next((x for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"), rule.get("id"))
-                            if isinstance(x, str) and x.strip()), "unknown").strip()
+            raw_id = next((x for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"), rule.get("id"))
+                           if isinstance(x, str) and x.strip()), "unknown").strip()
+            rule_id = _one_line(raw_id, 120) or "unknown"
             score, why = severity_of(result, rule)
             loc = _dict(_dict(next(iter(_list(result.get("locations"))), None)).get("physicalLocation"))
             art = _dict(loc.get("artifactLocation"))
@@ -306,9 +327,15 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             in_scope = (touched is None or not file or result.get("baselineState") in ("new", "updated")
                         or _key(file) in touched)
             blocks = score >= threshold and in_scope
-            message = "%s (%s%s)" % (_message(result, rule, rule_id), why,
-                                     ", outside the change" if score >= threshold and not in_scope else "")
-            f = _make("sarif:%s/%s" % (tool, rule_id), file, line, message, "blocker" if blocks else "note", name)
+            where = ", outside the change" if score >= threshold and not in_scope else ""
+            message = "%s (%s%s)" % (_message(result, rule, rule_id), why, where)
+            # Identity from the report's own words (as before cleaning existed), so cleaning merges no two results.
+            raw_tool = _dict(_dict(run.get("tool")).get("driver")).get("name")
+            raw_tool = raw_tool if isinstance(raw_tool, str) and raw_tool.strip() else "unknown"
+            identity = ("sarif:%s/%s" % (raw_tool, raw_id),
+                        "%s (%s%s)" % (_message(result, rule, raw_id, shown=False), why, where))
+            f = _make("sarif:%s/%s" % (tool, rule_id), file, line, message, "blocker" if blocks else "note", name,
+                      identity)
             if blocks:
                 out.blockers.append(f)
             else:

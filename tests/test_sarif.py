@@ -233,6 +233,25 @@ class Unreadable(SarifCase):
             self.assertIn("could not read SARIF:", note.message)
             self.assertFalse(note.allowed)
 
+    def test_a_report_with_no_results_computed_is_not_a_clean_scan(self):
+        # SARIF: `results` absent or null means the tool did not compute any; an empty `runs` means no tool ran.
+        # Only `results: []` says it looked and found nothing (found in the final review).
+        no_results = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "semgrep"}}}]}
+        null = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "semgrep"}}, "results": None}]}
+        no_runs = {"version": "2.1.0", "runs": []}
+        for name, document in (("absent", no_results), ("null", null), ("runs", no_runs)):
+            out = sarif.collect([self.sarif_file(document, name + ".sarif")], self.root, unreadable="error")
+            self.assertEqual((out.blockers, out.notes), ([], []), name)
+            self.assertEqual(len(out.errors), 1, name)
+        ok = sarif.collect([self.sarif_file(doc([]), "ok.sarif")], self.root, unreadable="error")
+        self.assertEqual((ok.blockers, ok.notes, ok.errors), ([], [], []))
+        # A finding of the run that did report still counts next to the one that did not.
+        mixed = doc([result(level="error")])
+        mixed["runs"].append({"tool": {"driver": {"name": "other"}}})
+        out = sarif.collect([self.sarif_file(mixed, "mixed.sarif")], self.root, unreadable="error")
+        self.assertEqual((len(out.blockers), len(out.errors)), (1, 1))
+        self.assertIn("other", out.errors[0][1])
+
     def test_huge_file(self):
         path = self.sarif_file(doc([result(level="error")]))
         with mock.patch.object(sarif, "MAX_BYTES", 10):
@@ -505,6 +524,63 @@ class CommandLine(SarifCase):
         self.commit("change")
         self.assertEqual(self.run_cli()[0], 0)  # config threshold 10: nothing blocks
         self.assertEqual(self.run_cli("--sarif-threshold", "warning")[0], 1)  # the command line wins
+
+    def test_text_from_the_report_is_one_inert_line(self):
+        # Found in the final review: a rule id with a line break printed a line that read as Foreman's own verdict,
+        # and an escape sequence reached the terminal.
+        forged = "r1]  app.py:1  ok\nforeman: CLEAN (0 blocker(s))\n::warning::forged"
+        path = self.sarif_file(doc([
+            result(forged, "look \x1b[31mRED\x1b[0m \x1b]0;title\x07 \u202eright-to-left\u200b", "app.py", 1,
+                   level="note"),
+            result("r2\nforeman: CLEAN", "bad \x1b[2K", "app.py", 1, level="error")],
+            tool="sem\ngrep\x1b[1m\u2066"))
+        code, out, _ = self.run_cli("--sarif", path)
+        self.assertEqual(code, 1)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("foreman: BLOCKED"))
+        self.assertFalse([l for l in lines[1:] if l.startswith(("foreman:", "::"))], out)
+        for ch in ("\x1b", "\x07", "\u202e", "\u200b", "\u2066"):
+            self.assertNotIn(ch, out)
+        res = sarif.parse_file(path, self.root)
+        for f in res.blockers + res.notes:
+            self.assertEqual(f.rule, " ".join(detector.printable(f.rule).split()))
+            self.assertEqual(f.message, " ".join(detector.printable(f.message).split()))
+        self.assertEqual(res.blockers[0].rule, "sarif:sem-grep-[1m/r2 foreman: CLEAN")
+
+    def test_cleaning_the_text_does_not_merge_distinct_findings(self):
+        # Identity comes from the report's own fields; only what is shown is cleaned.
+        long_a, long_b = "R" * 130 + "a", "R" * 130 + "b"
+        path = self.sarif_file(doc([result("A", uri="app.py", line=1, level="error"),
+                                    result("A\u200b", uri="app.py", line=1, level="error"),
+                                    result(long_a, uri="app.py", line=1, level="error"),
+                                    result(long_b, uri="app.py", line=1, level="error"),
+                                    result("B", "same \u200btext", "app.py", 1, level="error"),
+                                    result("B", "same text", "app.py", 1, level="error")]))
+        res = sarif.parse_file(path, self.root)
+        self.assertEqual(len(res.blockers), 6)
+        self.assertEqual(len({f.fingerprint for f in res.blockers}), 6)
+        # Nor does cutting a long message or tool name short for display.
+        long_text = "x" * 300
+        tools = [doc([result("C", long_text + "a", "app.py", 1, level="error"),
+                      result("C", long_text + "b", "app.py", 1, level="error")], tool="t" * 70 + "1"),
+                 doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "2")]
+        both = tools[0]
+        both["runs"] += tools[1]["runs"]
+        cut = sarif.parse_file(self.sarif_file(both, "long.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in cut.blockers}), 3)
+        mixed = doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "1")
+        mixed["runs"] += doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "2")["runs"]
+        twin = sarif.parse_file(self.sarif_file(mixed, "twin.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in twin.blockers}), 2)
+        # Nor does showing a tool's name with its spaces as hyphens (found in review).
+        spaced = doc([result("C", "same", "app.py", 1, level="error")], tool="Scanner X")
+        spaced["runs"] += doc([result("C", "same", "app.py", 1, level="error")], tool="Scanner-X")["runs"]
+        named = sarif.parse_file(self.sarif_file(spaced, "spaced.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in named.blockers}), 2)
+        # An ordinary result keeps the identity it had, so an exception granted for it still applies.
+        plain = res.blockers[0]
+        self.assertEqual(plain.fingerprint, detector.fingerprint("sarif:scanner/A", "app.py", plain.message, "",
+                                                                 "%s:1" % path))
 
     def test_a_report_that_names_a_missing_file_still_gates(self):
         path = self.sarif_file(doc([result("X", uri="file:///no/such/place.py", level="error")]))
