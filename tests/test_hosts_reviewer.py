@@ -476,6 +476,12 @@ class ClaudeCodesFreshSession(ReviewerCase):
         with open(os.path.join(self.tmp, name)) as fh:
             return fh.read()
 
+    def test_a_failed_exit_is_no_review_even_with_a_valid_looking_answer(self):
+        env = self.program(json.dumps({"subtype": "success", "is_error": False, "result": "{}",
+                                       "structured_output": PASS}), 1)
+        with self.assertRaises(RuntimeError):
+            claude_code._fresh_session(env)("S", "P", {"type": "object"}, "", "", 30)
+
     def test_it_asks_without_tools_and_reads_the_structured_answer(self):
         env = self.program(json.dumps({"subtype": "success", "is_error": False, "result": "{}",
                                        "structured_output": PASS,

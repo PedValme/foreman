@@ -130,6 +130,12 @@ class CodexFreshSession(CodexCase):
         with self.assertRaises(RuntimeError):
             codex._fresh_session({"PATH": os.path.join(self.tmp, "nowhere")})("S", "P", {}, "", "", 30)
 
+    def test_a_failed_exit_is_no_review_even_with_a_valid_looking_message(self):
+        env = self.program(said(json.dumps(PASS)), 1, "crashed")
+        with self.assertRaises(RuntimeError) as caught:
+            codex._fresh_session(env)("S", "P", {}, "", "", 30)
+        self.assertIn("Codex could not answer", str(caught.exception))
+
     def test_an_answer_that_is_not_an_object_is_no_answer(self):
         answer = codex._fresh_session(self.program(said("I would rather not.")))("S", "P", {}, "", "", 30)
         self.assertIsNone(answer.parsed)

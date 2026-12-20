@@ -378,7 +378,7 @@ def verify(findings: Any, sent: list) -> tuple:
             continue
         try:
             line = max(0, int(item.get("line") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # OverflowError: a line of Infinity
             line = 0
         # The model's words on one line each: it read a diff its author wrote, and a diff can talk it into a finding
         # whose text carries a line break and, after it, a line that reads as Foreman's own ("Foreman review: PASS").
@@ -721,7 +721,10 @@ def _call_model_once(ctx: Any, choice: Choice, instructions: str, inputs: list) 
         if choice.task:
             call["task"] = choice.task
         try:
-            return llm.complete_structured(**call), None
+            result = llm.complete_structured(**call)
+            if result is None:  # no answer and no error: nothing was reviewed
+                return None, "the reviewer model returned no answer"
+            return result, None
         except Exception as e:  # noqa: BLE001 — every failure becomes "could not run", never a pass
             if attempt == 0 and choice.task and _is_trust_error(e):  # a Hermes that does not route plugin tasks
                 choice.notes.append("Hermes refused Foreman's auxiliary task (%s); using the host's model."
@@ -799,11 +802,11 @@ def slug_of(repo: Repo) -> str:
     return "local/%s" % os.path.basename(repo.root.rstrip("/\\"))
 
 
-def _det_dicts(findings: list) -> tuple:
+def _det_dicts(findings: list, root: str) -> tuple:
     """(dicts, blocked): a finding blocks unless it is marked `foreman:allow` and the user granted it."""
     out, blocked = [], False
     for f in findings:
-        granted = f.allowed and grants.is_granted(f.fingerprint)
+        granted = f.allowed and grants.is_granted(f.fingerprint, root)
         if not granted:
             blocked = True
         out.append({"rule": f.rule, "location": f.location,
@@ -885,10 +888,10 @@ def local_target(root: str, branch: Optional[str], keys: tuple, platform: Option
         raise GitError("no base branch found for `%s` (no main/master to compare with)" % branch)
     diff = repo.git("diff", "-M", *_DIFF_OPTS, base, head)
     report = detector.scan_range(repo, base, head, scope="branch", base_label=label, sarif_at_head=True)
-    det, blocked = _det_dicts(report.findings)
+    det, blocked = _det_dicts(report.findings, root)
     from .verdicts import verdict_of
     word = verdict_of([f for f in report.findings if not f.allowed], report.errors,
-                      [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint)])
+                      [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint, root)])
     subjects = _subjects(repo, "%s..%s" % (base, head))
     return Target("branch", branch, "branch %s%s" % (branch, ": " + subjects if subjects else ""), root, slug, diff,
                   label, det, blocked, head=repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}"),
@@ -1092,15 +1095,20 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         stored["coverage"] = b.to_dict()
         stored["verdict"] = _final_verdict(stored, target.det_blocked, b.complete)
         stored.pop("saved", None)
-        if target.head and stored.get("head") != target.head and stored.get("diff_sha") == diff_sha(target.diff):
-            # the same diff at a new head (GitHub's "Update branch", a rebase): the review covers it as it is
-            stored.update(head=target.head, target=dict(stored.get("target") or {}, kind=target.kind,
-                                                        ref=target.ref, title=target.title, base=target.base))
-            _save_both(dict(stored, cached=False, deterministic=deterministic), key)
+        # the same diff at a new head (GitHub's "Update branch", a rebase): the review covers it as it is
+        moved = bool(target.head and stored.get("head") != target.head
+                     and stored.get("diff_sha") == diff_sha(target.diff))
+        was = (stored.get("repo"), stored.get("slug"), (stored.get("target") or {}).get("kind"),
+               str((stored.get("target") or {}).get("ref")))
         # the same diff may have been reviewed under another target (a branch, then its pull request)
         stored.update(repo=root, slug=target.slug, head=target.head or stored.get("head"),
                       target={"kind": target.kind, "ref": target.ref, "title": target.title, "base": target.base})
         _one_line_each(stored)  # a record stored by a version that kept a finding's line breaks
+        if moved:
+            _save_both(dict(stored, cached=False), key)
+        elif was != (root, target.slug, target.kind, str(target.ref)):
+            # stored as this target's last review too, so what reads it by target (`/foreman reject N`) finds it
+            save(dict(stored, cached=False))
         _finish(ctx, stored)
         return stored
     record = {"schema": SCHEMA_VERSION, "repo": root, "slug": target.slug,
@@ -1151,8 +1159,8 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         same = None if ran and main_model and not same_model_id(ran, main_model) else True
     elif not main_model:
         same = None
-    else:  # what was asked for, not the provider's canonical id (an alias and its dated id would not match)
-        same = same_model(choice.model or "", main_model)
+    else:  # what was asked for, compared as ids (an alias and its dated or prefixed id are the same model)
+        same = same_model_id(choice.model or "", main_model)
     record["model"] = {"provider": shown_provider, "model": shown_model, "source": choice.source,
                        "same_as_author": same, "attributed_to": attributed, "ran": ran}
     record["model_notes"] = list(choice.notes)

@@ -89,11 +89,14 @@ runs:
             exit 2
           fi
           base="origin/$FOREMAN_BASE_REF"
-          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ] &&
-             git -C "$FOREMAN_REPO" merge-base --is-ancestor "$FOREMAN_HEAD" "$base" 2>/dev/null; then
-            echo "::error::Foreman: pull_request_target checks out the base branch, so there is no change to read. Run it on pull_request."
-            exit 2
-          fi
+        fi
+        # Whatever the base's origin (the input or the pull request's base branch): under pull_request_target the
+        # default checkout is the base branch, so a head that is the base or behind it gives an empty range, which
+        # would read as clean.
+        if [ "${GITHUB_EVENT_NAME:-}" = "pull_request_target" ] &&
+           git -C "$FOREMAN_REPO" merge-base --is-ancestor "$FOREMAN_HEAD" "$base" 2>/dev/null; then
+          echo "::error::Foreman: pull_request_target checks out the base branch, so there is no change to read. Run it on pull_request."
+          exit 2
         fi
         python=""
         for candidate in python3 python; do

@@ -628,8 +628,8 @@ def _split(findings: list, repo_root: str) -> tuple:
     """(blockers, marked and waiting for a person, allowed by the person) as dicts; waiting ones are recorded."""
     findings = gate._dedupe(findings)
     blockers = [f for f in findings if not f.allowed]
-    marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint)]
-    granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint)]
+    marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, repo_root)]
+    granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, repo_root)]
     if marked:
         try:
             grants.record_pending(marked, repo_root)
@@ -986,7 +986,7 @@ def local_branches(root: str, deadline: float) -> list:
             report = detector.scan_range(repo, base, "refs/heads/" + name, scope="branch", base_label=label,
                                          sarif_at_head=True)
             blockers = [f for f in report.findings if not f.allowed]
-            marked = [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint)]
+            marked = [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint, repo.root)]
             verdict = _verdict_word({"verdict": verdict_of(blockers, report.errors, marked),
                                      "blockers": blockers, "marked": marked})
             lines.append("  %-28s %4s ahead  %s" % (trim(name, 28), count or "?", verdict))
