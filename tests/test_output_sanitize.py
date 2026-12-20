@@ -338,7 +338,9 @@ class StatusArguments(GitRepoCase):
         self.git("init", "-q", cwd=spaced)
         host = core.Host(name="x", label="X", person=lambda sub: "/foreman:" + sub)
         out = core.person_reply(host, 'status "%s"' % spaced, cwd=self.root)
-        self.assertIn(detector.one_line(spaced), out.replace(os.path.realpath(spaced), spaced))
+        # The repository found is the one with two spaces in its name, shown on one line. Compared from the test's
+        # own folder down: Windows may print the temporary folder's long name where the test holds its short one.
+        self.assertIn(detector.one_line(os.path.join(os.path.basename(self.tmp), "my  repo")), out)
         self.assertEqual(core.person_reply(host, 'status ""', cwd=self.root), commands.EMPTY_PATH)
 
     def test_a_relative_path_resolves_against_the_pinned_repository_first(self):
