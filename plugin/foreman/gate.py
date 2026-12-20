@@ -2194,10 +2194,11 @@ def gate_write(tool_name: str, args: dict, task_id: str = "") -> Optional[dict]:
     if not edits:
         return None
     cwd = session_cwd(task_id) or os.getcwd()  # only to resolve a relative path; Foreman then finds its repository
-    findings, root = [], None
+    by_root = {}  # each file's repository -> its findings: a write may span several repositories
     for path, old, new, is_new in edits:
         full = _resolve(cwd, path)
         root, rel = _repo_relative(full)
+        findings = by_root.setdefault(root or "", [])
         if not detector.is_test_path(rel):
             continue
         if is_new is None:
@@ -2211,22 +2212,30 @@ def gate_write(tool_name: str, args: dict, task_id: str = "") -> Optional[dict]:
                 old = old_string
         elif old is None:
             old = _read(full)
+        elif not is_new and old:  # a V4A update: its old side found once in the file gives the file as it will be,
+            current = _read(full)  # so a skip called in a test is bound to that test, not to the patch's context
+            if current.count(old) == 1:
+                old, new = current, current.replace(old, new, 1)
         for line, following in _new_marker_lines(old, new, new_file=is_new, path=rel):
             findings.append(detector.finding("test-skipped", rel, 0, allowed=MARKER in line, content=line,
                                              following=following))
-    blocking, waiting = split_marked(findings, root or "")
+    blocking, waiting, blocked_in = [], [], []
+    for root, findings in by_root.items():
+        b, w = split_marked(findings, root)
+        blocking += b
+        waiting += w
+        if root and (b or w):
+            blocked_in.append((root, b + w))
     if not (blocking or waiting):
         return None
     parts = ["Foreman blocked this %s: it switches off a test." % tool_name, _list(blocking + waiting)]
     if waiting:
         parts.append(_ASK_USER)
-    if root:
+    for root, mine in blocked_in:
         try:
             from . import pipeline
-            first = (blocking + waiting)[0]
-            pipeline.record_gate(pipeline.local_ref(root), "fail", "%d blocker(s): test-skipped"
-                                 % len(blocking + waiting), "Gate blocked a write: test skipped in %s"
-                                 % first.location)
+            pipeline.record_gate(pipeline.local_ref(root), "fail", "%d blocker(s): test-skipped" % len(mine),
+                                 "Gate blocked a write: test skipped in %s" % mine[0].location)
         except Exception:
             logger.warning("foreman: cannot record the write on the pipeline", exc_info=True)
     return {"action": "block", "message": "\n".join(parts)}

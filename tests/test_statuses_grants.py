@@ -178,6 +178,59 @@ class InlineSkipIsBoundToItsTest(GitRepoCase):
         self.write("tests/test_t.py", new)
         self.assertEqual(list(self.fingerprints().values())[0][:8], waiting[0]["id"][:8])
 
+    def test_a_patch_with_little_context_names_the_test_from_the_file(self):
+        # the patch's context does not reach `def test_b`: the file says which test the call is in
+        head, _, tail = self.text.rpartition("value_11 = 11")
+        self.text = head + "value_11 = 99" + tail  # test_b's last lines differ from test_a's
+        self.write("tests/test_t.py", self.text)
+        self.commit("test_b differs")
+        path = os.path.join(self.root, "tests", "test_t.py")
+        call = "        %s('later')%s" % (SKIP_CALL, MARK)
+        patch = ("*** Begin Patch\n*** Update File: %s\n@@\n         value_11 = 99\n+%s\n         assert True\n"
+                 "*** End Patch\n" % (path, call))
+        d = gate.on_pre_tool_call(tool_name="patch", args={"mode": "patch", "patch": patch}, task_id="t1")
+        self.assertEqual(d["action"], "block")
+        waiting = grants.pending()
+        self.assertEqual(len(waiting), 1)
+        self.write("tests/test_t.py", self.skipped(("test_b",)))
+        self.assertEqual(list(self.fingerprints().values())[0][:8], waiting[0]["id"][:8])
+
+
+class AWriteAcrossRepositories(GitRepoCase):
+    def test_each_finding_waits_in_its_own_repository(self):
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        self.git("init", "-q", cwd=other)
+        files = [os.path.join(self.root, "tests", "test_one.py"), os.path.join(other, "tests", "test_two.py")]
+        patch = "*** Begin Patch\n"
+        for n, path in enumerate(files):
+            patch += "*** Add File: %s\n+%s%s\n+def test_%d():\n+    assert True\n" % (path, SKIP, MARK, n)
+        patch += "*** End Patch\n"
+        d = gate.on_pre_tool_call(tool_name="patch", args={"mode": "patch", "patch": patch}, task_id="t1")
+        self.assertEqual(d["action"], "block")
+        where = {e["location"].split("/")[-1]: e["repo"] for e in grants.pending()}
+        tag = grants.repo_tag
+        self.assertEqual(tag(where["test_one.py"]), tag(self.root))
+        self.assertEqual(tag(where["test_two.py"]), tag(other))
+        self.assertNotEqual(tag(self.root), tag(other))
+
+
+class GrantsAcrossWorktrees(GitRepoCase):
+    def test_a_worktree_shares_its_clone_s_grants_and_another_clone_does_not(self):
+        self.write("app.py", "x = 1\n")
+        self.commit("base")
+        tree = os.path.join(self.tmp, "tree")
+        self.git("worktree", "add", "-q", "-b", "other", tree)
+        clone = os.path.join(self.tmp, "clone")
+        self.git("clone", "-q", self.root, clone, cwd=self.tmp)
+        f = detector.finding("test-skipped", "tests/test_a.py", 3, allowed=True, content=SKIP + MARK,
+                             following="def test_a():")
+        grants.record_pending([f], self.root)
+        self.assertTrue(grants.grant(f.short_id)[0])
+        self.assertTrue(grants.is_granted(f.fingerprint, tree))
+        self.assertFalse(grants.is_granted(f.fingerprint, clone))
+        self.assertGreaterEqual(len(grants.repo_tag(self.root)), 16)
+
 
 class ReviewFailures(PipelineCase):
     def setUp(self):

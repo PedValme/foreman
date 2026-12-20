@@ -502,9 +502,10 @@ aliased decorators (`@skip`, `@u.skip`, `@mark.skip`, `@mark.skipif`) and `pytes
 file is allowed; added to an existing test it is blocked. Outside test files a marker counts only as code: one inside
 a quoted string or a comment does not, except in the files that run the check (CI workflows, Makefile, `tox.ini`,
 `noxfile.py`, `package.json` and similar), where a command can write it into the tests and it counts as written.
-An exception for a skip called inside a test is bound to that test when its definition is found: in a pull request
-read only from GitHub's diff, more than eight lines below the definition, it is bound to the line and the next one
-only, so the same call followed by the same line in another test of that file is covered by it.
+An exception for a skip called inside a test is bound to that test when its definition is found. In a pull request
+read only from GitHub's diff, the file is not read: the definition is found only among the eight lines above the call
+in the same hunk of the diff. Otherwise the exception is bound to the line and the next one only, so the same call
+followed by the same line in another test of that file is covered by it.
 
 **What the gate does not follow:**
 - commits made by an interpreter (a script calling git, Hermes's `execute_code`), git aliases or other tools are not
@@ -619,8 +620,9 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   have not allowed is recorded as waiting for you and does not start the `finish` review loop. A change whose gate
   is INCOMPLETE or NEEDS YOUR OK never becomes ready, whatever the review says.
 - **An exception is bound to its repository and, for a skip called inside a test (`pytest.skip(…)`,
-  `self.skipTest(…)`, `t.Skip(…)`), to that test.** An exception allowed in one repository, or for one test, no
-  longer covers the same line elsewhere. Exceptions allowed before this version no longer match.
+  `self.skipTest(…)`, `t.Skip(…)`), to that test.** An exception allowed in one repository (and its worktrees), or
+  for one test, no longer covers the same line in another clone or another test. A write that spans several
+  repositories records each finding in its own. Exceptions allowed before this version no longer match.
 - **The review fails closed on odd answers.** A reviewer call that returns nothing ends COULD NOT RUN, and a finding
   whose line is not a finite number keeps no line. A `reviewer_model` that is the session's model under a dated or
   prefixed id is said to be the same model.

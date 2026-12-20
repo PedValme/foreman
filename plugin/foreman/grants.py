@@ -99,13 +99,31 @@ def _prune(data: dict, now: float) -> None:
     data["pending"] = pending
 
 
+_TAGS: dict = {}  # resolved root -> tag: one git call per repository and process
+_TAGS_MAX = 64
+
+
 def repo_tag(repo: str) -> str:
-    """A short, stable tag of a repository's root ("" when none is known): the same root spelled otherwise (a
-    trailing separator, a link to it, another case on a case-insensitive system) gives the same tag."""
+    """A stable tag of a repository ("" when none is known), from its git directory shared by all its worktrees
+    (``git rev-parse --git-common-dir``): a worktree and its clone share a tag, two clones do not, and the same root
+    spelled otherwise (a trailing separator, a symbolic link to it) gives the same tag. When git cannot say, the
+    resolved root is the tag's source, so a worktree's grant is then asked for again."""
     if not repo:
         return ""
-    norm = os.path.normcase(os.path.realpath(os.path.abspath(repo)))
-    return hashlib.sha256(norm.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    root = os.path.realpath(os.path.abspath(repo))
+    if root not in _TAGS:
+        source = root
+        try:
+            from .detector import Repo
+            common = Repo(root, budget=5).try_git("rev-parse", "--git-common-dir")
+            if common:
+                source = "git:" + os.path.realpath(os.path.join(root, common))
+        except Exception:  # noqa: BLE001 — only a tag: without git it falls back to the root
+            pass
+        if len(_TAGS) >= _TAGS_MAX:
+            _TAGS.clear()
+        _TAGS[root] = hashlib.sha256(os.path.normcase(source).encode("utf-8", "surrogateescape")).hexdigest()[:20]
+    return _TAGS[root]
 
 
 def _key(fingerprint: str, repo: str) -> str:
