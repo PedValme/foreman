@@ -154,8 +154,10 @@ short id, and the agent is told to ask you.
 /foreman allow <id>      allow that exact finding for 24 hours
 ```
 
-An exception covers exactly what you reviewed: for a marked line, that line and the test below it; for a file, that
-version of the file. Any later change is checked again.
+An exception covers exactly what you reviewed, in the repository where it was found: for a marked line, that line
+and the test below it (for a skip called inside a test's body, that test); for a file, that version of the file. Any
+later change, and the same line in another repository, is checked again. When the same finding waits in two
+repositories, `/foreman allow` lists it once per repository, with its own id.
 
 ### When Foreman asks a person instead of blocking
 
@@ -500,6 +502,10 @@ aliased decorators (`@skip`, `@u.skip`, `@mark.skip`, `@mark.skipif`) and `pytes
 file is allowed; added to an existing test it is blocked. Outside test files a marker counts only as code: one inside
 a quoted string or a comment does not, except in the files that run the check (CI workflows, Makefile, `tox.ini`,
 `noxfile.py`, `package.json` and similar), where a command can write it into the tests and it counts as written.
+An exception for a skip called inside a test is bound to that test when its definition is found. In a pull request
+read only from GitHub's diff, the file is not read: the definition is found only among the eight lines above the call
+in the same hunk of the diff. Otherwise the exception is bound to the line and the next one only, so the same call
+followed by the same line in another test of that file is covered by it.
 
 **What the gate does not follow:**
 - commits made by an interpreter (a script calling git, Hermes's `execute_code`), git aliases or other tools are not
@@ -609,6 +615,18 @@ Every change since 0.1.0 was read again together, and this version fixes what th
 - **A text file under a binary's name is read by its content** (a `keys.bin` that is text), and the usual
   `.gitattributes` lines for binary formats and model weights are no finding.
 - **A secret marked as an exception does not cover the one it replaced** in the pushed history.
+- **Only a CLEAN gate reads as clean on the pipeline.** A command Foreman lets through only with your approval (a
+  push of several branches) is recorded as NEEDS YOUR OK, not as passed. At the end of a turn, a marked finding you
+  have not allowed is recorded as waiting for you and does not start the `finish` review loop. A change whose gate
+  is INCOMPLETE or NEEDS YOUR OK never becomes ready, whatever the review says.
+- **An exception is bound to its repository and, for a skip called inside a test (`pytest.skip(…)`,
+  `self.skipTest(…)`, `t.Skip(…)`), to that test.** An exception allowed in one repository (and its worktrees), or
+  for one test, no longer covers the same line in another clone or another test. A write that spans several
+  repositories records each finding in its own. Exceptions allowed before this version no longer match.
+- **The review fails closed on odd answers.** A reviewer call that returns nothing ends COULD NOT RUN, and a finding
+  whose line is not a finite number keeps no line. A `reviewer_model` that is the session's model under a dated or
+  prefixed id is said to be the same model.
+- **A stored review reused for a pull request is stored under it**, so `/foreman reject <n>` includes it.
 - **CI reads the change from where it left the base**, refuses a clone cut short of it, finds the severity of a SARIF rule
   kept in a tool's pack, and reports a scanner run that failed.
 - **You hear of a change left unfixed.** With `finish`, a change the review sent back, whose agent ended the turn

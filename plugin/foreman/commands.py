@@ -61,8 +61,8 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
         return {"verdict": "ERROR", "repo": root, "message": str(e)}
     findings = _dedupe(branch.findings + worktree.findings)
     blockers = [f for f in findings if not f.allowed]
-    marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint)]
-    granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint)]
+    marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, root)]
+    granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, root)]
     errors = list(dict.fromkeys(branch.errors + worktree.errors))  # reports .foreman.json names and cannot be read
     # A SARIF result in a file the branch changed blocks there and is "outside the change" of the clean working tree:
     # one result, so it is shown once, as the blocker (found in a real session with a hermes-security export).

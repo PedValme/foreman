@@ -2,13 +2,15 @@
 
 A finding marked ``foreman:allow`` by the agent stays blocked and is recorded here as *pending*. Only a person can
 turn it into a *grant*: slash commands are typed by the user, never called by the model. A grant is bound to the
-finding's fingerprint (rule, file and the marked line's content), so an unrelated change cannot reuse it, and it
-expires after 24 hours.
+finding's fingerprint (rule, file and the marked line's content) and to the repository it was found in, so an
+unrelated change, or the same line in another repository, cannot reuse it; and it expires after 24 hours.
 
-The store is a JSON file in the plugin's data directory (``plugin_data_dir``), outside the repository.
+The store is a JSON file in the plugin's data directory (``plugin_data_dir``), outside the repository. Its keys are
+``<fingerprint>:<repository tag>``; a key without a tag (written before grants were scoped) matches nothing.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -87,19 +89,53 @@ def _save(data: dict) -> None:
 
 
 def _prune(data: dict, now: float) -> None:
-    data["granted"] = {k: v for k, v in data["granted"].items() if v.get("expires", 0) > now}
-    pending = {k: v for k, v in data["pending"].items() if v.get("created", 0) + PENDING_TTL_SECONDS > now}
+    # a key without a repository tag was written before grants were scoped: it matches nothing, so it goes
+    data["granted"] = {k: v for k, v in data["granted"].items() if ":" in k and v.get("expires", 0) > now}
+    pending = {k: v for k, v in data["pending"].items()
+               if ":" in k and v.get("created", 0) + PENDING_TTL_SECONDS > now}
     if len(pending) > MAX_PENDING:
         newest = sorted(pending.items(), key=lambda kv: kv[1].get("created", 0))[-MAX_PENDING:]
         pending = dict(newest)
     data["pending"] = pending
 
 
-def is_granted(fingerprint: str) -> bool:
+_TAGS: dict = {}  # resolved root -> tag: one git call per repository and process
+_TAGS_MAX = 64
+
+
+def repo_tag(repo: str) -> str:
+    """A stable tag of a repository ("" when none is known), from its git directory shared by all its worktrees
+    (``git rev-parse --git-common-dir``): a worktree and its clone share a tag, two clones do not, and the same root
+    spelled otherwise (a trailing separator, a symbolic link to it) gives the same tag. When git cannot say, the
+    resolved root is the tag's source, so a worktree's grant is then asked for again."""
+    if not repo:
+        return ""
+    root = os.path.realpath(os.path.abspath(repo))
+    if root not in _TAGS:
+        source = root
+        try:
+            from .detector import Repo
+            common = Repo(root, budget=5).try_git("rev-parse", "--git-common-dir")
+            if common:
+                source = "git:" + os.path.realpath(os.path.join(root, common))
+        except Exception:  # noqa: BLE001 — only a tag: without git it falls back to the root
+            pass
+        if len(_TAGS) >= _TAGS_MAX:
+            _TAGS.clear()
+        _TAGS[root] = hashlib.sha256(os.path.normcase(source).encode("utf-8", "surrogateescape")).hexdigest()[:20]
+    return _TAGS[root]
+
+
+def _key(fingerprint: str, repo: str) -> str:
+    return "%s:%s" % (fingerprint, repo_tag(repo))
+
+
+def is_granted(fingerprint: str, repo: str) -> bool:
+    """A person allowed this finding in this repository, and the grant has not expired."""
     if not fingerprint:
         return False
     with _lock:
-        grant = _load()["granted"].get(fingerprint)
+        grant = _load()["granted"].get(_key(fingerprint, repo))
     return bool(grant and grant.get("expires", 0) > time.time())
 
 
@@ -112,32 +148,56 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
         data, now = _load(), time.time()
         _prune(data, now)
         for f in findings:
-            if f.fingerprint in data["granted"]:
+            key = _key(f.fingerprint, repo)
+            if key in data["granted"]:
                 continue
-            data["pending"][f.fingerprint] = {"id": f.short_id, "rule": f.rule, "location": f.location,
-                                              "message": f.message, "repo": repo, "created": now}
+            data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
+                                    "message": f.message, "repo": repo, "created": now}
         _save(data)
+
+
+def _shown_ids(section: dict) -> dict:
+    """key -> the id to show: the finding's short id, with its repository's tag when the same finding waits in
+    more than one repository."""
+    by_short = {}
+    for key in section:
+        by_short.setdefault(key[:8], []).append(key)
+    out = {}
+    for short, keys in by_short.items():
+        for key in keys:
+            out[key] = short if len(keys) == 1 else "%s:%s" % (short, key.partition(":")[2][:6])
+    return out
 
 
 def pending() -> list:
     with _lock:
         data = _load()
         _prune(data, time.time())
-    return sorted(data["pending"].values(), key=lambda v: v.get("created", 0))
+    shown = _shown_ids(data["pending"])
+    items = [dict(v, id=shown[k]) for k, v in data["pending"].items()]
+    return sorted(items, key=lambda v: v.get("created", 0))
 
 
 def grant(short_id: str) -> tuple:
-    """(True, entry) when ``short_id`` names one pending finding, else (False, reason)."""
+    """(True, entry) when ``short_id`` names one pending finding, else (False, reason). ``<id>:<tag>`` picks the
+    repository when the same finding waits in several."""
     short_id = (short_id or "").strip().lower()
-    if len(short_id) < 4:
+    want_fp, _, want_tag = short_id.partition(":")
+    if len(want_fp) < 4:
         return False, "Give the id Foreman printed (at least 4 characters)."
     with _lock:
         data, now = _load(), time.time()
         _prune(data, now)
-        matches = [fp for fp in data["pending"] if fp.startswith(short_id)]
+        matches = [k for k in data["pending"] if ":" in k and k.partition(":")[0].startswith(want_fp)
+                   and k.partition(":")[2].startswith(want_tag)]
         if not matches:
             return False, "No pending finding with id `%s`." % short_id
         if len(matches) > 1:
+            if len({k.partition(":")[0] for k in matches}) == 1:
+                shown = _shown_ids(data["pending"])
+                return False, "Id `%s` waits in several repositories; give one of %s." % (
+                    short_id, ", ".join("`%s` (%s)" % (shown[k], data["pending"][k].get("repo") or "?")
+                                        for k in matches))
             return False, "Id `%s` is ambiguous; give more characters." % short_id
         fp = matches[0]
         entry = data["pending"].pop(fp)
