@@ -93,7 +93,16 @@ class _Op(str):
 
 
 class _Redir(str):
-    """An unquoted output redirection (``>``, ``>>``, ``>&2``); its target, if any, is the next word."""
+    """An unquoted output redirection (``>``, ``>>``, ``>&2``); its target, if any, is the next word. A heredoc's
+    (``<<``, ``<<-``) keeps its ``body`` and whether its delimiter was ``quoted`` (the shell then expands nothing)."""
+    body = None
+    quoted = False
+
+
+class _Word(str):
+    """A word, quotes removed. ``expands``: the shell fills part of it in when it runs (a substitution, a variable
+    outside single quotes), so its text here is not what the program gets."""
+    expands = False
 
 
 def _heredoc(command: str, i: int) -> Optional[tuple]:
@@ -247,12 +256,15 @@ def tokenize(command: str, _depth: int = 0) -> list:
     plain = True  # nothing in the current word was quoted or escaped
     line_start, heredocs, lines = 0, [], None  # this line's first token, and the heredocs it opened
     unclosed = False  # a `$(` with no end: the next ones are not looked for either (linear time)
+    expands = False  # the shell fills part of the current word in
 
     def flush():
-        nonlocal buf, has_word, plain
+        nonlocal buf, has_word, plain, expands
         if has_word:
-            tokens.append("".join(buf))
-        buf, has_word, plain = [], False, True
+            word = _Word("".join(buf))
+            word.expands = expands
+            tokens.append(word)
+        buf, has_word, plain, expands = [], False, True, False
 
     def on_its_own(text):
         op(_Op("\n"))
@@ -261,7 +273,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
 
     def substitution(end, runs):
         """The substitution from ``i`` to ``end``: text of the current word; a gated command it ``runs``, read."""
-        nonlocal i
+        nonlocal i, expands
+        expands = True
         buf.append(command[i:end])
         i = end
         if _depth < _MAX_NESTED_BODIES and _quick(runs):
@@ -290,8 +303,11 @@ def tokenize(command: str, _depth: int = 0) -> list:
                     continue
                 unclosed = True
                 buf.append(c)
+                expands = True
             else:
                 buf.append(c)
+                if quote == '"' and c == "$" and re.match(r"[\w{(@*#?!$-]", command[i + 1:i + 2]):
+                    expands = True
             i += 1
             continue
         if c == "$" and _ANSI_QUOTED.match(command, i):
@@ -329,11 +345,14 @@ def tokenize(command: str, _depth: int = 0) -> list:
                 buf, has_word = [], False
             flush()
             m = (_REDIR if c == ">" else _REDIR_IN).match(command, i)  # never command[i:]: quadratic
+            redir = _Redir(m.group(0))
             if m.group(0) in ("<<", "<<-"):
                 heredoc = _heredoc(command, i)
                 if heredoc:
-                    heredocs.append(heredoc)
-            tokens.append(_Redir(m.group(0)))
+                    raw = _DELIMITER.match(command, i + len(m.group(0)))
+                    redir.quoted = bool(raw and re.search(r"['\"\\]", raw.group(1)))
+                    heredocs.append((heredoc, redir))
+            tokens.append(redir)
             i += len(m.group(0))
             continue
         elif c == "}" and has_word and braces and (i + 1 >= n or command[i + 1] in " \t\r\n;|&)<>"):
@@ -352,17 +371,19 @@ def tokenize(command: str, _depth: int = 0) -> list:
             op(_Op(sign))
             i += len(sign)
             if c == "\n":
-                for heredoc in heredocs if _depth < _MAX_NESTED_BODIES else ():
+                for heredoc, redir in heredocs if _depth < _MAX_NESTED_BODIES else ():
                     lines = lines or _Lines(command)
                     closing = lines.close(heredoc, i)
                     if closing:  # else never closed: read on as it is
-                        on_its_own(command[i:closing[0]])
+                        redir.body = command[i:closing[0]]  # what the command it is attached to reads
+                        on_its_own(redir.body)
                         i = closing[1]
                 line_start, heredocs = len(tokens), []
             continue
         else:
             buf.append(c)
             has_word = True
+            expands = expands or c == "$"
         i += 1
     flush()
     if before:
@@ -413,10 +434,35 @@ class Action:
     preceded_by: str = ""      # an earlier part of the same command line that may change what this one records
     inline_config: list = field(default_factory=list)  # `git -c key=value` settings that change what a push sends
     unread: str = ""  # why Foreman cannot read what this command publishes: a person is asked
+    stdin: Optional[str] = None  # the heredoc or here-string the command reads, when it is written in the line
 
 
 # Variables that make git use another repository, work tree or index than the directory's own.
 _GIT_PLACE_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+_ELSEWHERE = ("%s runs with `%s`: git records in another repository, work tree or index than the folder Foreman "
+              "reads, so it cannot read what it records. Approve only if you have checked it.")
+# Variables that give git configuration (a push's remotes and refspecs among it) for one command, like `git -c`.
+_GIT_CONFIG_ENV = re.compile(r"^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM)$")
+
+
+def _stdin_of(words: list) -> Optional[str]:
+    """The text a command reads on standard input when the line itself holds it: a heredoc's body (as the shell
+    passes it: without leading tabs for ``<<-``) or a here-string. None for anything else (a pipe, a file) and for a
+    body the shell would still expand (an unquoted delimiter with ``$`` or a backtick in it)."""
+    for k, w in enumerate(words):
+        if not isinstance(w, _Redir):
+            continue
+        if w in ("<<", "<<-"):
+            body = w.body
+            if body is None or (not w.quoted and re.search(r"[$`]", body)):
+                return None
+            return "".join(line.lstrip("\t") for line in body.splitlines(True)) if w == "<<-" else body
+        if w == "<<<":
+            text = words[k + 1] if k + 1 < len(words) else None
+            return None if text is None or getattr(text, "expands", True) else text + "\n"
+        if w.startswith("<"):
+            return None
+    return None
 _FED = ("`%s` takes its arguments from `xargs` or a `{}` placeholder: Foreman cannot read what it would publish. Run "
         "it with its arguments written out, or approve if you have checked what it publishes.")
 
@@ -466,6 +512,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
     action runs in ``_UNKNOWN_DIR``."""
     state = _state if _state is not None else {"unsafe": "", "git_add": False, "gated": ""}
     actions, stack, subshells = [], [], []
+    oldpwd = None  # where a `cd -` goes back to, once this line has moved
 
     def unsafe(words):
         state["unsafe"] = state["unsafe"] or _short(" ".join(words))
@@ -473,19 +520,24 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
     for words in _parts(command):
         if isinstance(words, _Op):  # a subshell: what moves inside it stays inside it
             if words == "(":
-                subshells.append((cwd, located, list(stack)))
+                subshells.append((cwd, located, list(stack), oldpwd))
             elif subshells:
-                cwd, located, stack = subshells.pop()
+                cwd, located, stack, oldpwd = subshells.pop()
             continue
         original = list(words)
         words, writes_file = _strip_redirs(words)
         env_bypass = state.get("env_bypass", "")
-        here, fed, elsewhere = cwd, "", False  # where this one command runs; the wrapper that feeds it its arguments
+        here, fed = cwd, ""  # where this one command runs; the wrapper that feeds it its arguments
+        elsewhere, env_config = "", []  # `GIT_DIR=…` and the like; git configuration given in the environment
         here_located = located
         while words and (_ASSIGNMENT.match(words[0]) or _prog(words[0]) in _WRAPPERS):
             if _ASSIGNMENT.match(words[0]):
                 env_bypass = env_bypass or _hook_env_bypass(words[0])
-                elsewhere = elsewhere or words[0].partition("=")[0].upper() in _GIT_PLACE_ENV
+                name = words[0].partition("=")[0].upper()
+                if name in _GIT_PLACE_ENV:
+                    elsewhere = elsewhere or words[0]
+                elif _GIT_CONFIG_ENV.match(name):
+                    env_config.append(words[0])
                 words = words[1:]
             else:
                 fed = fed or ("xargs" if _prog(words[0]) == "xargs" else "")
@@ -493,8 +545,14 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
                 if chdir is not None:
                     here, here_located = (_resolve(here, chdir) if chdir else _UNKNOWN_DIR), True
                 words = _skip_wrapper(words)
-        if elsewhere:  # git records in another repository or index than the folder's: Foreman cannot tell which
-            here, here_located = _UNKNOWN_DIR, True
+
+        def mark(act):
+            """What the environment in front of the command does to it."""
+            if elsewhere:  # git records in another repository or index than the folder's: Foreman cannot read it
+                act.unread = act.unread or _ELSEWHERE % (_LABELS[act.kind], _short(elsewhere, 60))
+            if env_config and act.kind in ("push", "repo-create"):  # like `git -c`: what it adds, a person checks
+                act.inline_config += env_config
+            return act
         if not words:
             continue
         prog = _prog(words[0])
@@ -503,10 +561,12 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             target = next((w for w in args if not w.startswith("-")), None)
             if prog == "pushd":
                 stack.append(cwd)
-            if "-" in args or any(re.match(r"^[+-]\d+$", w) for w in args) or (prog == "pushd" and not target):
-                cwd = _UNKNOWN_DIR  # the previous directory, or one of the stack's: Foreman does not know it
+            if prog != "pushd" and args == ["-"] and oldpwd:
+                cwd, oldpwd = oldpwd, cwd  # `cd x; cd -`: back where this line was
+            elif "-" in args or any(re.match(r"^[+-]\d+$", w) for w in args) or (prog == "pushd" and not target):
+                cwd, oldpwd = _UNKNOWN_DIR, cwd  # the previous directory, or the stack's: not known here
             else:
-                cwd = _resolve(cwd, target) if target else os.path.expanduser("~")
+                cwd, oldpwd = (_resolve(cwd, target) if target else os.path.expanduser("~")), cwd
             located, state["moved"] = True, True
             continue
         if prog == "popd":
@@ -532,7 +592,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
                 outer_env = state.get("env_bypass", "")
                 state["env_bypass"] = env_bypass  # HUSKY=0 bash -c 'git commit' still skips the hooks
                 try:
-                    actions += parse_actions(inner, here, here_located, _depth + 1, state)
+                    actions += [mark(a) for a in parse_actions(inner, here, here_located, _depth + 1, state)]
                 finally:
                     state["env_bypass"] = outer_env
             else:
@@ -564,6 +624,8 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             act.preceded_by = act.preceded_by or "`%s`" % _short(words[0], 40)
         if fed or "{}" in act.args:  # a placeholder another program fills in (`find … -exec`, `parallel`)
             act.unread = act.unread or _FED % _short(" ".join(words), 60)
+        mark(act)
+        act.stdin = _stdin_of(original)
         if state["gated"]:
             act.preceded_by = state["gated"]
         elif state["unsafe"]:
@@ -655,7 +717,7 @@ _PUSH_FORCE_FLAG = re.compile(r"^(-[uqv]*f[uqvf]*|--force|--force-if-includes|--
 
 
 def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
-    hooks_bypassed, bypass, i, inline, elsewhere = False, "", 0, [], False
+    hooks_bypassed, bypass, i, inline, elsewhere = False, "", 0, [], ""
     while i < len(words):
         w = words[i]
         if w == "-C" and i + 1 < len(words):
@@ -668,10 +730,11 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
                 inline.append(words[i + 1])
             i += 2
         elif w.startswith(("--work-tree=", "--git-dir=")):
-            elsewhere = True  # another repository, or this one's index with another folder's files
+            elsewhere = elsewhere or w  # another repository, or this one's index with another folder's files
             i += 1
         elif w in ("--git-dir", "--work-tree", "--namespace", "--exec-path") and i + 1 < len(words):
-            elsewhere = elsewhere or w in ("--git-dir", "--work-tree")
+            if w in ("--git-dir", "--work-tree"):
+                elsewhere = elsewhere or "%s %s" % (w, words[i + 1])
             i += 2
         elif w.startswith("-"):
             i += 1
@@ -679,16 +742,17 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
             break
     if i >= len(words):
         return None, ""
-    if elsewhere:  # what git records there is not what Foreman would read in the folder: it cannot tell
-        cwd, located = _UNKNOWN_DIR, True
     sub, rest = words[i], words[i + 1:]
+    # what git records with another git dir or work tree is not what Foreman would read in the folder: a person
+    unread = _ELSEWHERE % ("`git %s`" % sub, _short(elsewhere, 60)) if elsewhere else ""
     if sub == "commit":
         flag = _commit_no_verify(rest)
-        return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located), sub
+        return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
+                      unread=unread), sub
     if sub == "push":
         flag = next((a for a in rest if _NO_VERIFY.match(a)), "")
         return Action("push", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
-                      inline_config=inline), sub
+                      inline_config=inline, unread=unread), sub
     if sub == "subtree" and "push" in rest:
         return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, unread=(
             "`git subtree push` publishes a history it builds from one folder at that moment: Foreman cannot read it "
@@ -868,6 +932,15 @@ _API_GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMer
 _API_READ_LIMIT = 1 << 20
 
 
+def _part_of(word: str, text: str) -> str:
+    """``text``, a part of ``word``, keeping whether the shell fills ``word`` in."""
+    if not hasattr(word, "expands"):
+        return text
+    part = _Word(text)
+    part.expands = word.expands
+    return part
+
+
 def _api_options(args: list):
     """(option, value) for each option of ``gh api`` (None for a switch) and ("", word) for each other word, read
     as gh's flag parser reads them: ``--method=PUT``, ``--method PUT``, ``-XPUT``, ``-X=PUT``, ``-X PUT`` and
@@ -885,6 +958,8 @@ def _api_options(args: list):
             if name in _API_VALUE_LONG:
                 if not eq:
                     inline, i = (args[i] if i < len(args) else ""), i + 1
+                else:
+                    inline = _part_of(a, inline)
                 yield name, inline
             else:
                 yield name, None
@@ -894,7 +969,7 @@ def _api_options(args: list):
                 if ch in _API_VALUE_SHORT:
                     rest = a[k + 1:]
                     if rest:
-                        yield "-" + ch, rest[1:] if rest.startswith("=") else rest
+                        yield "-" + ch, _part_of(a, rest[1:] if rest.startswith("=") else rest)
                     else:
                         yield "-" + ch, args[i] if i < len(args) else ""
                         i += 1
@@ -974,7 +1049,7 @@ def _repo_create(args: list) -> tuple:
 _API_BRANCH_WRITE = re.compile(r"(?:^|/)repos/[^/]+/[^/]+/(?:contents(?:/|$)|git/refs(?:/|$)|git/commits/?$|"
                                r"pulls/[^/]+/update-branch/?$)")
 # GraphQL mutations that do the same.
-_API_GRAPHQL_WRITE = re.compile(r"\b(?:createCommitOnBranch|updateRefs?|createRef)\b")
+_API_GRAPHQL_WRITE = re.compile(r"\b(?:createCommitOnBranch|updateRefs?|createRef|updatePullRequestBranch)\b")
 # A query field's value the shell fills in when it runs: a substitution, or a variable that is all of it (the
 # trailing `$` of an unquoted `query=$(…)`, which the shell's parentheses split off).
 _API_UNSEEN_VALUE = re.compile(r"\$\(|`|\$\{|^\s*\$\w*\s*$|\$$")
@@ -995,7 +1070,11 @@ def _api_call(args: list, cwd: Optional[str]) -> tuple:
                 files.append(v[1:])
                 continue
             raw.append(v)  # with -f a literal value, "@" included
-            unseen = unseen or (field_name == "query" and bool(_API_UNSEEN_VALUE.search(v)))
+            # whether the shell fills it in, as the word was written (a backtick in single quotes is text); a word
+            # with no such record (rebuilt from parts) by what it holds
+            expands = getattr(value, "expands", None)
+            unseen = unseen or (field_name == "query" and (expands if expands is not None
+                                                           else bool(_API_UNSEEN_VALUE.search(v))))
         elif name == "--input":
             body = value or ""  # gh reads the last one
     if not endpoint:
@@ -1271,6 +1350,8 @@ class Outcome:
     repos: list = field(default_factory=list)
     sarif_notes: list = field(default_factory=list)  # non-blocking SARIF notes, shown in one compact line
     state: list = field(default_factory=list)  # what an approval covers besides the message (the commits pushed)
+    # the errors do not pass with time (a directory that is not on this host): "always" may cover them
+    lasting: bool = False
 
 
 _MAX_MESSAGE_BYTES = 64 * 1024
@@ -1283,7 +1364,13 @@ def _commit_message(act: Action, errors: Optional[list] = None) -> str:
     parts = _option_values(act.args, "-m", "--message")
     for path in _option_values(act.args, "-F", "--file"):
         if path == "-":
-            errors.append("the commit message comes from standard input, which Foreman cannot read")
+            if act.stdin is not None:  # a heredoc or here-string written in the line: read as the message
+                parts.append(act.stdin)
+                if len(act.stdin.encode("utf-8")) > _MAX_MESSAGE_BYTES:
+                    errors.append("the commit message given on standard input is over 64 KB and was not read whole")
+            else:
+                errors.append("the commit message comes from standard input (a pipe or a file), which Foreman "
+                              "cannot read")
             continue
         full = _resolve(act.cwd, path)
         if os.path.exists(full) and not os.path.isfile(full):  # a FIFO or a device would hold the hook
@@ -1330,6 +1417,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
     if not os.path.isdir(act.cwd):
         out.errors.append("the working directory %s does not exist on the Hermes host (a remote terminal backend?)"
                           % act.cwd)
+        out.lasting = True  # with a remote backend it never will: an "always" answer covers that place and kind
+        out.state.append("not on this host: %s %s" % (act.kind, act.cwd))
         return out
     try:
         # Only "not a git repository" means there is none: any other failure is one Foreman could not read past.
@@ -1577,15 +1666,20 @@ _MAX_FOLLOWED_TAGS = 500
 
 
 def _followed_tag_findings(repo: Repo, positional: list, found: list) -> None:
-    """Adds to ``found`` the secrets in the annotations of the tags ``--follow-tags`` sends along: every annotated tag
-    on the history of what the push sends (git sends those the remote lacks, which Foreman cannot ask the remote
-    for, so it reads them all). One git call lists them with their messages; too many to read raise."""
+    """Adds to ``found`` the secrets in the annotations of the tags ``--follow-tags`` sends along: the annotated tags
+    on the history of what the push sends whose target that remote does not have yet (reachable from none of its
+    remote-tracking branches: a tag on published history was published with it, or is not this push's doing).
+    One git call lists them with their messages; too many to read raise."""
     sources = [s for s in (_src(r) for r in positional[1:]) if s] if len(positional) > 1 else ["HEAD"]
     heads = [h for h in dict.fromkeys(repo.try_git("rev-parse", "--verify", "-q", s + "^{commit}") for s in sources)
              if h]
+    remote = positional[0] if positional else _bare_push_remote(repo, _local_branch(repo, "HEAD"))
+    has = (repo.try_git("for-each-ref", "--format=%(objectname)", "refs/remotes/%s" % remote) or "").split()
+    not_there = ["--no-merged=" + sha for sha in dict.fromkeys(has)]
     for head in heads:
-        listing = repo.git("for-each-ref", "--merged=" + head, "--format=%(objecttype) %(objectsize) %(*objecttype) "
-                           "%(objectname) %(refname)%00%(contents)%00", "refs/tags")
+        listing = repo.git("for-each-ref", "--merged=" + head, *not_there,
+                           "--format=%(objecttype) %(objectsize) %(*objecttype) %(objectname) %(refname)%00"
+                           "%(contents)%00", "refs/tags")
         parts = listing.split("\0")
         entries = [(parts[k].strip(), parts[k + 1]) for k in range(0, len(parts) - 1, 2)]
         annotated = [(h, text) for h, text in entries if h.startswith("tag ")]
@@ -1743,7 +1837,45 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         else:
             return _published_push_report(repo, head, upstream, "", upstream_ref[len("refs/remotes/"):])
     base, label = repo.base_ref(head)
-    return detector.scan_range(repo, base, head, scope="push", base_label=label)
+    report = detector.scan_range(repo, base, head, scope="push", base_label=label)
+    _history_no_remote_has(repo, act, remote, head, base, report, out, every_ref)
+    return report
+
+
+_SECRET_RULES = {"secret", "secret-history", "env-file"}
+_MAX_UNPUBLISHED = 5000
+
+
+def _history_no_remote_has(repo: Repo, act: Action, remote: str, head: str, base: Optional[str], report,
+                           out: Outcome, every_ref: Callable) -> None:
+    """The commits a push publishes that no remote has, when the range from a local base leaves them out: the first
+    push to an empty remote (`git push -u origin main`, `gh repo create --push`) read nothing at all, its whole
+    history included (found in a review). Their secrets are read; what they do to tests and checks has no base on
+    any remote to be read against, so a person is asked, as when they are too many to read. A remote that is not
+    configured and is no URL or path makes git fail on its own."""
+    if act.kind != "repo-create" and remote not in (repo.try_git("remote") or "").split() \
+            and not re.search(r"[/:\\]", remote or ""):
+        return
+    if repo.base_ref(head, remote_only=True)[0]:
+        return  # a remote has the base: the range from it is what goes out
+    count = lambda *args: int((repo.try_git("rev-list", "--count", *args) or "0").strip() or 0)
+    unpublished = count(head, "--not", "--remotes")
+    if not unpublished or (count("%s..%s" % (base, head)) if base else unpublished) >= unpublished:
+        return
+    what = "`%s` publishes %d commits that no remote has yet" % (
+        "git push %s" % " ".join(act.args) if act.kind == "push" else _LABELS[act.kind].strip("`"), unpublished)
+    out.state.append(every_ref())
+    if unpublished > _MAX_UNPUBLISHED:
+        out.notes.append("%s, too many to read. Approve only if you have checked them for secrets, tests and "
+                         "checks." % what)
+        return
+    whole = detector.scan_range(repo, None, head, scope="push")
+    seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+    report.findings += [f for f in whole.findings
+                        if f.rule in _SECRET_RULES and (f.rule, f.file, f.line, f.message) not in seen]
+    report.errors += [e for e in whole.errors if e not in report.errors]
+    out.notes.append("%s: Foreman read them for secrets, but no remote has a base branch to read what they do to "
+                     "tests and checks against. Approve only if you have checked them." % what)
 
 
 def _bare_push_remote(repo: Repo, branch: str) -> str:
@@ -1798,6 +1930,11 @@ def _other_remote(repo: Repo, positional: list, head: str, inline: Iterable = ()
         label = repo.base_ref(head, remote_only=True)[1]
         upstream = (repo.try_git("for-each-ref", "--format=%(upstream)", "refs/heads/" + branch) or "").strip()
         if label and upstream == "refs/remotes/" + label:
+            return None
+        # A branch that remote does not have yet publishes only what it lacks: read against the upstream, which it
+        # already has (found in a review: read from the base instead, a branch cut from `develop` was refused for
+        # what `develop` had already published).
+        if not repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst)):
             return None
     tip = None
     if dst and remote in (repo.try_git("remote") or "").split():
@@ -2063,7 +2200,7 @@ def directive(what: str, outcome: Outcome) -> Optional[dict]:
     parts += outcome.notes
     if parts and outcome.sarif_notes:
         parts.append(detector.compact_notes(outcome.sarif_notes))
-    state = outcome.state + ([_once()] if outcome.errors else [])
+    state = outcome.state + ([_once()] if outcome.errors and not outcome.lasting else [])
     return _approve("\n\n".join(parts), state) if parts else None
 
 
@@ -2108,36 +2245,101 @@ def _switches_foreman_off(command: str) -> bool:
 
 
 # Hermes's config file, where `plugins.disabled` turns Foreman off: named by a path through a Hermes home.
-_CONFIG_NAME = re.compile(r"(?i)\bconfig\.ya?ml\b")
-_HERMES_PLACE = re.compile(r"(?i)\.hermes\b|\bhermes_home\b")
-# Programs that only read a file they are given: reading Hermes's config changes nothing.
+_CONFIG_NAME = re.compile(r"(?i)config\.ya?ml")
+# A Hermes home as the shell spells it (`~/.hermes`, `$HOME/.hermes`, `$HERMES_HOME`, a profile in either), and its
+# config file there.
+_HOME_SPELT = r"(?:(?:~|\$\{?HOME\}?)/\.hermes|\$\{?HERMES_HOME\}?)(?:/profiles/[^/]+)?"
+_HOME_TEXT = re.compile(r"(?i)^%s/?$" % _HOME_SPELT)
+_HOME_CONFIG_TEXT = re.compile(r"(?i)^%s/config\.ya?ml$" % _HOME_SPELT)
+# What a program does with a file it is given: print its own arguments, read the file, or write it.
+_CONFIG_PRINTERS = {"echo", "printf", "write-output", "write-host"}
 _CONFIG_READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "stat", "file",
-                   "diff", "cmp", "bat", "get-content", "select-string", "type", "test", "["}
+                   "diff", "cmp", "bat", "jq", "get-content", "select-string", "type", "test", "[", "md5sum", "shasum",
+                   "sha256sum", "realpath", "readlink", "dirname", "basename", "awk", "sed", "yq", "perl"}
+_CONFIG_IN_PLACE = {"sed", "yq", "perl"}  # these write the file with -i / --in-place / --inplace
+_CONFIG_EDITORS = {"vi", "vim", "nvim", "view", "nano", "pico", "emacs", "code", "ed", "ex", "micro", "hx", "kak", "joe",
+                   "subl", "gedit", "notepad", "tee", "truncate", "touch", "rm", "unlink", "shred"}
+_CONFIG_COPIERS = {"cp", "mv", "install", "rsync", "ln", "copy", "move", "copy-item", "move-item", "scp", "ditto"}
+# Options whose value is text, not a file: a commit's message, a pull request's title and body.
+_TEXT_OPTS = {"-m", "--message", "-b", "--body", "-t", "--title"}
 _HERMES_CONFIG_BLOCK = ("Foreman blocked this call: changing Hermes's config.yaml (where plugins are turned off) is the "
                         "user's decision. Read it if you need to; if a setting must change, tell the user which and why.")
+_HERMES_CONFIG_ASK = ("`%s` names Hermes's config.yaml (where plugins are turned off), and Foreman cannot tell whether "
+                      "it changes it. Approve only if it does not, or if you want that change.")
 
 
-def _names_hermes_config(text: str) -> bool:
-    """``text`` (a command or a path) names the config.yaml of a Hermes home: ``~/.hermes/config.yaml``,
-    ``$HERMES_HOME/config.yaml``, a profile's, or ``config.yaml`` next to a Hermes home named in the same text."""
-    low = (text or "").replace("\\", "/").lower()
-    if not _CONFIG_NAME.search(low):
-        return False
-    return bool(_HERMES_PLACE.search(low)) or any(h.replace("\\", "/").lower() in low for h in hermes_homes())
+def _hermes_home_dirs() -> list:
+    """The Hermes homes on this machine, canonical: Hermes's own (``hermes_homes``), ``$HERMES_HOME`` and
+    ``~/.hermes``."""
+    homes = hermes_homes() + [os.environ.get("HERMES_HOME") or "", os.path.expanduser(os.path.join("~", ".hermes"))]
+    return list(dict.fromkeys(_canon(h) for h in homes if h))
 
 
-def _changes_hermes_config(command: str) -> bool:
-    """A command that names Hermes's config.yaml and is not only a program that reads it (found in a review:
-    ``sed -i`` on it turned Foreman off with no question)."""
-    if not _names_hermes_config(command):
-        return False
-    for words in segments(command):
-        words, writes = _strip_redirs(words)
-        while words and (_ASSIGNMENT.match(words[0]) or _prog(words[0]) in _WRAPPERS):
-            words = words[1:] if _ASSIGNMENT.match(words[0]) else _skip_wrapper(words)
-        if writes or (words and _prog(words[0]) not in _CONFIG_READERS | _CD):
+def _is_hermes_home(word: str, homes: list) -> bool:
+    for w in (word.replace("\\", "/"), word.replace("\\", "")):
+        if _HOME_TEXT.match(w):
+            return True
+        path = os.path.expanduser(w)
+        if os.path.isabs(path) and _canon(path) in homes:
             return True
     return False
+
+
+def _is_hermes_config(word: str, homes: list, in_home: bool = False) -> bool:
+    """``word`` (as written: ``conf\\ig.yaml`` is ``config.yaml`` to the shell) is the config.yaml of a Hermes home or
+    of one of its profiles; a bare ``config.yaml`` too after a ``cd`` into a home (``in_home``)."""
+    for w in (word.replace("\\", "/"), word.replace("\\", "")):
+        if _HOME_CONFIG_TEXT.match(w) or (in_home and re.match(r"(?i)^(?:\./)?config\.ya?ml$", w)):
+            return True
+        path = os.path.expanduser(w)
+        if not os.path.isabs(path) or not _CONFIG_NAME.fullmatch(os.path.basename(path)):
+            continue
+        folder = _canon(os.path.dirname(path))
+        if folder in homes or (os.path.basename(os.path.dirname(folder)) == "profiles"
+                               and _canon(os.path.dirname(os.path.dirname(folder))) in homes):
+            return True
+    return False
+
+
+def _hermes_config_verdict(command: str) -> Optional[str]:
+    """"block" for a command that writes Hermes's config.yaml (a redirection into it, ``sed -i``, ``tee``, an editor,
+    a copy onto it), "ask" for a program Foreman does not know that names it, None otherwise: reading it, printing its
+    name, a commit message that mentions it (found in a review: ``sed -i`` on it turned Foreman off with no question,
+    and the first guard refused any command that so much as named it)."""
+    if not _CONFIG_NAME.search(command.replace("\\", "")):
+        return None
+    homes, in_home, verdict = _hermes_home_dirs(), False, None
+    for words in segments(command):
+        targets = [words[k + 1] for k, w in enumerate(words[:-1]) if isinstance(w, _Redir)
+                   and (w.startswith(">") or w == "<>") and "&" not in w]
+        if any(_is_hermes_config(t, homes, in_home) for t in targets):
+            return "block"
+        words = _strip_redirs(words)[0]
+        while words and (_ASSIGNMENT.match(words[0]) or _prog(words[0]) in _WRAPPERS):
+            words = words[1:] if _ASSIGNMENT.match(words[0]) else _skip_wrapper(words)
+        if not words:
+            continue
+        prog, args = _prog(words[0]), list(words[1:])
+        if prog in _CD:
+            target = next((w for w in args if not w.startswith("-")), "")
+            in_home = bool(target) and _is_hermes_home(target, homes)
+            continue
+        if prog in ("git", "gh"):  # a message or a title that mentions it is text
+            args = [a for k, a in enumerate(args) if not (k and args[k - 1] in _TEXT_OPTS)
+                    and a.partition("=")[0] not in _TEXT_OPTS]
+        operands = [a for a in args if not a.startswith("-")]
+        if prog in _CONFIG_COPIERS and operands and (
+                _is_hermes_config(operands[-1], homes, in_home) or (_is_hermes_home(operands[-1], homes) and any(
+                    _CONFIG_NAME.fullmatch(os.path.basename(a.replace("\\", "/"))) for a in operands[:-1]))):
+            return "block"  # copied or moved onto it, or into a home under its name
+        if not any(_is_hermes_config(a.partition("=")[2] if a.startswith("-") else a, homes, in_home) for a in args):
+            continue
+        if prog in _CONFIG_EDITORS or (prog in _CONFIG_IN_PLACE and any(
+                re.match(r"^(?:-[A-Za-z]*i|--in-?place)", a) for a in args)):
+            return "block"
+        if prog not in _CONFIG_PRINTERS | _CONFIG_READERS | _CONFIG_COPIERS:
+            verdict = "ask"
+    return verdict
 
 
 def _writes_hermes_config(args: dict) -> bool:
@@ -2145,18 +2347,9 @@ def _writes_hermes_config(args: dict) -> bool:
     paths = [args.get("path")]
     if isinstance(args.get("patch"), str):
         paths += [p for p, _old, _new, _is_new in _v4a_files(args["patch"])]
-    homes = [os.path.join(h, name) for h in hermes_homes() for name in ("config.yaml", "config.yml")]
-    for path in paths:
-        if not isinstance(path, str) or not path:
-            continue
-        if _names_hermes_config(path):
-            return True
-        try:
-            if any(_canon(os.path.abspath(os.path.expanduser(path))) == _canon(h) for h in homes):
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
+    paths = [p for p in paths if isinstance(p, str) and _CONFIG_NAME.search(p.replace("\\", ""))]
+    homes = _hermes_home_dirs() if paths else []
+    return any(_is_hermes_config(p, homes) for p in paths)
 
 
 def _tool_command(tool_name: str, args) -> Optional[str]:
@@ -2182,8 +2375,8 @@ def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs
         return {"action": "block", "message": "Foreman blocked this command: turning Foreman off or changing the "
                 "plugins configuration is the user's decision (Capabilities → Plugins, or their own terminal). "
                 "If Foreman is in the way, tell the user why."}
-    if (command is not None and _changes_hermes_config(command)) or (
-            tool_name in WRITE_TOOLS and isinstance(args, dict) and _writes_hermes_config(args)):
+    config = _hermes_config_verdict(command) if command is not None else None
+    if config == "block" or (tool_name in WRITE_TOOLS and isinstance(args, dict) and _writes_hermes_config(args)):
         return {"action": "block", "message": _HERMES_CONFIG_BLOCK}
     if turned_off():
         return None
@@ -2192,9 +2385,13 @@ def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs
     token = _HOOK_SESSION.set(sid if isinstance(sid, str) else "")
     try:
         with pipeline.hook_context():
-            return _pre_tool_call(tool_name, args, task_id)
+            result = _pre_tool_call(tool_name, args, task_id)
     finally:
         _HOOK_SESSION.reset(token)
+    if config == "ask" and not (result and result.get("action") == "block"):  # what the gate refuses stays refused
+        return _approve("\n\n".join([_HERMES_CONFIG_ASK % _short(command, 80)] + ([result["message"]] if result
+                                                                                 else [])), [_once()])
+    return result
 
 
 def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optional[dict]:
@@ -2326,12 +2523,13 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
     unread = [a for a in actions if a.unread]
     if unread and not any(a.hooks_bypassed for a in actions):  # a bypass is refused below, whatever else it does
         return _approve("\n\n".join(dict.fromkeys(a.unread for a in unread)), [_once()])
-    total = Outcome()
+    total, passing = Outcome(lasting=True), False  # lasting only while every error is one that lasts
     for act in actions:
         try:
             o = evaluate(act, deadline)
         except Exception as e:
             o = Outcome(errors=["%s: %s" % (type(e).__name__, e)])
+        passing = passing or (bool(o.errors) and not o.lasting)
         total.findings += o.findings
         total.reasons += o.reasons
         total.notes += o.notes
@@ -2339,6 +2537,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.state += o.state
         total.repos += o.repos
         total.errors += ["%s in %s: %s" % (_LABELS[act.kind], act.cwd, err) for err in o.errors]
+    total.lasting = not passing
     result = directive(what, total)
     _pipeline_gate(total, what, result, deadline)
     return result

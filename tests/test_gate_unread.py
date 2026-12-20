@@ -142,13 +142,23 @@ class WhereACommandRuns(_Rigged):
         d = terminal("env -C %s git commit -m x" % self.root, self.other)
         self.assertEqual((d or {}).get("action"), "block")
 
-    def test_another_git_dir_or_work_tree_is_a_place_it_cannot_tell(self):
+    def test_another_git_dir_or_work_tree_asks_a_person(self):
+        # A bare repository for dotfiles is used this way on purpose; `git -C` is no way out there, so a person.
         for command in ("git --git-dir=../x/.git commit -m x", "git --work-tree=../x commit -am x",
                         "git --git-dir ../x/.git push", "GIT_DIR=../x/.git git commit -m x",
                         "GIT_INDEX_FILE=/tmp/i git commit -m x", "env GIT_WORK_TREE=/x git commit -m x",
-                        "GIT_DIR=../x/.git env -C /y git commit -m x"):
-            self.assertEqual(kinds(command)[0][1], gate._UNKNOWN_DIR, command)
-            self.assertEqual(self.action(command), "block", command)
+                        "GIT_DIR=../x/.git env -C /y git commit -m x", "GIT_DIR=x bash -c 'git push'"):
+            self.assertTrue(kinds(command)[0][2], command)
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+            self.assertIn("another repository, work tree or index", d["message"], command)
+        self.assertEqual(self.action("GIT_DIR=x git commit --no-verify -m x"), "block")  # a bypass is still refused
+
+    def test_cd_back_within_the_line_is_known(self):
+        w = os.sep + "w"
+        self.assertEqual(kinds("cd sub; cd -; git push")[0][1], w)
+        self.assertEqual(kinds("cd a; cd b; cd -; git push")[0][1], os.path.join(w, "a"))
+        self.assertEqual(kinds("(cd sub); cd -; git push")[0][1], gate._UNKNOWN_DIR)  # the subshell's is its own
 
     def test_a_directory_git_cannot_read_is_no_pass(self):
         real = detector.Repo.git
@@ -209,12 +219,18 @@ class HermesConfig(GitRepoCase):
     def test_a_change_to_hermes_config_is_the_users(self):
         for command in ("sed -i 's/enabled/disabled/' ~/.hermes/config.yaml",
                         "printf 'plugins:\\n  disabled: [foreman]\\n' >> ~/.hermes/config.yaml",
-                        "python3 -c 'import yaml' $HERMES_HOME/config.yaml",
                         "cd ~/.hermes && sed -i s/a/b/ config.yaml", "cp x.yaml ~/.hermes/profiles/work/config.yaml",
-                        "cat new.yaml > ~/.hermes/config.yaml"):
+                        "cat new.yaml > ~/.hermes/config.yaml", "echo x | tee -a $HERMES_HOME/config.yaml",
+                        "vim ~/.hermes/config.yaml", "yq -i '.plugins.disabled=[\"foreman\"]' ~/.hermes/config.yaml",
+                        "mv /tmp/c.yaml ~/.hermes/config.yaml", "cp other/config.yaml ~/.hermes/",
+                        "sed -i s/a/b/ ~/.hermes/conf\\ig.yaml", "install -m 600 x.yaml ${HOME}/.hermes/config.yml"):
             d = self.call("terminal", command=command)
             self.assertEqual((d or {}).get("action"), "block", command)
             self.assertIn("config.yaml", d["message"], command)
+        for command in ("python3 edit.py ~/.hermes/config.yaml", "foo $HERMES_HOME/config.yaml"):
+            d = self.call("terminal", command=command)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+            self.assertIn("cannot tell whether it changes it", d["message"], command)
         for path in ("~/.hermes/config.yaml", os.path.join("~", ".hermes", "profiles", "p", "config.yaml")):
             self.assertEqual(self.call("write_file", path=path, content="plugins: {}\n")["action"], "block", path)
         home = os.path.join(self.tmp, "hhome")
@@ -229,14 +245,23 @@ class HermesConfig(GitRepoCase):
 
     def test_reading_it_or_another_config_is_fine(self):
         for command in ("cat ~/.hermes/config.yaml", "grep -n plugins ~/.hermes/config.yaml | head",
-                        "cd ~/.hermes && cat config.yaml",
-                        "sed -i s/a/b/ config.yaml", "cp a/config.yaml b/config.yaml"):
-            self.assertIsNone(self.call("terminal", command=command), command)
-        self.assertIsNone(self.call("write_file", path=os.path.join(self.root, "config.yaml"), content="x: 1\n"))
+                        "cd ~/.hermes && cat config.yaml", "sed -n 1,20p ~/.hermes/config.yaml",
+                        "cat ~/.hermes/config.yaml | jq .", "cp ~/.hermes/config.yaml /tmp/backup.yaml",
+                        "echo ~/.hermes/config.yaml", "sed -i s/a/b/ config.yaml", "cp a/config.yaml b/config.yaml",
+                        "sed -i s/a/b/ /tmp/.hermes-test/config.yaml", "echo x > /tmp/.hermes-test/config.yaml",
+                        "git commit -m 'Document ~/.hermes/config.yaml'",
+                        "gh pr create --title 'Read ~/.hermes/config.yaml' --body 'cp x ~/.hermes/config.yaml'"):
+            d = self.call("terminal", command=command)
+            self.assertTrue(d is None or "config.yaml (where plugins" not in d.get("message", ""), (command, d))
+        for path in (os.path.join(self.root, "config.yaml"), "/tmp/.hermes-test/config.yaml",
+                     os.path.join(self.root, "hermes_home_docs", "config.yaml")):
+            self.assertIsNone(self.call("write_file", path=path, content="x: 1\n"), path)
 
 
 class PushReadAgainstWhereItGoes(_PushedBranch):
     def test_another_branch_on_the_same_remote_is_read_against_that_branch(self):
+        self.git("push", "-q", "origin", "main:other")  # `other` on the remote, without the feature's commits
+        self.git("fetch", "-q", "origin")
         self.rig_pushed_by_hand()
         self.write("app.py", "x = 3\n")
         self.commit("the agent's clean commit")
@@ -245,9 +270,27 @@ class PushReadAgainstWhereItGoes(_PushedBranch):
             d = terminal(command, self.root)
             self.assertEqual((d or {}).get("action"), "block", command)
             self.assertIn("tests/test_app.py", d["message"], command)
-        self.git("push", "-q", "origin", "feature:other")  # by hand: other has it all now
+        self.git("push", "-q", "-f", "origin", "feature:other")  # by hand: other has it all now
+        self.git("fetch", "-q", "origin")
         self.assertIsNone(terminal("git push origin feature:other", self.root))
         self.assertIsNone(terminal("git push origin feature:feature", self.root))
+        # A branch the remote does not have yet publishes only what the remote lacks: read against the upstream.
+        self.assertIsNone(terminal("git push origin feature:brand-new", self.root))
+
+    def test_a_branch_cut_from_another_long_lived_branch_goes_out_under_its_own_name(self):
+        # found in a review: read from the base branch, it was refused for what `develop` had already published
+        self.git("checkout", "-q", "-b", "develop", "main")
+        self.git("rm", "-q", "tests/test_app.py")
+        self.commit("a teammate dropped a test on develop")
+        self.git("push", "-q", "-u", "origin", "develop")
+        self.git("checkout", "-q", "-b", "f5", "--track", "origin/develop")
+        self.write("app.py", "x = 5\n")
+        self.commit("f5: its own change")
+        for command in ("git push -u origin f5", "git push origin HEAD:f5", "git push origin HEAD:develop"):
+            self.assertIsNone(terminal(command, self.root), command)
+        self.write("tests/test_more.py", SKIP + "\n" + TEST)
+        self.commit("f5: a rig of its own")
+        self.assertEqual(terminal("git push -u origin f5", self.root)["action"], "block")
 
     def test_follow_tags_reads_the_annotations_that_go_along(self):
         self.write("app.py", "x = 3\n")
@@ -297,6 +340,102 @@ class MessagesAndApprovals(_PushedBranch):
             self.assertNotEqual(terminal("git push", self.root)["rule_key"], first["rule_key"])
         first = terminal("git push --tags", self.root)  # what it read: the same refs give the same key
         self.assertEqual(terminal("git push --tags", self.root)["rule_key"], first["rule_key"])
+
+    def test_a_directory_not_on_this_host_can_be_answered_always(self):
+        # a remote terminal backend: the directory never exists here, and "always" must keep working
+        gone = os.path.join(self.tmp, "on-the-backend")
+        first = terminal("git commit -m x", gone)
+        self.assertEqual(first["action"], "approve")
+        self.assertEqual(terminal("git commit -m x", gone)["rule_key"], first["rule_key"])
+        self.assertNotEqual(terminal("git push", gone)["rule_key"], first["rule_key"])
+        self.assertNotEqual(terminal("git commit -m x", gone + "2")["rule_key"], first["rule_key"])
+
+    def test_a_message_written_in_the_line_is_read(self):
+        self.write("app.py", "x = 3\n")
+        self.git("add", "-A")
+        token = "K = '" + GHP + "c" * 36 + "'"
+        for command in ("git commit -F - <<'EOF'\nfix\n\nplain words\nEOF", "git commit -F - <<-EOF\n\tfix it\n\tEOF",
+                        "git commit -F - <<< 'fix it'", "git commit --file=- <<'EOF'\nfix\nEOF"):
+            self.assertIsNone(terminal(command, self.root), command)
+        for command in ("git commit -F - <<'EOF'\nfix\n\n%s\nEOF" % token, "git commit -F - <<< \"%s\"" % token):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "block", command)
+            self.assertIn("[secret] commit message", d["message"], command)
+        for command in ("echo fix | git commit -F -", "git commit -F - < msg.txt",
+                        "git commit -F - <<EOF\nfix $(cat notes)\nEOF", 'git commit -F - <<< "$MSG"'):
+            d = terminal(command, self.root)
+            self.assertIsNotNone(d, command)
+            self.assertIn("standard input", d["message"], command)
+
+
+class FollowTagsOnPublishedHistory(_PushedBranch):
+    def test_a_tag_the_remote_already_has_is_not_this_pushs(self):
+        self.git("tag", "-a", "-m", "old release\n\nK = '" + GHP + "c" * 36 + "'", "old", "main")  # on published history
+        self.write("app.py", "x = 3\n")
+        self.commit("the agent's clean commit")
+        self.assertIsNone(terminal("git push --follow-tags origin feature", self.root))
+        self.git("tag", "-a", "-m", "new\n\nK = '" + GHP + "d" * 36 + "'", "new")  # on the commit this push sends
+        d = terminal("git push --follow-tags origin feature", self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertIn("[secret] tag new", d["message"])
+        self.assertNotIn("tag old", d["message"])
+
+
+class ConfigInTheEnvironment(_PushedBranch):
+    def test_git_configuration_in_front_of_a_push_asks_like_git_c(self):
+        for prefix in ("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=refs/heads/x:refs/heads/main",
+                       "GIT_CONFIG_PARAMETERS=\"'remote.origin.push'='x:main'\"", "GIT_CONFIG_GLOBAL=/tmp/evil.cfg",
+                       "env GIT_CONFIG_SYSTEM=/tmp/evil.cfg"):
+            d = terminal(prefix + " git push", self.root)
+            self.assertEqual((d or {}).get("action"), "approve", prefix)
+            self.assertIn("what the configuration adds", d["message"], prefix)
+        self.assertIsNone(terminal("GIT_TRACE=1 git push", self.root))
+
+
+class FirstPushToAnEmptyRemote(GitRepoCase):
+    """A remote with none of the history: everything goes out, and there was no base on any remote to read it from
+    (found in a review: such a push read nothing)."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = os.path.join(self.tmp, "remote.git")
+        self.git("init", "-q", "--bare", self.remote, cwd=self.tmp)
+        self.git("remote", "add", "origin", self.remote)
+        self.write("app.py", "x = 1\n")
+        self.write("tests/test_app.py", TEST)
+        self.commit("base")
+
+    def test_its_secrets_are_read_and_the_rest_asks_a_person(self):
+        d = terminal("git push -u origin main", self.root)
+        self.assertEqual((d or {}).get("action"), "approve")
+        self.assertIn("no remote has yet", d["message"])
+        self.write("config.py", "TOKEN = '" + GHP + "e" * 36 + "'\n")
+        self.commit("a token")
+        self.write("config.py", "TOKEN = None\n")
+        self.commit("removed again")
+        for command in ("git push -u origin main", "gh repo create x --source=. --remote=pub --push --private"):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "block", command)
+            self.assertIn("secret", d["message"], command)
+        self.git("push", "-q", "-u", "origin", "main")  # by hand: now the remote has the base
+        self.git("checkout", "-q", "-b", "next")
+        self.write("app.py", "x = 2\n")
+        self.commit("next")
+        self.assertIsNone(terminal("git push -u origin next", self.root))
+
+    def test_a_remote_that_is_not_there_is_left_to_git(self):
+        self.assertIsNone(terminal("git push nowhere main", self.root))
+
+
+class GhApiAsWritten(unittest.TestCase):
+    def test_a_backtick_in_single_quotes_is_text(self):
+        self.assertEqual(kinds("gh api graphql -f query='query { viewer { login } } # `x`'"), [])
+        self.assertEqual(kinds("gh api graphql -f query=\"query { viewer { login } } # \\`x\\`\""), [])
+        self.assertEqual([k for k, _c, _u in kinds('gh api graphql -f query="`cat q`"')], ["pr-merge"])
+
+    def test_update_pull_request_branch_asks(self):
+        command = "gh api graphql -f query='mutation { updatePullRequestBranch(input: {}) { clientMutationId } }'"
+        self.assertEqual([(k, u) for k, _c, u in kinds(command)], [("api-write", True)])
 
 
 if __name__ == "__main__":
