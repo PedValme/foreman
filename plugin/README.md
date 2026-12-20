@@ -501,10 +501,17 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - secret key/value guesses inside test files (only real credential formats count there), and outside them a key
   whose name says it points to a secret or describes one (`secretName`, `existingSecret…`, `…Endpoint`, `…_URL`,
   `…_PATH`, `…Selector`, `…Label`, `…Header`, `…_SETTING`, `…_ARN`, `…Mask`, `…_hash`, `…Field`) when its value
-  does not look generated (upper and lower case and digits, 16 characters or more);
-- for a pull request that is not in your clone, read from GitHub's diff: when the clone lacks the commit the diff
-  was made against and the base branch has moved since, a change to `package.json`, a `Makefile` or `tox.ini` whose
-  diff no longer applies to the base makes the verdict `INCOMPLETE` until you fetch the pull request.
+  is shaped like a reference too: a path, URL or selector, a resource's name (`my-tls-cert`), an environment
+  variable's or header's name, a scheme's id (`pbkdf2_sha256`), a mask, one word. An opaque value under such a key
+  (hexadecimal, base64, mixed) still counts;
+- for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
+  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
+  whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
+  from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
+  or the diff does not apply, the verdict is `INCOMPLETE` until you fetch the pull request. Other files are read
+  from the diff's lines only;
+- in a workflow, what a step or job runs is read from its `run:` commands: an action it `uses:`, a reusable workflow
+  it calls, or a script a command runs is not read, so a test run there is not recognised.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
@@ -647,18 +654,22 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   repository did not.
 - **A pull request read from GitHub's diff is applied to its own base.** The diff is against the merge-base; read
   against the base branch's tip after that branch moved, it did not apply, and a change to `package.json`'s test
-  script read as unchanged. Each file is now applied to the blob its diff names, and a diff that applies to nothing
-  Foreman has makes the verdict `INCOMPLETE`.
+  script read as unchanged. The files that decide what the check runs, and a workflow whose change needs more than
+  the diff's context, are now rebuilt from the version the diff names, never from a different one; when the clone
+  lacks it the verdict is `INCOMPLETE`.
 - **The detector reads more, and less by mistake.** `|| exit 0`, `|| :`, `|| echo`, `; true` and `if: false` on a
-  test step or job in a workflow are `check-weakened`; a separate cleanup step after the tests is not. A testify
-  suite's `s.T().Skip()`, a quoted `"Authorization": "Bearer …"`, an OpenPGP secret key block and an encrypted
-  PKCS#8 key are found. `model.fit(X, y)` and `def fit(…)` are not a focused test, and a key that names a secret's
-  reference (`secretName`, `tokenEndpoint`, `PASSWORD_SELECTOR`) is not a secret.
+  test step or job in a workflow are `check-weakened`, judged by the step's or job's `run:` commands (not its name
+  or a comment), across the whole job; a separate cleanup step after the tests is not. A testify suite's
+  `s.T().Skip()`, a quoted `"Authorization": "Bearer …"`, an OpenPGP secret key block and an encrypted PKCS#8 key
+  are found. `model.fit(X, y)` and `def fit(…)` are not a focused test (`window.fit(…)` still is), and a key that
+  names a secret's reference with a value shaped like one (`secretName: my-tls-cert`, `tokenEndpoint:
+  "/oauth/token"`) is not a secret.
 - **Files are read as git stores them.** An untracked link is read as its own text, never through to its target; a
   FIFO is never opened, also as a SARIF report; a file shown as binary under a name git quotes is read.
 - **A SARIF report that computed nothing is not clean**: no runs, or a run without `results`, is `INCOMPLETE`. A
   configured report linked out of the repository is too. Its rule ids, messages and tool name are printed on one
-  line, without control, bidirectional or zero-width characters.
+  line, without control, bidirectional or zero-width characters; a finding's identity still comes from the
+  report's own words, so two results that differ only in those characters stay two findings.
 
 ## What changed in 0.2.1
 

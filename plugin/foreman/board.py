@@ -722,14 +722,17 @@ def pr_verdict(root: str, number: int) -> dict:
                        "clone (fetch it)" % (p, detector.CONFIG_FILE) for p in reports]
         if base_rev:
             check = detector.check_command_at(repo, base_rev)
-            # GitHub's diff is against the merge-base: each file is applied to that base's blob (its `index` line)
-            # when the clone has it; a diff that applies to neither that nor the base's tip is an error.
+            # GitHub's diff is against the merge-base: a file is rebuilt from that base's blob (its `index` line)
+            # when the clone has it, or from the base's tip only when the tip holds that same blob; else an error.
             findings = detector.findings_from_diff(diff, name_status, check=check, base_is_file=repo.is_file_at(base_rev),
                                                    base_text=lambda p: repo.show(base_rev, p), messages=messages,
-                                                   deadline=repo.deadline, blob_text=repo.blob, errors=v["errors"])
+                                                   deadline=repo.deadline, blob_text=repo.blob, errors=v["errors"],
+                                                   base_blob=lambda p: repo.try_git("rev-parse", "--verify", "-q",
+                                                                                    "%s:%s" % (base_rev, p)))
             v["check"] = check
         else:
-            findings = detector.findings_from_diff(diff, name_status, messages=messages, deadline=repo.deadline)
+            findings = detector.findings_from_diff(diff, name_status, messages=messages, deadline=repo.deadline,
+                                                   blob_text=repo.blob, errors=v["errors"])
             v["notes"].append("The base branch `%s` is not in the local clone, so changes to the check were not "
                               "checked." % v["base"])
         # GitHub answers "Binary files differ" for a file whose attributes say it has no diff, and a pull request

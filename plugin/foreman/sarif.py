@@ -181,18 +181,20 @@ def repo_path(uri: str, base_id: Optional[str], run: dict, root: str) -> str:
 
 # ─── Reading ─────────────────────────────────────────────────────────────────
 
-def _one_line(text, limit: int = 240) -> str:
-    """The report's words on one line: no line break, control character, escape sequence's ESC, bidirectional
-    override or zero-width character (a rule id with a line break printed a line that read as Foreman's verdict)."""
-    out = " ".join(printable(str(text)).split())
+def _one_line(text, limit: int = 240, shown: bool = True) -> str:
+    """The report's words on one line. ``shown`` (what Foreman prints): no line break, control character, escape
+    sequence's ESC, bidirectional override or zero-width character (a rule id with a line break printed a line that
+    read as Foreman's verdict). Not ``shown``: the words as the report has them, for a finding's identity, so two
+    results that differ only in what is cleaned stay two findings."""
+    out = " ".join((printable(str(text)) if shown else str(text)).split())
     return out if len(out) <= limit else out[:limit - 3] + "..."
 
 
-def _message(result: dict, rule: dict, rule_id: str) -> str:
+def _message(result: dict, rule: dict, rule_id: str, shown: bool = True) -> str:
     msg = _dict(result.get("message"))
     for text in (msg.get("text"), msg.get("markdown"), _dict(rule.get("shortDescription")).get("text")):
         if isinstance(text, str) and text.strip():
-            return _one_line(text)
+            return _one_line(text, shown=shown)
     return rule_id
 
 
@@ -200,9 +202,12 @@ def _suppressed(result: dict) -> bool:
     return any(isinstance(s, dict) and s.get("status") in (None, "accepted") for s in _list(result.get("suppressions")))
 
 
-def _make(rule: str, file: str, line: int, message: str, severity: str, key: str = "") -> Finding:
+def _make(rule: str, file: str, line: int, message: str, severity: str, key: str = "",
+          identity: Optional[tuple] = None) -> Finding:
+    """``identity`` is (rule, message) as the report has them, when what is shown was cleaned."""
+    rule_id, text = identity or (rule, message)
     return Finding(rule, file, line, message, FIX, severity=severity,
-                   fingerprint=fingerprint(rule, file, message, "", "%s:%d" % (key, line)))
+                   fingerprint=fingerprint(rule_id, file, text, "", "%s:%d" % (key, line)))
 
 
 def note(rule: str, file: str, message: str) -> Finding:
@@ -210,9 +215,10 @@ def note(rule: str, file: str, message: str) -> Finding:
     return _make(rule, file, 0, message, "note")
 
 
-def _tool_name(run: dict) -> str:
+def _tool_name(run: dict, shown: bool = True) -> str:
     name = _dict(_dict(run.get("tool")).get("driver")).get("name")
-    return _one_line(name, 60).replace(" ", "-") if isinstance(name, str) and name.strip() else "unknown"
+    return (_one_line(name, 60, shown).replace(" ", "-") if isinstance(name, str) and name.strip() and
+            _one_line(name, 60, shown) else "unknown")
 
 
 def _index(value) -> int:
@@ -307,9 +313,9 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             if result.get("kind") not in (None, "fail"):  # pass, review, open, informational, notApplicable
                 continue
             rule = _rule_for(result, rules, extensions)
-            rule_id = next((_one_line(x, 120) for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"),
-                                                        rule.get("id"))
-                            if isinstance(x, str) and _one_line(x, 120)), "unknown")
+            raw_id = next((x for x in (result.get("ruleId"), _dict(result.get("rule")).get("id"), rule.get("id"))
+                           if isinstance(x, str) and x.strip()), "unknown").strip()
+            rule_id = _one_line(raw_id, 120) or "unknown"
             score, why = severity_of(result, rule)
             loc = _dict(_dict(next(iter(_list(result.get("locations"))), None)).get("physicalLocation"))
             art = _dict(loc.get("artifactLocation"))
@@ -320,9 +326,13 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             in_scope = (touched is None or not file or result.get("baselineState") in ("new", "updated")
                         or _key(file) in touched)
             blocks = score >= threshold and in_scope
-            message = "%s (%s%s)" % (_message(result, rule, rule_id), why,
-                                     ", outside the change" if score >= threshold and not in_scope else "")
-            f = _make("sarif:%s/%s" % (tool, rule_id), file, line, message, "blocker" if blocks else "note", name)
+            where = ", outside the change" if score >= threshold and not in_scope else ""
+            message = "%s (%s%s)" % (_message(result, rule, rule_id), why, where)
+            # Identity from the report's own words (as before cleaning existed), so cleaning merges no two results.
+            identity = ("sarif:%s/%s" % (_tool_name(run, shown=False), raw_id),
+                        "%s (%s%s)" % (_message(result, rule, raw_id, shown=False), why, where))
+            f = _make("sarif:%s/%s" % (tool, rule_id), file, line, message, "blocker" if blocks else "note", name,
+                      identity)
             if blocks:
                 out.blockers.append(f)
             else:

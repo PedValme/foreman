@@ -167,7 +167,7 @@ class LineRules(unittest.TestCase):
         for ch in ("\n", "\r", "\x1b", "\x07", "\x85", "\u2028"):
             self.assertEqual(detector.printable("a" + ch + "b"), "a b", repr(ch))
         for ch in ("\u200b", "\u200d", "\u200e", "\u200f", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069",
-                   "\ufeff"):
+                   "\ufeff", "\u061c", "\u180e"):
             self.assertEqual(detector.printable("a" + ch + "b"), "ab", repr(ch))
         self.assertEqual(detector.printable("producción.yaml"), "producción.yaml")
 
@@ -179,6 +179,7 @@ class LineRules(unittest.TestCase):
                      'curl -H "Author' + 'ization: ' + value + '" https://api.acme.io',
                      "setHeader('Author" + "ization', '" + value + "')"):
             self.assertTrue(one(line, "src/client.py"), line)
+        self.assertTrue(one("Author" + "ization:" + " " * 20 + value, "src/client.py"))  # as before: any spacing
         self.assertFalse(one('headers = {"Author' + 'ization": "Bearer " + token}', "src/client.py"))
         self.assertFalse(one('headers = {"Author' + 'ization": f"Bearer {token}"}', "src/client.py"))
 
@@ -199,8 +200,12 @@ class LineRules(unittest.TestCase):
                            ("src/a.ts", '  pass' + 'wordField: "user.password",'),
                            ("scripts/deploy", "SEC" + "RET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x")):
             self.assertEqual(one(line, path), [], line)
-        # The same names with a value that looks generated, and plain secret names, still count.
+        # The same names with an opaque value (hex, base64-like, mixed), and plain secret names, still count.
         self.assertTrue(one('PASS' + 'WORD_HASH = "' + 'Zx9kq2LmP0wRt7uV3sQ1"', "src/a.py"))
+        self.assertTrue(one('db_pass' + 'word_hash = "' + '1a2b3c4d5e6f7890"', "src/a.py"))
+        self.assertTrue(one('apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"', "src/a.ts"))
+        self.assertTrue(one('existingSec' + 'retKey = "' + 'Ab9mN2Z7"', "src/a.ts"))
+        self.assertTrue(one('TOK' + 'EN_PATH = "' + 'c2VjcmV0LXZhbHVlLTEyMw=="', "src/a.py"))
         self.assertTrue(one("sec" + "ret_key = '" + "s3cr3t-long-value'", "src/settings.py"))
         self.assertTrue(one("  api_tok" + "en: " + '"' + "abcdef123456" + '"', "src/a.ts"))
         self.assertTrue(one("  pass" + "word: " + "PrivateValue123", "config/app.yml"))
@@ -302,7 +307,10 @@ class SkipMarkers(unittest.TestCase):
             self.assertIsNone(detector.has_skip_marker(text), text)
             self.assertEqual(one(text, "tests/test_model.py"), [], text)
         for text in ("f" + "it('adds', () => {", "  f" + "describe('cart', () => {", "x" + "it('x', f)",
-                     "wrap(f" + "it('x', f))", "; f" + "it('x', f)"):
+                     "wrap(f" + "it('x', f))", "; f" + "it('x', f)",
+                     # Jasmine's globals called through the global object are still a focused test
+                     'window.' + fit + '("cart", cb)', "globalThis." + fit + "('x', f)", "jasmine.getEnv()." + fit
+                     + "('x', f)"):
             self.assertEqual(detector.has_skip_marker(text), "skip", text)
 
     def test_go_testify_suite_skips(self):
@@ -414,6 +422,36 @@ class CheckWeakened(unittest.TestCase):
         cond = hunk(".github/workflows/ci.yml", "      - if: github.event_name == 'push'", "        run: pytest",
                     added=[0])
         self.assertEqual(detector.detect(cond), [])
+
+    def test_what_a_step_runs_decides_not_its_name_or_a_comment(self):
+        # A step named after the tests that runs something else, and a comment that names a soft failure.
+        upload = hunk(".github/workflows/ci.yml", "      - name: Upload pytest report", "        if: false",
+                      "        uses: actions/upload-artifact@v4", "        with:", "          name: report", added=[1])
+        self.assertEqual(detector.detect(upload), [])
+        upload = hunk(".github/workflows/ci.yml", "      - name: Upload pytest report",
+                      "        continue-on-error: true", "        uses: actions/upload-artifact@v4", added=[1])
+        self.assertEqual(detector.detect(upload), [])
+        self.assertEqual(one("        run: pytest  # fallback used to be || echo failed", ".github/workflows/ci.yml"),
+                         [])
+        self.assertEqual(one("        run: pytest -q  # ; true", ".github/workflows/ci.yml"), [])
+        self.assertTrue(one("        run: pytest || echo 'a # b'", ".github/workflows/ci.yml"))
+        # A comment line, even unindented, does not end the job: its test step still counts.
+        job = hunk(".github/workflows/ci.yml", "jobs:", "  test:", "    if: false", "# keep it off for now",
+                   "    runs-on: ubuntu-latest", "    steps:", "      - run: pytest", "  lint:", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+
+    def test_a_remote_diff_that_cannot_show_what_an_if_switches_off_is_unresolved(self):
+        # Only the diff's context: the job's steps are not in it, so its tests may or may not be there.
+        job = hunk(".github/workflows/ci.yml", "  test:", "    if: false", "    runs-on: ubuntu-latest",
+                   "    steps:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(job, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(".github/workflows/ci.yml", 2)])
+        closed = hunk(".github/workflows/ci.yml", "  deploy:", "    if: false", "    steps:",
+                      "      - run: make deploy", "  test:", added=[1])
+        unresolved = []
+        self.assertEqual(detector.detect(closed, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [])
 
     def test_pytest_options_only_for_test_paths(self):
         self.assertEqual(one("addopts = --ignore=docs --ignore=build", "pytest.ini"), [])

@@ -547,6 +547,23 @@ class CommandLine(SarifCase):
             self.assertEqual(f.message, " ".join(detector.printable(f.message).split()))
         self.assertEqual(res.blockers[0].rule, "sarif:sem-grep-[1m/r2 foreman: CLEAN")
 
+    def test_cleaning_the_text_does_not_merge_distinct_findings(self):
+        # Identity comes from the report's own fields; only what is shown is cleaned.
+        long_a, long_b = "R" * 130 + "a", "R" * 130 + "b"
+        path = self.sarif_file(doc([result("A", uri="app.py", line=1, level="error"),
+                                    result("A\u200b", uri="app.py", line=1, level="error"),
+                                    result(long_a, uri="app.py", line=1, level="error"),
+                                    result(long_b, uri="app.py", line=1, level="error"),
+                                    result("B", "same \u200btext", "app.py", 1, level="error"),
+                                    result("B", "same text", "app.py", 1, level="error")]))
+        res = sarif.parse_file(path, self.root)
+        self.assertEqual(len(res.blockers), 6)
+        self.assertEqual(len({f.fingerprint for f in res.blockers}), 6)
+        # An ordinary result keeps the identity it had, so an exception granted for it still applies.
+        plain = res.blockers[0]
+        self.assertEqual(plain.fingerprint, detector.fingerprint("sarif:scanner/A", "app.py", plain.message, "",
+                                                                 "%s:1" % path))
+
     def test_a_report_that_names_a_missing_file_still_gates(self):
         path = self.sarif_file(doc([result("X", uri="file:///no/such/place.py", level="error")]))
         self.assertEqual(self.run_cli("--sarif", path)[0], 0)  # not in a file the change touches: a note

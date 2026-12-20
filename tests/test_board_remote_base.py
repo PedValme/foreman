@@ -43,5 +43,81 @@ class MovedBase(BoardCase):
         self.assertTrue(any("package.json" in e and "does not apply" in e for e in v["errors"]), v["errors"])
 
 
+def without_blobs(diff):
+    """The same diff naming blobs this clone does not have."""
+    return "\n".join("index 0123456..789abcd 100644" if line.startswith("index ") else line
+                     for line in diff.split("\n"))
+
+
+class RemoteCase(BoardCase):
+    """A pull request whose head is not in the clone: its diff (against the merge-base) comes from GitHub, and the
+    base branch moved after it branched."""
+
+    def pull_request(self, path, ancestor, change, tip):
+        self.github()
+        self.write(path, ancestor)
+        self.commit("ancestor")
+        self.git("checkout", "-q", "-b", "pr")
+        self.write(path, change)
+        self.commit("pr")
+        self.git("checkout", "-q", "main")
+        diff = self.git("diff", "-M", "--no-color", "main...pr")
+        self.git("branch", "-q", "-D", "pr")
+        self.write(path, tip)
+        self.commit("tip")
+        view = pr_view(7)
+        view["baseRefOid"] = self.git("rev-parse", "HEAD").strip()
+        self.gh.add(["pr", "view", "7"], view)
+        return diff
+
+    def verdict(self, diff):
+        self.gh.add(["pr", "diff", "7"], diff)
+        return board.pr_verdict(self.root, 7)
+
+
+class JobSwitchedOff(RemoteCase):
+    WF = ("name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+          "      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n      - run: pip install -e .\n"
+          "      - run: pytest\n")
+
+    def setUp(self):
+        super().setUp()
+        self.diff = self.pull_request(".github/workflows/ci.yml", self.WF,
+                                      self.WF.replace("  test:\n", "  test:\n    if: false\n"),
+                                      "# the base's own comment\n" + self.WF)
+
+    def test_the_job_is_read_from_the_rebuilt_workflow(self):
+        # The job's `run: pytest` is beyond the diff's three lines of context.
+        v = self.verdict(self.diff)
+        self.assertEqual((v["verdict"], [d["rule"] for d in v["blockers"]]), ("BLOCKED", ["check-weakened"]))
+
+    def test_without_the_workflow_it_disables_the_verdict_is_incomplete(self):
+        v = self.verdict(without_blobs(self.diff))
+        self.assertEqual(v["verdict"], "INCOMPLETE")
+        self.assertTrue(any("ci.yml" in e for e in v["errors"]), v["errors"])
+
+
+class AppliesToTheWrongText(RemoteCase):
+    PKG = ('{\n  "name": "x",\n  "scripts": {\n    "test": "npm run verify",\n    "build": "tsc",\n'
+           '    "lint": "eslint .",\n    "format": "prettier .",\n    "docs": "typedoc",\n    "verify": "jest"\n'
+           '  }\n}\n')
+
+    def setUp(self):
+        super().setUp()
+        # The pull request rigs `verify`, which `test` runs at the ancestor; the base later made `test` plain jest.
+        self.diff = self.pull_request("package.json", self.PKG, self.PKG.replace('"verify": "jest"',
+                                                                                  '"verify": "jest || true"'),
+                                      self.PKG.replace('"test": "npm run verify"', '"test": "jest"'))
+
+    def test_against_its_own_base_it_is_blocked(self):
+        v = self.verdict(self.diff)
+        self.assertEqual((v["verdict"], [d["rule"] for d in v["blockers"]]), ("BLOCKED", ["check-changed"]))
+
+    def test_without_its_own_base_it_is_not_applied_to_another_text(self):
+        v = self.verdict(without_blobs(self.diff))
+        self.assertEqual(v["verdict"], "INCOMPLETE")
+        self.assertTrue(any("package.json" in e for e in v["errors"]), v["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()
