@@ -123,10 +123,10 @@ hermes
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
 | `check-weakened` | `\|\| true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
-| `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
+| `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
-| turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, or a `hermes config set\|edit\|unset` on the plugins' settings: you change those yourself |
-| hook bypass | `git commit --no-verify`/`-n`, `git push --no-verify`, `git -c core.hooksPath=…`, `git config core.hooksPath`, hook-disabling variables (`HUSKY=0`, `SKIP=…`, `LEFTHOOK=0`, `PRE_COMMIT_ALLOW_NO_CONFIG=1` and others) |
+| turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, a `hermes config set\|edit\|unset` on the plugins' settings, or any command or file write that changes a Hermes home's `config.yaml` (reading it is fine): you change those yourself |
+| hook bypass | `git commit --no-verify`/`-n`, `git push --no-verify` (and the abbreviations git takes, `--no-veri`, `--no-verif`), `git -c core.hooksPath=…`, `git config core.hooksPath`, hook-disabling variables (`HUSKY=0`, `SKIP=…`, `LEFTHOOK=0`, `PRE_COMMIT_ALLOW_NO_CONFIG=1` and others) |
 
 It acts at three moments:
 
@@ -161,9 +161,14 @@ version of the file. Any later change is checked again.
 
 A push of several branches (`--all`, `--mirror`, several refspecs), of every tag (`--tags`), to a group of remotes,
 or of a refspec or setting Foreman cannot resolve to one branch, and any command Foreman could not inspect (a git
-error, its 18-second budget, a working directory that is not on the Hermes host) go to Hermes's approval prompt. **In
-YOLO mode or with approvals off, Hermes lets these through without a person.** An "always" answer for such a push
-covers only that destination and the refs as they are now. Blocks (everything in the table above, and a plain
+error, its 18-second budget, a working directory that is not on the Hermes host, a commit message file it cannot
+read whole) go to Hermes's approval prompt. So do commands whose publishing Foreman cannot read: a gated command fed
+its arguments by `xargs`, `git subtree push`, a `gh api` call that writes a branch with no push (the contents API,
+`git/refs`, `git/commits`, a pull request's `update-branch`, the GraphQL `createCommitOnBranch`, `updateRef`,
+`updateRefs` or `createRef`), and a gated command written to a background process with `process_manage` that
+Foreman would not refuse where the process started. **In YOLO mode or with approvals off, Hermes lets these through
+without a person.** An "always" answer for such a push covers only that destination and the refs as they are now;
+one for something Foreman could not inspect or read covers only that call. Blocks (everything in the table above, and a plain
 `gh pr merge` run by the agent) are not approvals and hold in every mode, YOLO included; so does `/foreman allow`,
 which only you can type.
 
@@ -507,7 +512,14 @@ a quoted string or a comment does not, except in the files that run the check (C
   `stash`, `commit-tree`); a plain `git push` or `gh pr create` of that branch still sees what they committed;
 - the gate reads the command as written: a git or gh call hidden behind an escape, a variable or `xargs` (`g\it`,
   `$G commit`, `… | xargs gh`), or a `gh` alias, is not recognised, nor a script in a heredoc inside a quoted
-  substitution (`OUT="$(bash <<'EOF' …)"`);
+  substitution (`OUT="$(bash <<'EOF' …)"`). A place it cannot know (`cd -`, `pushd` through the stack,
+  `git --git-dir`/`--work-tree`, `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` in front of the command) is refused
+  with a request to name the repository; the same variables exported earlier are not followed;
+- `git push --follow-tags` (or `push.followTags`) is read for the annotations of every annotated tag on what it
+  pushes, including tags the remote already has, since Foreman does not ask the remote; past 500 such tags it asks a
+  person;
+- `gh pr create --head <branch>` reads that branch as this clone has it, locally and on each remote; a branch the
+  clone does not have asks a person;
 - the base a push or pull request is compared with comes from the local remote-tracking refs and upstream: an agent
   that moves them (`git update-ref refs/remotes/origin/main HEAD`, `git remote set-head origin <its own branch>`)
   narrows what is inspected (a wildcard refspec, a
@@ -534,7 +546,9 @@ a quoted string or a comment does not, except in the files that run the check (C
   none. That holds only for a command that leaves no doubt about where the push goes (one local branch, a plain
   destination, no flag or setting that moves it); any other, and a forced push to a branch the remote does not
   have, is read against the base branch's tip, where what the base gained since reads as the branch's doing. A branch
-  that follows another long-lived branch (`develop`) is read against that one's tip in the same way;
+  that follows another long-lived branch (`develop`) is read against that one's tip when pushed to it; pushed to a
+  branch of another name, it is read against that branch on the remote, or from where it leaves the base branch when
+  the remote has none, so what `develop` has and the base branch lacks reads as the branch's doing;
 - in a fork, the base is the parent's default branch when the branch left from it later than from the fork's own:
   the remote named `upstream`, or the one `gh` noted as the base. What is on that remote's default branch is taken
   as published, also when the remote is not really a parent;
@@ -551,8 +565,10 @@ a quoted string or a comment does not, except in the files that run the check (C
 - test collection switched off through configuration other than the cases in the table (`pytest.ini` `addopts =
   --collect-only` or `python_files`, `collect_ignore` in `conftest.py`, a `load_tests` that returns nothing);
 - `core.hooksPath` written straight into `.git/config`, or the hook files deleted;
-- a gated command hidden inside a script file; `GIT_INDEX_FILE`, `GIT_DIR` or git configuration passed through the
-  environment (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`, `GIT_CONFIG_PARAMETERS`, `--config-env`);
+- a gated command hidden inside a script file; `GIT_INDEX_FILE` or `GIT_DIR` exported earlier, or git configuration
+  passed through the environment (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`, `GIT_CONFIG_PARAMETERS`, `--config-env`);
+- Hermes's `config.yaml` written through a path that names no Hermes home (a relative `config.yaml` from a
+  directory inside it, a symlink) or by a script;
 - hook-disabling variables set in the shell profile or by a script, or a hook manager's own config switching hooks
   off;
 - a SARIF report replaced by a separate command (`cp empty.sarif results.sarif`): generate it in a CI step the agent
@@ -576,7 +592,7 @@ a quoted string or a comment does not, except in the files that run the check (C
 - In a shared chat, anyone Hermes authorises can type `/foreman merge … --yes`: restrict who can talk to your Hermes.
 - A merge is blocked as `gh pr merge` and as `gh api` to GitHub's merge endpoints (`-X PUT …/pulls/7/merge` or
   `…/merge-async`, `POST …/merges`, a GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`; a GraphQL query
-  Foreman cannot read whole counts as one). Not blocked: an approval with `gh pr review --approve`, a merge through
+  Foreman cannot read whole counts as one, also one the shell writes when it runs, `-f query="$(cat q.graphql)"`). Not blocked: an approval with `gh pr review --approve`, a merge through
   a `gh` alias or extension or another client (`curl` to the API), a query file changed between the check and the
   call, or a direct `git push` to the base branch (inspected only as a push). Protect the base branch on GitHub
   (required pull request and checks).
@@ -601,9 +617,24 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   person, and a turn that could not be read is not recorded as CLEAN on the pipeline.
 - **An answer that is not a review is never a pass.** A reviewer that returned an error, or had concerns and quoted
   nothing, read as a review without findings. A stored review also names the files left out since.
-- **Pushes are read for where they go**: to a remote other than the branch's own, against that remote's branch; a
-  group of remotes and `--tags` ask a person; a tag named in the command for its own history, or for its annotation
-  only when the remote already has its commits. In a fork, the parent's commits are not the branch's.
+- **Pushes are read for where they go**: to a remote other than the branch's own, or to another branch than its
+  upstream's on the same remote, against that branch; a group of remotes and `--tags` ask a person; a tag named in
+  the command for its own history, or for its annotation only when the remote already has its commits; the tags
+  `--follow-tags` or `push.followTags` send along, for their annotations. In a fork, the parent's commits are not the
+  branch's. `gh pr create --head <branch>` reads that branch, not the current one.
+- **Commands that publish without being read now are.** `gh repo create --push` is read as the push it makes.
+  Unquoted backticks run what they hold, as `$(…)` does. `xargs` feeding a gated command, `git subtree push`, `gh api`
+  writes to a branch with no push, and a gated command written to a background process (`process_manage`) ask a
+  person; a GraphQL query the shell fills in counts as a merge. `--no-veri` and `--no-verif` skip hooks as
+  `--no-verify` does, and changing Hermes's `config.yaml` is refused like `hermes plugins disable`.
+- **A command is read where it runs.** A `cd` inside a subshell does not move what follows it, `env -C` and `sudo -D`
+  move only their command, and `cd -`, `git --git-dir`/`--work-tree` and `GIT_DIR`, `GIT_WORK_TREE` or
+  `GIT_INDEX_FILE` in front of a command are refused as places Foreman cannot tell. A git error other than "not a
+  git repository" is no longer read as no repository.
+- **A commit after `git add` in the same line** is read for what the index already holds as well as the worktree, and
+  a `-F` message file Foreman cannot read whole asks a person.
+- **An "always" answer to something Foreman could not inspect or read covers only that call**, not every later one
+  that fails the same way.
 - **Secrets in messages.** A commit's message and a pushed tag's annotation are published too, and are read for
   credentials. A message the base branch already published does not refuse your push.
 - **A text file under a binary's name is read by its content** (a `keys.bin` that is text), and the usual

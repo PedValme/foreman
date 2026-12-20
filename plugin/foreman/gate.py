@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_TOOLS = {"terminal"}
 WRITE_TOOLS = {"write_file", "patch"}
+PROCESS_TOOLS = {"process_manage"}  # its `write` and `submit` send shell input to a background process
 # One deadline for the whole hook call. Hermes abandons a pre_tool_call callback after
 # plugins.hook_callback_timeout (30 s by default) and blocks the tool; Foreman stays well inside that.
 HOOK_BUDGET_SECONDS = 18.0
@@ -81,7 +82,8 @@ _SAFE_GIT = {"add", "status", "diff", "log", "show", "branch"}
 _SAFE_GH = {"view", "list", "status", "checks", "diff"}
 
 _LABELS = {"commit": "`git commit`", "push": "`git push`", "pr-create": "`gh pr create`", "pr-merge": "`gh pr merge`",
-           "hooks-config": "`git config core.hooksPath`"}
+           "hooks-config": "`git config core.hooksPath`", "repo-create": "`gh repo create --push`",
+           "api-write": "`gh api`"}
 
 
 # ─── Command parsing (best effort) ───────────────────────────────────────────
@@ -265,7 +267,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
         if _depth < _MAX_NESTED_BODIES and _quick(runs):
             inner = tokenize(runs, _depth + 1)
             if _holds_gated(inner, _depth + 1):
-                before.extend([_Op("\n")] + inner + [_Op("\n")])
+                # a subshell of its own: a `cd` inside it moves nothing after it
+                before.extend([_Op("(")] + inner + [_Op(")")])
 
     while i < n:
         c = command[i]
@@ -298,11 +301,16 @@ def tokenize(command: str, _depth: int = 0) -> list:
             continue
         if c in "'\"":
             quote, has_word, plain = c, True, False
-        elif c == "\\" and i + 1 < n and command[i + 1] in "'\" \\\n<>;|&(){}":  # `\<` is the text "<"
+        elif c == "\\" and i + 1 < n and command[i + 1] in "'\" \\\n<>;|&(){}`":  # `\<` is the text "<"
             if command[i + 1] != "\n":
                 buf.append(command[i + 1])
                 has_word, plain = True, False
             i += 1
+        elif c == "`" and _BACKTICKS.match(command, i):  # unquoted, `…` runs what it holds, as `$(…)` does
+            has_word, plain = True, False
+            end = _BACKTICKS.match(command, i).end()
+            substitution(end, command[i + 1:end - 1])
+            continue
         elif c == "#" and not has_word:
             end = command.find("\n", i)
             end = n if end < 0 else end
@@ -404,34 +412,101 @@ class Action:
     located: bool = False      # the command itself says where it runs (workdir, cd, git -C)
     preceded_by: str = ""      # an earlier part of the same command line that may change what this one records
     inline_config: list = field(default_factory=list)  # `git -c key=value` settings that change what a push sends
+    unread: str = ""  # why Foreman cannot read what this command publishes: a person is asked
+
+
+# Variables that make git use another repository, work tree or index than the directory's own.
+_GIT_PLACE_ENV = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
+_FED = ("`%s` takes its arguments from `xargs` or a `{}` placeholder: Foreman cannot read what it would publish. Run "
+        "it with its arguments written out, or approve if you have checked what it publishes.")
+
+
+def _parts(command: str):
+    """The simple commands of a command line, each a list of words, with the ``(`` and ``)`` around a subshell as
+    ``_Op`` tokens of their own."""
+    cur = []
+    for tok in tokenize(command or ""):
+        if isinstance(tok, _Op):
+            if cur:
+                yield cur
+            cur = []
+            if tok in ("(", ")"):
+                yield tok
+        else:
+            cur.append(tok)
+    if cur:
+        yield cur
+
+
+def _wrapper_dir(words: list) -> Optional[str]:
+    """The directory ``env -C <dir>`` or ``sudo -D <dir>`` runs its command in, or None: read as ``_skip_wrapper``
+    reads their options."""
+    prog = _prog(words[0])
+    names = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(prog)
+    if not names:
+        return None
+    takes, found, i = _WRAPPER_VALUE_OPTS.get(prog, set()), None, 1
+    while i < len(words) and words[i].startswith("-") and words[i] != "-":
+        w = words[i]
+        if w == "--":
+            break
+        if w in names:
+            found = words[i + 1] if i + 1 < len(words) else ""
+        elif w.startswith("--chdir="):
+            found = w.split("=", 1)[1]
+        elif w.startswith(names[0]) and len(w) > 2:
+            found = w[2:]
+        i += 2 if w in takes else 1
+    return found
 
 
 def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0, _state: Optional[dict] = None) -> list:
-    """Gated actions in ``command`` run from ``cwd``, following ``cd``, ``pushd``/``popd`` and ``git -C``."""
+    """Gated actions in ``command`` run from ``cwd``, following ``cd``, ``pushd``/``popd``, ``git -C``, ``env -C``
+    and the subshells a ``cd`` does not leave. Where the place cannot be known (``cd -``, ``git --git-dir``), the
+    action runs in ``_UNKNOWN_DIR``."""
     state = _state if _state is not None else {"unsafe": "", "git_add": False, "gated": ""}
-    actions, stack = [], []
+    actions, stack, subshells = [], [], []
 
     def unsafe(words):
         state["unsafe"] = state["unsafe"] or _short(" ".join(words))
 
-    for words in segments(command):
+    for words in _parts(command):
+        if isinstance(words, _Op):  # a subshell: what moves inside it stays inside it
+            if words == "(":
+                subshells.append((cwd, located, list(stack)))
+            elif subshells:
+                cwd, located, stack = subshells.pop()
+            continue
         original = list(words)
         words, writes_file = _strip_redirs(words)
         env_bypass = state.get("env_bypass", "")
+        here, fed, elsewhere = cwd, "", False  # where this one command runs; the wrapper that feeds it its arguments
+        here_located = located
         while words and (_ASSIGNMENT.match(words[0]) or _prog(words[0]) in _WRAPPERS):
             if _ASSIGNMENT.match(words[0]):
                 env_bypass = env_bypass or _hook_env_bypass(words[0])
+                elsewhere = elsewhere or words[0].partition("=")[0].upper() in _GIT_PLACE_ENV
                 words = words[1:]
             else:
+                fed = fed or ("xargs" if _prog(words[0]) == "xargs" else "")
+                chdir = _wrapper_dir(words)
+                if chdir is not None:
+                    here, here_located = (_resolve(here, chdir) if chdir else _UNKNOWN_DIR), True
                 words = _skip_wrapper(words)
+        if elsewhere:  # git records in another repository or index than the folder's: Foreman cannot tell which
+            here, here_located = _UNKNOWN_DIR, True
         if not words:
             continue
         prog = _prog(words[0])
         if prog in _CD:
-            target = next((w for w in words[1:] if not w.startswith("-")), None)
+            args = words[1:]
+            target = next((w for w in args if not w.startswith("-")), None)
             if prog == "pushd":
                 stack.append(cwd)
-            cwd = _resolve(cwd, target) if target else os.path.expanduser("~")
+            if "-" in args or any(re.match(r"^[+-]\d+$", w) for w in args) or (prog == "pushd" and not target):
+                cwd = _UNKNOWN_DIR  # the previous directory, or one of the stack's: Foreman does not know it
+            else:
+                cwd = _resolve(cwd, target) if target else os.path.expanduser("~")
             located, state["moved"] = True, True
             continue
         if prog == "popd":
@@ -457,7 +532,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
                 outer_env = state.get("env_bypass", "")
                 state["env_bypass"] = env_bypass  # HUSKY=0 bash -c 'git commit' still skips the hooks
                 try:
-                    actions += parse_actions(inner, cwd, located, _depth + 1, state)
+                    actions += parse_actions(inner, here, here_located, _depth + 1, state)
                 finally:
                     state["env_bypass"] = outer_env
             else:
@@ -465,7 +540,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             continue
         act, sub = None, ""
         if prog == "git":
-            act, sub = _parse_git(words[1:], cwd, state["git_add"], located)
+            act, sub = _parse_git(words[1:], here, state["git_add"], here_located)
             if act is not None and env_bypass and act.kind in ("commit", "push"):
                 act.hooks_bypassed, act.bypass_flag = True, act.bypass_flag or env_bypass
             if act is None:
@@ -475,18 +550,20 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
                     unsafe(original)
                 continue
         elif prog == "gh":
-            act, sub = _parse_gh(words[1:], cwd, located, state.get("moved", False))
+            act, sub = _parse_gh(words[1:], here, here_located, state.get("moved", False))
             if act is None:
                 if sub not in _SAFE_GH or writes_file:
                     unsafe(original)
                 continue
         else:
             unsafe(original)
-            hidden = _hidden_action(words, cwd, located, _depth, state)
+            hidden = _hidden_action(words, here, here_located, _depth, state)
             if hidden is None:
                 continue
             act = hidden  # `eval git commit`, `foo gh pr merge 5`: found, and it must run on its own
             act.preceded_by = act.preceded_by or "`%s`" % _short(words[0], 40)
+        if fed or "{}" in act.args:  # a placeholder another program fills in (`find … -exec`, `parallel`)
+            act.unread = act.unread or _FED % _short(" ".join(words), 60)
         if state["gated"]:
             act.preceded_by = state["gated"]
         elif state["unsafe"]:
@@ -568,16 +645,17 @@ def _requote(word: str) -> str:
 
 # Settings that change which refs a push sends or where (found in review: `git -c remote.origin.push=rig:main push`).
 _PUSH_CONFIG = re.compile(r"(?i)((remote\.[^=]+\.(push|mirror)|remote\.pushdefault|branch\.[^=]+\.(remote|pushremote|"
-                          r"merge))=|push\.default=)")
-# Of those, the ones that only say where the current branch goes: they widen nothing, so nobody is asked for them.
-_PUSH_DEFAULT_ONE_BRANCH = re.compile(r"(?i)push\.default=(?!matching$)")
+                          r"merge))=|push\.default=|push\.followtags=)")
+# Of those, the ones that only say where the current branch goes, or add the tags Foreman reads on it: they widen
+# nothing it does not read, so nobody is asked for them.
+_PUSH_DEFAULT_ONE_BRANCH = re.compile(r"(?i)push\.default=(?!matching$)|push\.followtags=")
 # The flags of `git push` that change neither what is pushed nor where, and the ones that force it.
 _PUSH_PLAIN_FLAG = re.compile(r"^(-[uqv]+|--set-upstream|--quiet|--verbose|--progress|--atomic)$")
 _PUSH_FORCE_FLAG = re.compile(r"^(-[uqv]*f[uqvf]*|--force|--force-if-includes|--force-with-lease(=.*)?)$")
 
 
 def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
-    hooks_bypassed, bypass, i, inline = False, "", 0, []
+    hooks_bypassed, bypass, i, inline, elsewhere = False, "", 0, [], False
     while i < len(words):
         w = words[i]
         if w == "-C" and i + 1 < len(words):
@@ -589,12 +667,11 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
             elif _PUSH_CONFIG.match(words[i + 1]):
                 inline.append(words[i + 1])
             i += 2
-        elif w.startswith("--work-tree="):
-            cwd, located = _resolve(cwd, w.split("=", 1)[1]), True
+        elif w.startswith(("--work-tree=", "--git-dir=")):
+            elsewhere = True  # another repository, or this one's index with another folder's files
             i += 1
         elif w in ("--git-dir", "--work-tree", "--namespace", "--exec-path") and i + 1 < len(words):
-            if w == "--work-tree":
-                cwd, located = _resolve(cwd, words[i + 1]), True
+            elsewhere = elsewhere or w in ("--git-dir", "--work-tree")
             i += 2
         elif w.startswith("-"):
             i += 1
@@ -602,14 +679,20 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
             break
     if i >= len(words):
         return None, ""
+    if elsewhere:  # what git records there is not what Foreman would read in the folder: it cannot tell
+        cwd, located = _UNKNOWN_DIR, True
     sub, rest = words[i], words[i + 1:]
     if sub == "commit":
         flag = _commit_no_verify(rest)
         return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located), sub
     if sub == "push":
-        flag = "--no-verify" if "--no-verify" in rest else ""
+        flag = next((a for a in rest if _NO_VERIFY.match(a)), "")
         return Action("push", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
                       inline_config=inline), sub
+    if sub == "subtree" and "push" in rest:
+        return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, unread=(
+            "`git subtree push` publishes a history it builds from one folder at that moment: Foreman cannot read it "
+            "before it exists. Approve only if you have checked what that folder's history publishes.")), sub
     if sub == "config" and _sets_hooks_path(rest):
         return Action("hooks-config", cwd, rest, True, False, "git config core.hooksPath", located), sub
     return None, sub
@@ -715,12 +798,17 @@ def _commit_words(args: list):
         i += 1
 
 
+# `--no-verify` and the abbreviations git takes for it (`--no-ver` is ambiguous with `--no-verbose`, and git refuses it)
+_NO_VERIFY = re.compile(r"^--no-veri(?:fy?)?$")
+
+
 def _commit_no_verify(args: list) -> str:
-    """``--no-verify`` or ``-n`` (also inside a cluster such as ``-anm``) on ``git commit``."""
+    """``--no-verify`` (or an abbreviation of it) or ``-n`` (also inside a cluster such as ``-anm``) on
+    ``git commit``."""
     for kind, a in _commit_words(args):
         if kind != "flag":
             continue
-        if a == "--no-verify":
+        if _NO_VERIFY.match(a):
             return a
         if re.match(r"^-[A-Za-z]+$", a):
             for ch in a[1:]:
@@ -742,10 +830,22 @@ def _parse_gh(words: list, cwd: str, located: bool, moved: bool = False):
         # a relative query file is read only where the command surely runs: not after a `cd` of the same line,
         # which may not have run (`false && cd x; gh api …`), nor before the directory is known
         known = not moved and (located or cwd != os.sep)
-        target = _api_merge(words[i + 1:], cwd if known else None)
+        target, writes = _api_call(words[i + 1:], cwd if known else None)
         if target is not None:
             return Action("pr-merge", cwd, [target] if target else [], located=located), "api"
+        if writes:
+            return Action("api-write", cwd, words[i + 1:], located=located, unread=(
+                "`gh api` %s: it changes a branch on GitHub with no commit or push Foreman reads. Approve only if "
+                "you have checked what it writes." % writes)), "api"
         return None, "api"
+    if i < len(words) and words[i] == "repo":
+        j = skip_flags(i + 1)
+        if j < len(words) and words[j] == "create":
+            pushes, source, remote = _repo_create(words[j + 1:])
+            if pushes:  # `gh repo create --source=. --push` pushes the current branch to the new remote
+                where = _resolve(cwd, source) if source else cwd
+                return Action("repo-create", where, [remote, "HEAD"], located=located or bool(source)), "create"
+        return None, words[j] if j < len(words) else ""
     if i < len(words) and words[i] == "pr":
         j = skip_flags(i + 1)  # gh pr -R owner/repo merge 5: the persistent flag may come after "pr"
         if j < len(words) and words[j] in ("create", "merge"):
@@ -847,51 +947,99 @@ def _api_texts(text: str) -> Optional[list]:
     return out
 
 
-def _api_merge(args: list, cwd: Optional[str]) -> Optional[str]:
-    """For ``gh api <args>``: the pull request it merges (its number, or "" when it names none), or None when the
-    call does not merge. A call that reaches GitHub's merge endpoints, or a GraphQL mutation that merges, is a
-    merge like ``gh pr merge`` (rule 18). A GraphQL query Foreman cannot read whole (stdin, a missing or special
-    file, one past 1 MiB, a relative file before the working directory is known) counts as one: it cannot tell, and
-    the call is refused rather than let through."""
-    endpoint, method, raw, files, body = None, None, [], [], None
+def _repo_create(args: list) -> tuple:
+    """(whether ``gh repo create`` pushes, the ``--source`` folder or "", the ``--remote`` name gh adds) for its
+    arguments; gh's default remote is ``origin``."""
+    pushes, source, remote, i = False, "", "origin", 0
+    while i < len(args):
+        a = args[i]
+        name, eq, value = a.partition("=")
+        if name == "--push":
+            pushes = not eq or value.lower() not in ("false", "0", "f")
+        elif name in ("--source", "-s", "--remote", "-r"):
+            if not eq:
+                value, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+            if name in ("--source", "-s"):
+                source = value
+            else:
+                remote = value or remote
+        elif re.match(r"^-[sr].", a):  # `-s.`, `-rpub`
+            source, remote = (a[2:], remote) if a[1] == "s" else (source, a[2:])
+        i += 1
+    return pushes, source, remote
+
+
+# REST endpoints that write a branch's content or move a ref with no commit or push of the clone: the contents API
+# (PUT or DELETE a file), the low-level refs and commits, and a pull request's update-branch (a merge of its base).
+_API_BRANCH_WRITE = re.compile(r"(?:^|/)repos/[^/]+/[^/]+/(?:contents(?:/|$)|git/refs(?:/|$)|git/commits/?$|"
+                               r"pulls/[^/]+/update-branch/?$)")
+# GraphQL mutations that do the same.
+_API_GRAPHQL_WRITE = re.compile(r"\b(?:createCommitOnBranch|updateRefs?|createRef)\b")
+# A query field's value the shell fills in when it runs: a substitution, or a variable that is all of it (the
+# trailing `$` of an unquoted `query=$(…)`, which the shell's parentheses split off).
+_API_UNSEEN_VALUE = re.compile(r"\$\(|`|\$\{|^\s*\$\w*\s*$|\$$")
+
+
+def _api_call(args: list, cwd: Optional[str]) -> tuple:
+    """For ``gh api <args>``: (the pull request it merges, as ``_api_merge`` says; what it writes to a branch without
+    a push, or "")."""
+    endpoint, method, raw, files, body, unseen = None, None, [], [], None, False
     for name, value in _api_options(args):
         if name == "" and endpoint is None:
             endpoint = value
         elif name in ("-X", "--method"):
             method = (value or "").upper()
-        elif name in ("-f", "--raw-field"):  # a literal value, "@" included
-            raw.append((value or "").partition("=")[2])
-        elif name in ("-F", "--field"):  # "@file" is read from the file ("@-": stdin)
-            v = (value or "").partition("=")[2]
-            (files if v.startswith("@") else raw).append(v[1:] if v.startswith("@") else v)
+        elif name in ("-f", "--raw-field", "-F", "--field"):
+            field_name, _eq, v = (value or "").partition("=")
+            if name in ("-F", "--field") and v.startswith("@"):  # "@file" is read from the file ("@-": stdin)
+                files.append(v[1:])
+                continue
+            raw.append(v)  # with -f a literal value, "@" included
+            unseen = unseen or (field_name == "query" and bool(_API_UNSEEN_VALUE.search(v)))
         elif name == "--input":
             body = value or ""  # gh reads the last one
     if not endpoint:
-        return None
+        return None, ""
     endpoint = endpoint.replace("\\", "")  # the shell drops one outside quotes (`…/pulls/42/\\merge`); no endpoint has one
     method = method or ("POST" if raw or files or body is not None else "GET")
     path = urlsplit(endpoint).path if "://" in endpoint else endpoint  # any case of scheme, as Go reads it
     path = re.sub(r"^api/v3/", "", path.lstrip("/"))
     m = _API_PR_MERGE.search(path)
     if m and method != "GET":
-        return m.group(1) if m.group(1).isdigit() else ""
+        return (m.group(1) if m.group(1).isdigit() else ""), ""
     if _API_BRANCH_MERGE.search(path) and method != "GET":
-        return ""
-    if re.split(r"[?#]", path)[0].rstrip("/") not in ("graphql", "api/graphql"):
-        return None
+        return "", ""
+    route = re.split(r"[?#]", path)[0].rstrip("/")
+    if route not in ("graphql", "api/graphql"):
+        write = _API_BRANCH_WRITE.search(route) if method != "GET" else None
+        return None, ("%s %s" % (method, route) if write else "")
+    if unseen:
+        return "", ""  # a query the shell writes when it runs: Foreman cannot see it
     texts = list(raw)
     for source in files:  # `-F query=@file`: the field's text as it is
         text = None if source in ("", "-") else _api_read(cwd, source)
         if text is None:
-            return ""  # a query Foreman cannot see
+            return "", ""  # a query Foreman cannot see
         texts.append(text)
     if body is not None:  # `--input file`: the request's JSON body
         text = None if body in ("", "-") else _api_read(cwd, body)
         decoded = _api_texts(text) if text is not None else None
         if decoded is None:
-            return ""
+            return "", ""
         texts += decoded
-    return "" if any(_API_GRAPHQL_MERGE.search(t) for t in texts) else None
+    if any(_API_GRAPHQL_MERGE.search(t) for t in texts):
+        return "", ""
+    write = next((m.group(0) for m in (_API_GRAPHQL_WRITE.search(t) for t in texts) if m), "")
+    return None, ("runs the GraphQL mutation `%s`" % write if write else "")
+
+
+def _api_merge(args: list, cwd: Optional[str]) -> Optional[str]:
+    """For ``gh api <args>``: the pull request it merges (its number, or "" when it names none), or None when the
+    call does not merge. A call that reaches GitHub's merge endpoints, or a GraphQL mutation that merges, is a
+    merge like ``gh pr merge`` (rule 18). A GraphQL query Foreman cannot read whole (stdin, a missing or special
+    file, one past 1 MiB, a relative file before the working directory is known, a substitution the shell fills in)
+    counts as one: it cannot tell, and the call is refused rather than let through."""
+    return _api_call(args, cwd)[0]
 
 
 def _option_values(args: list, short: str, long: str) -> list:
@@ -1125,14 +1273,31 @@ class Outcome:
     state: list = field(default_factory=list)  # what an approval covers besides the message (the commits pushed)
 
 
-def _commit_message(act: Action) -> str:
+_MAX_MESSAGE_BYTES = 64 * 1024
+
+
+def _commit_message(act: Action, errors: Optional[list] = None) -> str:
+    """The message a commit gives with ``-m`` and ``-F``. A file Foreman cannot read whole (standard input, a missing
+    or unreadable file, one over 64 KB) goes to ``errors``: its message is not read, so a person is asked."""
+    errors = errors if errors is not None else []
     parts = _option_values(act.args, "-m", "--message")
     for path in _option_values(act.args, "-F", "--file"):
+        if path == "-":
+            errors.append("the commit message comes from standard input, which Foreman cannot read")
+            continue
+        full = _resolve(act.cwd, path)
+        if os.path.exists(full) and not os.path.isfile(full):  # a FIFO or a device would hold the hook
+            errors.append("the commit message file %s is not a regular file" % path)
+            continue
         try:
-            with open(_resolve(act.cwd, path), "r", encoding="utf-8", errors="replace") as fh:
-                parts.append(fh.read(64 * 1024))
-        except OSError:
-            pass
+            with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read(_MAX_MESSAGE_BYTES + 1)
+        except OSError as e:
+            errors.append("the commit message file %s cannot be read: %s" % (path, e.strerror or e))
+            continue
+        if len(text.encode("utf-8")) > _MAX_MESSAGE_BYTES:
+            errors.append("the commit message file %s is over 64 KB and was not read whole" % path)
+        parts.append(text)
     return "\n".join(parts)
 
 
@@ -1167,7 +1332,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
                           % act.cwd)
         return out
     try:
-        root = detector.find_repo(act.cwd, deadline=deadline)
+        # Only "not a git repository" means there is none: any other failure is one Foreman could not read past.
+        root = detector.find_repo(act.cwd, deadline=deadline, strict=True)
     except GitError as e:
         out.errors.append(str(e))
         return out
@@ -1182,13 +1348,24 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
     repo = Repo(root, deadline=deadline)
     try:
         if act.kind == "commit":
-            staged_only, untracked = _commit_scope(act)
-
-            def scan(against="HEAD"):
-                return detector.scan_worktree(repo, staged_only=staged_only, include_untracked=untracked,
-                                              extra_messages=_commit_message(act), scope="commit", against=against)
-            report = _merge_conclusion(repo, scan(), scan)
-        elif act.kind == "push":
+            message = _commit_message(act, out.errors)
+            # After `git add` in the same line, the commit records what the index already holds plus what the add
+            # brings from the worktree: both are read.
+            scopes = [_commit_scope(act)] + ([(True, False)] if act.after_git_add else [])
+            report = None
+            for staged_only, untracked in scopes:
+                def scan(against="HEAD", staged_only=staged_only, untracked=untracked):
+                    return detector.scan_worktree(repo, staged_only=staged_only, include_untracked=untracked,
+                                                  extra_messages=message, scope="commit", against=against)
+                part = _merge_conclusion(repo, scan(), scan)
+                if report is None:
+                    report = part
+                    continue
+                seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+                report.findings += [f for f in part.findings if (f.rule, f.file, f.line, f.message) not in seen]
+                report.errors += [e for e in part.errors if e not in report.errors]
+                report.notes += [n for n in part.notes if n not in report.notes]
+        elif act.kind in ("push", "repo-create"):
             report = _push_report(repo, act, out)
         elif act.kind == "pr-create":
             report = _pr_create_report(repo, act)
@@ -1198,7 +1375,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             out.findings += report.findings
             out.errors += report.errors  # a report .foreman.json names that cannot be read: not a clean pass
             out.sarif_notes += report.notes
-        if act.kind == "push":  # last: an annotation that cannot be read does not lose what the range showed
+        if act.kind in ("push", "repo-create"):  # last: an annotation that cannot be read keeps what the range showed
             _tag_annotation_findings(repo, act, out.findings)
     except GitError as e:
         out.errors.append(str(e))
@@ -1359,15 +1536,73 @@ def _tag_annotation_findings(repo: Repo, act: Action, found: list) -> None:
     for refspec in _tag_refspecs(positional)[1:]:
         src = _src(refspec)
         obj = (repo.try_git("rev-parse", "--verify", "-q", src) or "").strip() if src else ""
-        for _depth in range(_MAX_TAG_CHAIN):  # a tag of a tag: every annotation in the chain goes out
-            if not obj or repo.git("cat-file", "-t", obj).strip() != "tag":
-                break
-            if int(repo.git("cat-file", "-s", obj).strip() or 0) > _MAX_ANNOTATION_BYTES:
-                raise GitError("the annotation of tag %s is over 1 MB and was not read" % src)
-            headers, _blank, message = repo.git("cat-file", "tag", obj).partition("\n\n")
-            lines = _without_signature(detector.lines_of(message))
-            found += detector.message_secrets([("tag %s" % src, "\n".join(lines))], repo.deadline)
-            obj = next((h[len("object "):].strip() for h in headers.splitlines() if h.startswith("object ")), "")
+        _annotation_chain(repo, obj, src, found)
+    if _follows_tags(repo, act):
+        _followed_tag_findings(repo, positional, found)
+
+
+def _annotation_chain(repo: Repo, obj: str, name: str, found: list) -> None:
+    """Adds to ``found`` the secrets in the annotation of the tag object ``obj`` and of every tag it is a tag of."""
+    for _depth in range(_MAX_TAG_CHAIN):  # a tag of a tag: every annotation in the chain goes out
+        if not obj or repo.git("cat-file", "-t", obj).strip() != "tag":
+            break
+        if int(repo.git("cat-file", "-s", obj).strip() or 0) > _MAX_ANNOTATION_BYTES:
+            raise GitError("the annotation of tag %s is over 1 MB and was not read" % name)
+        headers, _blank, message = repo.git("cat-file", "tag", obj).partition("\n\n")
+        lines = _without_signature(detector.lines_of(message))
+        found += detector.message_secrets([("tag %s" % name, "\n".join(lines))], repo.deadline)
+        obj = next((h[len("object "):].strip() for h in headers.splitlines() if h.startswith("object ")), "")
+
+
+def _follows_tags(repo: Repo, act: Action) -> bool:
+    """Whether the push also sends the annotated tags on what it pushes: ``--follow-tags`` or ``push.followTags``,
+    the last of ``--follow-tags`` and ``--no-follow-tags`` in the command winning over the setting."""
+    said = None
+    for a in act.args:
+        if a in ("--", "--end-of-options"):
+            break
+        if a.startswith("--"):
+            name = _push_long(a[2:].partition("=")[0])
+            if name in ("follow-tags", "no-follow-tags"):
+                said = name == "follow-tags"
+    if said is not None:
+        return said
+    inline = [c.split("=", 1)[1] for c in act.inline_config if c.lower().startswith("push.followtags=")]
+    if inline:
+        return inline[-1].strip().lower() in ("true", "yes", "on", "1", "")
+    return (repo.try_git("config", "--type=bool", "--get", "push.followTags") or "").strip() == "true"
+
+
+_MAX_FOLLOWED_TAGS = 500
+
+
+def _followed_tag_findings(repo: Repo, positional: list, found: list) -> None:
+    """Adds to ``found`` the secrets in the annotations of the tags ``--follow-tags`` sends along: every annotated tag
+    on the history of what the push sends (git sends those the remote lacks, which Foreman cannot ask the remote
+    for, so it reads them all). One git call lists them with their messages; too many to read raise."""
+    sources = [s for s in (_src(r) for r in positional[1:]) if s] if len(positional) > 1 else ["HEAD"]
+    heads = [h for h in dict.fromkeys(repo.try_git("rev-parse", "--verify", "-q", s + "^{commit}") for s in sources)
+             if h]
+    for head in heads:
+        listing = repo.git("for-each-ref", "--merged=" + head, "--format=%(objecttype) %(objectsize) %(*objecttype) "
+                           "%(objectname) %(refname)%00%(contents)%00", "refs/tags")
+        parts = listing.split("\0")
+        entries = [(parts[k].strip(), parts[k + 1]) for k in range(0, len(parts) - 1, 2)]
+        annotated = [(h, text) for h, text in entries if h.startswith("tag ")]
+        if len(annotated) > _MAX_FOLLOWED_TAGS:
+            raise GitError("`--follow-tags` sends up to %d annotated tags, too many to read" % len(annotated))
+        for header, text in annotated:
+            m = re.match(r"^tag (\d+) (\S*) ?([0-9a-f]+) (refs/tags/\S.*)$", header)
+            if not m:
+                raise GitError("the annotated tags `--follow-tags` sends could not be read")
+            name = m.group(4)[len("refs/tags/"):]
+            if int(m.group(1)) > _MAX_ANNOTATION_BYTES:
+                raise GitError("the annotation of tag %s is over 1 MB and was not read" % name)
+            if m.group(2) == "tag":  # a tag of a tag: read the chain object by object
+                _annotation_chain(repo, m.group(3), name, found)
+                continue
+            lines = _without_signature(detector.lines_of(text))
+            found += detector.message_secrets([("tag %s" % name, "\n".join(lines))], repo.deadline)
 
 
 def _names_a_tag(repo: Repo, refspec: str) -> bool:
@@ -1499,7 +1734,7 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         own = None if doubt else _follows_the_base_report(repo, act.args, positional, head, upstream_ref)
         if own:
             return own
-        elsewhere = _other_remote(repo, positional, head)
+        elsewhere = _other_remote(repo, positional, head, act.inline_config)
         if elsewhere:
             tip, tip_label = elsewhere
             if tip:
@@ -1524,9 +1759,9 @@ def _bare_push_remote(repo: Repo, branch: str) -> str:
     return remotes[0] if len(remotes) == 1 else "origin"
 
 
-def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
+def _other_remote(repo: Repo, positional: list, head: str, inline: Iterable = ()) -> Optional[tuple]:
     """(the destination's tip or None, its label) when the push goes to a remote other than the one ``head``'s
-    upstream is on; None when it goes to that remote.
+    upstream is on, or to another branch than the upstream's on that remote; None when it goes to the upstream.
 
     Raised by a review on 2026-11-27: the first push of a branch to another remote (a fork, a backup) was read
     against its upstream, so what the upstream's remote already had, a rig pushed there by hand included, was not
@@ -1537,7 +1772,7 @@ def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
     upstream_remote = (repo.try_git("for-each-ref", "--format=%(upstream:remotename)", "refs/heads/" + branch)
                        or "").strip() if branch else ""
     remote = positional[0] if positional else _bare_push_remote(repo, branch) if branch else ""
-    if not remote or not upstream_remote or remote == upstream_remote:
+    if not remote or not upstream_remote or (remote == upstream_remote and len(positional) < 2):
         return None
     dst = branch
     if len(positional) >= 2:
@@ -1545,7 +1780,25 @@ def _other_remote(repo: Repo, positional: list, head: str) -> Optional[tuple]:
                                                                                                "", "")
         if not colon:
             dst = _local_branch(repo, src)
+            # push.default=upstream sends a refspec with no destination to the branch's upstream
+            default = next((c.split("=", 1)[1] for c in reversed(inline) if c.lower().startswith("push.default=")),
+                           None) or repo.try_git("config", "--get", "push.default") or ""
+            if remote == upstream_remote and default.strip().lower() == "upstream":
+                return None
     dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+    if remote == upstream_remote:
+        # The same remote: another branch there than the upstream's is read against that branch (found in a
+        # review: `git push origin topic:other` was read against origin/topic).
+        # A branch that follows the base branch itself is read by `_follows_the_base_report`, or against the base's
+        # tip when the command leaves a doubt: that reading already covers any destination.
+        merge = (repo.try_git("config", "--get", "branch.%s.merge" % branch) or "").strip()
+        merge = merge[len("refs/heads/"):] if merge.startswith("refs/heads/") else merge
+        if not dst or dst == merge:
+            return None
+        label = repo.base_ref(head, remote_only=True)[1]
+        upstream = (repo.try_git("for-each-ref", "--format=%(upstream)", "refs/heads/" + branch) or "").strip()
+        if label and upstream == "refs/remotes/" + label:
+            return None
     tip = None
     if dst and remote in (repo.try_git("remote") or "").split():
         tip = repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst))
@@ -1669,17 +1922,47 @@ def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str, goes
 
 
 def _pr_create_report(repo: Repo, act: Action):
-    if not repo.has_head():
-        return None
+    """What a pull request would show: the current branch, or the branch ``--head`` names (found in a review: that
+    one was not read, the current branch was). A named branch is read as this clone has it, locally and on every
+    remote; one the clone does not have cannot be read."""
+    names = _option_values(act.args, "-H", "--head")
+    if not names:
+        if not repo.has_head():
+            return None
+        return _pr_head_report(repo, act, "HEAD")
+    name = names[-1].rpartition(":")[2]  # `owner:branch` names a fork's branch
+    refs = ["refs/heads/" + name] + ["refs/remotes/%s/%s" % (r, name) for r in (repo.try_git("remote") or "").split()]
+    heads = [h for h in dict.fromkeys(repo.try_git("rev-parse", "--verify", "-q", ref + "^{commit}") for ref in refs)
+             if h] if name else []
+    if not heads:
+        raise GitError("the branch %r that `--head` names is not in this clone" % names[-1])
+    report = None
+    for head in heads:
+        part = _pr_head_report(repo, act, head)
+        if report is None:
+            report = part
+            continue
+        seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
+        report.findings += [f for f in part.findings if (f.rule, f.file, f.line, f.message) not in seen]
+        report.errors += [e for e in part.errors if e not in report.errors]
+    return report
+
+
+def _pr_head_report(repo: Repo, act: Action, head: str):
     base_names = _option_values(act.args, "-B", "--base")
     if base_names:
         parent = repo.parent_remote()
-        remote = repo.nearest_base("HEAD", ["refs/remotes/%s/%s" % (r, base_names[0])
-                                            for r in ("origin", parent) if r])[0]
-        for sha in (remote, None if remote else repo.try_git("merge-base", "HEAD", base_names[0])):
+        remote = repo.nearest_base(head, ["refs/remotes/%s/%s" % (r, base_names[0])
+                                          for r in ("origin", parent) if r])[0]
+        for sha in (remote, None if remote else repo.try_git("merge-base", head, base_names[0])):
             if sha:
-                return detector.scan_range(repo, sha, "HEAD", scope="pull request", base_label=base_names[0])
-    return detector.scan_branch(repo)
+                return detector.scan_range(repo, sha, head, scope="pull request", base_label=base_names[0])
+    if head == "HEAD":
+        return detector.scan_branch(repo)
+    base, label = repo.base_ref(head)
+    if not base:
+        return detector.Report(repo.root, "branch", head=head, findings=[])
+    return detector.scan_range(repo, base, head, scope="branch", base_label=label)
 
 
 _MERGE_VALUE_OPTS = {"-t", "--subject", "-b", "--body", "-F", "--body-file", "-A", "--author-email",
@@ -1739,6 +2022,12 @@ def _approve(message: str, state: Iterable[str] = ()) -> dict:
     return {"action": "approve", "message": message, "rule_key": key}
 
 
+def _once() -> str:
+    """State that no later call repeats: an "always" answer to what Foreman could not read covers only this call
+    (found in a review: one keyed on the message alone covered every later change that failed the same way)."""
+    return "once " + os.urandom(8).hex()
+
+
 def split_marked(findings: Iterable, repo: str = "") -> tuple:
     """(blocking findings, marked ones still waiting for a person). Marked findings the user already allowed are
     dropped; the others are recorded as pending."""
@@ -1774,7 +2063,8 @@ def directive(what: str, outcome: Outcome) -> Optional[dict]:
     parts += outcome.notes
     if parts and outcome.sarif_notes:
         parts.append(detector.compact_notes(outcome.sarif_notes))
-    return _approve("\n\n".join(parts), outcome.state) if parts else None
+    state = outcome.state + ([_once()] if outcome.errors else [])
+    return _approve("\n\n".join(parts), state) if parts else None
 
 
 # ─── pre_tool_call ───────────────────────────────────────────────────────────
@@ -1817,15 +2107,84 @@ def _switches_foreman_off(command: str) -> bool:
     return False
 
 
+# Hermes's config file, where `plugins.disabled` turns Foreman off: named by a path through a Hermes home.
+_CONFIG_NAME = re.compile(r"(?i)\bconfig\.ya?ml\b")
+_HERMES_PLACE = re.compile(r"(?i)\.hermes\b|\bhermes_home\b")
+# Programs that only read a file they are given: reading Hermes's config changes nothing.
+_CONFIG_READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "stat", "file",
+                   "diff", "cmp", "bat", "get-content", "select-string", "type", "test", "["}
+_HERMES_CONFIG_BLOCK = ("Foreman blocked this call: changing Hermes's config.yaml (where plugins are turned off) is the "
+                        "user's decision. Read it if you need to; if a setting must change, tell the user which and why.")
+
+
+def _names_hermes_config(text: str) -> bool:
+    """``text`` (a command or a path) names the config.yaml of a Hermes home: ``~/.hermes/config.yaml``,
+    ``$HERMES_HOME/config.yaml``, a profile's, or ``config.yaml`` next to a Hermes home named in the same text."""
+    low = (text or "").replace("\\", "/").lower()
+    if not _CONFIG_NAME.search(low):
+        return False
+    return bool(_HERMES_PLACE.search(low)) or any(h.replace("\\", "/").lower() in low for h in hermes_homes())
+
+
+def _changes_hermes_config(command: str) -> bool:
+    """A command that names Hermes's config.yaml and is not only a program that reads it (found in a review:
+    ``sed -i`` on it turned Foreman off with no question)."""
+    if not _names_hermes_config(command):
+        return False
+    for words in segments(command):
+        words, writes = _strip_redirs(words)
+        while words and (_ASSIGNMENT.match(words[0]) or _prog(words[0]) in _WRAPPERS):
+            words = words[1:] if _ASSIGNMENT.match(words[0]) else _skip_wrapper(words)
+        if writes or (words and _prog(words[0]) not in _CONFIG_READERS | _CD):
+            return True
+    return False
+
+
+def _writes_hermes_config(args: dict) -> bool:
+    """A ``write_file`` or ``patch`` whose path, or a file its patch names, is a Hermes home's config.yaml."""
+    paths = [args.get("path")]
+    if isinstance(args.get("patch"), str):
+        paths += [p for p, _old, _new, _is_new in _v4a_files(args["patch"])]
+    homes = [os.path.join(h, name) for h in hermes_homes() for name in ("config.yaml", "config.yml")]
+    for path in paths:
+        if not isinstance(path, str) or not path:
+            continue
+        if _names_hermes_config(path):
+            return True
+        try:
+            if any(_canon(os.path.abspath(os.path.expanduser(path))) == _canon(h) for h in homes):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _tool_command(tool_name: str, args) -> Optional[str]:
+    """The shell input a tool call runs: the terminal's command, or what ``process_manage`` writes to a background
+    process (``write``, ``submit``)."""
+    if not isinstance(args, dict):
+        return None
+    if tool_name in TERMINAL_TOOLS:
+        command = args.get("command")
+    elif tool_name in PROCESS_TOOLS and args.get("action") in ("write", "submit"):
+        command = args.get("data")
+    else:
+        return None
+    return command if isinstance(command, str) else None
+
+
 def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs) -> Optional[dict]:
     """The hook Hermes calls. Inside it nothing is sent anywhere (``pipeline.hook_context``)."""
-    if tool_name not in TERMINAL_TOOLS and tool_name not in WRITE_TOOLS:
+    if tool_name not in TERMINAL_TOOLS and tool_name not in WRITE_TOOLS and tool_name not in PROCESS_TOOLS:
         return None  # the common case, before anything else
-    command = args.get("command") if tool_name in TERMINAL_TOOLS and isinstance(args, dict) else None
-    if isinstance(command, str) and _switches_foreman_off(command):
+    command = _tool_command(tool_name, args)
+    if command is not None and _switches_foreman_off(command):
         return {"action": "block", "message": "Foreman blocked this command: turning Foreman off or changing the "
                 "plugins configuration is the user's decision (Capabilities → Plugins, or their own terminal). "
                 "If Foreman is in the way, tell the user why."}
+    if (command is not None and _changes_hermes_config(command)) or (
+            tool_name in WRITE_TOOLS and isinstance(args, dict) and _writes_hermes_config(args)):
+        return {"action": "block", "message": _HERMES_CONFIG_BLOCK}
     if turned_off():
         return None
     from . import pipeline
@@ -1839,13 +2198,13 @@ def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs
 
 
 def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optional[dict]:
-    if tool_name not in TERMINAL_TOOLS and tool_name not in WRITE_TOOLS:
+    if tool_name not in TERMINAL_TOOLS and tool_name not in WRITE_TOOLS and tool_name not in PROCESS_TOOLS:
         return None
     if not isinstance(args, dict):
         return None
-    if tool_name in TERMINAL_TOOLS:
-        command = args.get("command")
-        if not isinstance(command, str):
+    if tool_name in TERMINAL_TOOLS or tool_name in PROCESS_TOOLS:
+        command = _tool_command(tool_name, args)
+        if command is None:
             return None
         if _names_store(command):
             return _store_guard()
@@ -1857,12 +2216,15 @@ def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optiona
         if not _quick(command):
             return None
         try:
+            task = task_id if isinstance(task_id, str) else ""
+            if tool_name in PROCESS_TOOLS:
+                return gate_process_input(command, args.get("session_id"), task)
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else None
-            return gate_command(command, workdir, task_id=task_id if isinstance(task_id, str) else "")
+            return gate_command(command, workdir, task_id=task)
         except Exception as e:  # never raise: Hermes would block the tool with a stack trace instead
             logger.warning("foreman: pre_tool_call failed", exc_info=True)
             return _approve("Foreman could not inspect `%s`: %s: %s. Approve only if you have checked the change "
-                            "yourself." % (_short(command, 120), type(e).__name__, e))
+                            "yourself." % (_short(command, 120), type(e).__name__, e), [_once()])
     try:
         return gate_write(tool_name, args, task_id=task_id if isinstance(task_id, str) else "")
     except Exception:
@@ -1961,6 +2323,9 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
     if combined is not None:
         return {"action": "block", "message": "Foreman blocked %s: run %s as its own command (not after %s in the same "
                 "line) so Foreman can inspect what it records." % (what, _LABELS[combined.kind], combined.preceded_by)}
+    unread = [a for a in actions if a.unread]
+    if unread and not any(a.hooks_bypassed for a in actions):  # a bypass is refused below, whatever else it does
+        return _approve("\n\n".join(dict.fromkeys(a.unread for a in unread)), [_once()])
     total = Outcome()
     for act in actions:
         try:
@@ -1977,6 +2342,34 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
     result = directive(what, total)
     _pipeline_gate(total, what, result, deadline)
     return result
+
+
+def _process_cwd(session_id) -> Optional[str]:
+    """The directory a background process started in, from Hermes's process registry (an internal, read guarded);
+    None when it is not known or not on this host."""
+    try:
+        from terminal_backends.process_registry import process_registry
+        session = process_registry.get(str(session_id)) if session_id is not None else None
+        cwd = getattr(session, "cwd", None)
+    except Exception:
+        return None
+    return cwd if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) else None
+
+
+def gate_process_input(data: str, session_id=None, task_id: str = "") -> Optional[dict]:
+    """``process_manage`` input that holds a gated command, read as a terminal command where the process started.
+    What would be refused there is refused; anything else asks a person, once: the process may have moved since
+    it started, and Foreman cannot tell what reads its input (found in a review: this input was never read)."""
+    if not parse_actions(data, os.sep):
+        return None
+    cwd = _process_cwd(session_id)
+    result = gate_command(data, cwd or _UNKNOWN_DIR, task_id=task_id)  # unknown: refused as a place Foreman cannot tell
+    if result is not None and result.get("action") == "block":
+        return result
+    note = ("This is input to the background process %s, read as a command run in %s, where it started. A process can "
+            "move to another directory, and Foreman cannot tell what reads its input: approve only if you have checked "
+            "what it publishes." % (_short(str(session_id), 40), cwd))
+    return _approve("\n\n".join([note] + ([result["message"]] if result else [])), [_once()])
 
 
 def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline: float) -> None:
