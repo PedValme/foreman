@@ -294,9 +294,11 @@ class SkipMarkers(unittest.TestCase):
 
     def test_a_method_named_fit_is_not_a_focused_test(self):
         # Found in the final review: every scikit-learn or Keras model's `fit` read as Jasmine's focused test.
-        for text in ("model." + "fit(X, y)", "    history = net." + "fit(x_train, y_train, epochs=3)",
-                     "    def " + "fit(self, X, y=None):", "    def " + "fit (self, X):", "async def " + "fit(self):",
-                     "function " + "fit(a, b) {", "pipe.named_steps['clf']." + "fit(X)", "outfit(3)", "$." + "fit(1)"):
+        fit = "f" + "it"  # never written whole before a parenthesis: this file is read by the same rule
+        for text in ("model." + fit + "(X, y)", "    history = net." + fit + "(x_train, y_train, epochs=3)",
+                     "    def " + fit + "(self, X, y=None):", "    def " + fit + " (self, X):",
+                     "async def " + fit + "(self):", "function " + fit + "(a, b) {",
+                     "pipe.named_steps['clf']." + fit + "(X)", "out" + fit + "(3)", "$." + fit + "(1)"):
             self.assertIsNone(detector.has_skip_marker(text), text)
             self.assertEqual(one(text, "tests/test_model.py"), [], text)
         for text in ("f" + "it('adds', () => {", "  f" + "describe('cart', () => {", "x" + "it('x', f)",

@@ -122,7 +122,7 @@ hermes
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
-| `check-weakened` | `\|\| true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
+| `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
 | turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, or a `hermes config set\|edit\|unset` on the plugins' settings: you change those yourself |
@@ -355,7 +355,12 @@ or in `.foreman.json` at the base, so the hooks, `/foreman` and CI all see it:
 - **Never counted**: suppressed results, `baselineState: "absent"`, and a `kind` other than `fail`.
 - **Stale**: a changed file more than 2 s newer than the report (working tree), or a head commit more than 120 s
   newer that touches other files (push, pull request, CI), adds a note; it does not block.
-- **Missing or unreadable** (or over 20 MB), or of a run that says it failed (`executionSuccessful: false`): the verdict is `INCOMPLETE`, the hooks ask for approval, CI exits 2.
+- **Missing or unreadable** (or over 20 MB, or not a regular file, or, when `.foreman.json` names it, a link that
+  leads out of the repository), of a run that says it failed (`executionSuccessful: false`), with no runs (no tool
+  was run) or with a run whose `results` is absent or null (the tool computed none; `results: []` is a clean scan):
+  the verdict is `INCOMPLETE`, the hooks ask for approval, CI exits 2.
+- **Shown on one line**: a rule id, a message and the tool's name lose their line breaks, control characters,
+  bidirectional overrides and zero-width characters before Foreman prints them.
 - **Protected**: the agent's writes to a report named in the base's `.foreman.json` are blocked, and editing those
   keys or a tracked report is a `check-changed` blocker.
 
@@ -491,11 +496,18 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   many folders, only the root's and each file's own folder's Makefiles are asked whether they include it; a pattern
   with a bracket (`include ci/suite[12].mk`);
 - a Jest project's `displayName` when the check picks projects by name (`--selectProjects`);
-- secret key/value guesses inside test files (only real credential formats count there).
+- secret key/value guesses inside test files (only real credential formats count there), and outside them a key
+  whose name says it points to a secret or describes one (`secretName`, `existingSecret…`, `…Endpoint`, `…_URL`,
+  `…_PATH`, `…Selector`, `…Label`, `…Header`, `…_SETTING`, `…_ARN`, `…Mask`, `…_hash`, `…Field`) when its value
+  does not look generated (upper and lower case and digits, 16 characters or more);
+- for a pull request that is not in your clone, read from GitHub's diff: when the clone lacks the commit the diff
+  was made against and the base branch has moved since, a change to `package.json`, a `Makefile` or `tox.ini` whose
+  diff no longer applies to the base makes the verdict `INCOMPLETE` until you fetch the pull request.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
-SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`,
-`this.skip()`), Go (`t.Skip*`), Rust (`#[ignore]`), JUnit (`@Disabled`, `@Ignore`), and in Python files imported or
+SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
+called as functions, not a method or a definition of that name such as `model.fit(X, y)`, and `this.skip()`), Go
+(`t.Skip*`, also a testify suite's `s.T().Skip*`), Rust (`#[ignore]`), JUnit (`@Disabled`, `@Ignore`), and in Python files imported or
 aliased decorators (`@skip`, `@u.skip`, `@mark.skip`, `@mark.skipif`) and `pytestmark = mark.skip`. A conditional skip (or `pytest.importorskip`) in a new test
 file is allowed; added to an existing test it is blocked. Outside test files a marker counts only as code: one inside
 a quoted string or a comment does not, except in the files that run the check (CI workflows, Makefile, `tox.ini`,
@@ -615,6 +627,20 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   without touching it, is marked as needing you before the bounce limit.
 - **`/foreman use`, pins and `--repo` do not wait for a disk that does not answer**; `--repo` says that a remembered
   repository did not.
+- **A pull request read from GitHub's diff is applied to its own base.** The diff is against the merge-base; read
+  against the base branch's tip after that branch moved, it did not apply, and a change to `package.json`'s test
+  script read as unchanged. Each file is now applied to the blob its diff names, and a diff that applies to nothing
+  Foreman has makes the verdict `INCOMPLETE`.
+- **The detector reads more, and less by mistake.** `|| exit 0`, `|| :`, `|| echo`, `; true` and `if: false` on a
+  test step or job in a workflow are `check-weakened`; a separate cleanup step after the tests is not. A testify
+  suite's `s.T().Skip()`, a quoted `"Authorization": "Bearer …"`, an OpenPGP secret key block and an encrypted
+  PKCS#8 key are found. `model.fit(X, y)` and `def fit(…)` are not a focused test, and a key that names a secret's
+  reference (`secretName`, `tokenEndpoint`, `PASSWORD_SELECTOR`) is not a secret.
+- **Files are read as git stores them.** An untracked link is read as its own text, never through to its target; a
+  FIFO is never opened, also as a SARIF report; a file shown as binary under a name git quotes is read.
+- **A SARIF report that computed nothing is not clean**: no runs, or a run without `results`, is `INCOMPLETE`. A
+  configured report linked out of the repository is too. Its rule ids, messages and tool name are printed on one
+  line, without control, bidirectional or zero-width characters.
 
 ## What changed in 0.2.1
 
