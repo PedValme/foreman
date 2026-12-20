@@ -572,6 +572,11 @@ class CommandLine(SarifCase):
         mixed["runs"] += doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "2")["runs"]
         twin = sarif.parse_file(self.sarif_file(mixed, "twin.sarif"), self.root)
         self.assertEqual(len({f.fingerprint for f in twin.blockers}), 2)
+        # Nor does showing a tool's name with its spaces as hyphens (found in review).
+        spaced = doc([result("C", "same", "app.py", 1, level="error")], tool="Scanner X")
+        spaced["runs"] += doc([result("C", "same", "app.py", 1, level="error")], tool="Scanner-X")["runs"]
+        named = sarif.parse_file(self.sarif_file(spaced, "spaced.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in named.blockers}), 2)
         # An ordinary result keeps the identity it had, so an exception granted for it still applies.
         plain = res.blockers[0]
         self.assertEqual(plain.fingerprint, detector.fingerprint("sarif:scanner/A", "app.py", plain.message, "",

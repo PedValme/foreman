@@ -197,7 +197,11 @@ class LineRules(unittest.TestCase):
                            ("src/a.ts", 'apiTok' + 'enHeader = "' + 'mQXb/LnZTgAyEwKpYvGjXcAzSfhNLrqH"'),
                            ("src/a.py", 'db_pass' + 'word_hash = "' + 'DEAD-BEEF-CAFE-FEED"'),
                            ("src/a.py", 'db_pass' + 'word_hash = "' + '1a2b3c4d5e6f7890"'),
-                           ("src/a.ts", 'apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"')):
+                           ("src/a.ts", 'apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"'),
+                           # only in YAML, and never a value of hexadecimal digits alone (found in review)
+                           ("src/config.py", 'existingSec' + 'retKey = "' + '9e3fa3b5e6cc991e23d85112cab326e9"'),
+                           ("src/config.py", 'existingSec' + 'retKey = "' + 'postgres-auth"'),
+                           ("charts/values.yaml", "  existingSec" + "retKey: 9e3fa3b5e6cc991e23d85112cab326e9")):
             self.assertTrue(one(line, path), line)
 
     def test_names_that_point_to_a_secret_are_still_guesses(self):
@@ -411,6 +415,25 @@ class CheckWeakened(unittest.TestCase):
                  "          echo three", "          echo four", "          echo five",
                  '          rm -f test.log || echo "cleanup failed"']
         self.assertEqual(detector.detect(hunk(".github/workflows/ci.yml", *lines, added=[12])), [])
+        # A test runner named inside a quoted argument is not a command (found in review).
+        summary = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
+                       '          echo "pytest logs" \\', '            >> "$GITHUB_STEP_SUMMARY" || true', added=[4])
+        self.assertEqual(detector.detect(summary), [])
+        self.assertEqual(one("        run: echo 'pytest done' || true", ".github/workflows/ci.yml"), [])
+        # In command position, after wrappers and assignments, it is.
+        for command in ("CI=1 python -m pytest -q || true", "uv run pytest || true", "npx jest --ci || true",
+                        "cd app && pytest || true", "make lint; pytest; true", "./node_modules/.bin/jest || :"):
+            self.assertTrue(one("        run: " + command, ".github/workflows/ci.yml"), command)
+
+    def test_a_folded_block_is_one_command_line(self):
+        # YAML folds `>` lines of the same indentation into one line: `pytest -q || exit 0` (found in review).
+        for indicator in (">", ">-", ">+"):
+            folded = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: " + indicator,
+                          "          pytest -q", "          || exit 0", "      - run: echo done", added=[3])
+            self.assertEqual([f.rule for f in detector.detect(folded)], ["check-weakened"], indicator)
+        literal = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
+                       "          echo x || exit 0", "      - run: echo done", added=[3])
+        self.assertEqual(detector.detect(literal), [])
 
     def test_quoted_scalars_and_keys_are_read_as_yaml_reads_them(self):
         # An escaped quote does not end a double-quoted scalar, so a `#` inside it is not a comment; a quoted key

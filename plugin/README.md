@@ -516,7 +516,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   names a secret's reference rather than holding one (`tokenEndpoint` with a path as value, `PASSWORD_SELECTOR`,
   `password_label`, `SECRET_ARN`) is not told apart from a secret: it is a `secret` finding that a person allows
   once with `/foreman allow`. Only Kubernetes and Helm keys that name a Secret object (`secretName`,
-  `existingSecret…`) with a lowercase DNS-1123 name as value (`my-tls-cert`) are let through;
+  `existingSecret…`), in a YAML file, with a lowercase DNS-1123 name as value (`my-tls-cert`, not hexadecimal
+  digits alone) are let through;
 - for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
   runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
   whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
@@ -524,10 +525,13 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
   fetch. Other files are read from the diff's lines only;
 - in a workflow, a soft failure (`|| true`, `; true`…) counts on the command whose failure it tolerates, its own
-  logical line with `\` continuations joined: a step runs with `bash -e`, so a later `rm -f x || true` does not let
-  an earlier failing test pass. A shell other than bash or sh, or `set +e`, is not read;
-- in a workflow, what a step or job runs is read from its `run:` commands: an action it `uses:`, a reusable workflow
-  it calls, or a script a command runs is not read, so a test run there is not recognised.
+  logical line with `\` continuations joined and a folded (`run: >`) block's lines folded as YAML folds them: a step
+  runs with `bash -e`, so a later `rm -f x || true` does not let an earlier failing test pass. A shell other than
+  bash or sh, or `set +e`, is not read;
+- in a workflow, what a step or job runs is read from its `run:` commands, a test runner counting only where a
+  command starts (after `&&`, `;`, `|`, environment assignments and wrappers such as `python -m`, `npx`, `uv run`),
+  never inside a quoted argument: an action it `uses:`, a reusable workflow it calls, a `bash -c "…"` string or a
+  script a command runs is not read, so a test run there is not recognised.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`

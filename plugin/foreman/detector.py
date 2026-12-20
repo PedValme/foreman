@@ -158,8 +158,6 @@ WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|
 WORKFLOW_IF_FALSE = re.compile(r"^(\s*(?:-\s+)?)([\"']?)if\2:\s*(?:false|'false'|\"false\"|\$\{\{\s*false\s*\}\})\s*"
                                r"(?:#.*)?$")
 _IF_BLOCK_WINDOW = 200  # new-side lines read around a workflow line for the step or job it belongs to
-TEST_RUNNER = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
-                         r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
 PYTEST_CONFIG = re.compile(r"(^|/)(pytest\.ini|setup\.cfg|pyproject\.toml|tox\.ini)$", re.I)
 PYTEST_DROP = re.compile(r"--(?:deselect|ignore|ignore-glob)(?:=|\s+)([^\s\"',\]]+)")
 JS_TEST_CONFIG = re.compile(r"(^|/)(jest|vitest)\.config\.(?:[cm]?[jt]s|json)$", re.I)
@@ -319,16 +317,19 @@ def _key_name(text: str, m) -> str:
     return text[start:m.end(1)] + _KEY_CHARS.match(text, m.end(1)).group(0)[:80]
 
 
-def _counted_value(m, text: str, allow_spaces: bool) -> bool:
+def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None) -> bool:
     value = m.group("value")
     if not plausible_secret(value, allow_spaces):
         return False
+    if not (path and IS_YAML.search(path)):
+        return True  # the Kubernetes and Helm exemption is for their manifests and values files only
     value = value.strip().rstrip(",;").strip("\"'")
-    return not (_KUBE_SECRET_REFERENCE.match(_key_name(text, m)) and len(value) <= 253 and _DNS_1123.match(value))
+    return not (_KUBE_SECRET_REFERENCE.match(_key_name(text, m)) and len(value) <= 253 and _DNS_1123.match(value)
+                and not re.fullmatch(r"[0-9a-f]+", value))  # hexadecimal digits alone are a key, not a name
 
 
-def _value_rule(regex, text: str, allow_spaces: bool = True) -> bool:
-    return any(_counted_value(m, text, allow_spaces) for m in regex.finditer(text))
+def _value_rule(regex, text: str, allow_spaces: bool = True, path: Optional[str] = None) -> bool:
+    return any(_counted_value(m, text, allow_spaces, path) for m in regex.finditer(text))
 
 
 _JWT_START = re.compile(r"\beyJ")
@@ -374,9 +375,10 @@ def has_secret(text: str, path: Optional[str]) -> bool:
         # Fixtures are full of made-up passwords; only a long, mixed value that looks generated counts here.
         return any(_generated_looking(m.group("value")) for m in SECRET_KEY_VALUE.finditer(text))
     return (bool(BEARER.search(text))
-            or _value_rule(SECRET_KEY_VALUE, text, allow_spaces=False)
+            or _value_rule(SECRET_KEY_VALUE, text, False, path)
             or _url_secret(text)
-            or bool(path and IS_YAML.search(path) and (_value_rule(SECRET_YAML, text) or _value_rule(SECRET_LIST, text)))
+            or bool(path and IS_YAML.search(path) and (_value_rule(SECRET_YAML, text, True, path)
+                                                         or _value_rule(SECRET_LIST, text, True, path)))
             or bool(path and IS_CONFIG.search(path) and _value_rule(SECRET_CONFIG, text))
             or bool(path and IS_SHELL.search(path) and any(_value_rule(r, text) for r in SECRET_SHELL))
             or _jwt_secret(text))
@@ -547,7 +549,7 @@ def _run_commands(lines: list) -> list:
         if not m or m.group(3) != "run":
             continue
         if not _BLOCK_SCALAR.match(m.group(4)):
-            out.append(m.group(4))
+            out.append(_yaml_scalar(m.group(4)))
             continue
         while i < len(lines) and (_skippable(lines[i]) or _indent(lines[i]) > len(m.group(1))):
             if lines[i] != FILE_EDGE:
@@ -570,42 +572,110 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
     key = WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code)
     if key:
         lines, whole = _yaml_mapping(len(key.group(1)), "-" in key.group(1), before, after)
-        if any(TEST_RUNNER.search(c) for c in _run_commands(lines)):
+        if any(_runs_tests(c) for c in _run_commands(lines)):
             return True
         return False if whole else None
     if not WORKFLOW_SOFT.search(code):
         return False
     key = _KEY.match(code)
     if key and key.group(3) == "run" and not _BLOCK_SCALAR.match(key.group(4)):
-        return bool(TEST_RUNNER.search(key.group(4)))  # `- run: docker rm -f old || true`: the whole command
+        return _runs_tests(_yaml_scalar(key.group(4)))  # `- run: docker rm -f old || true`: the whole command
     if key:
         return False  # another key's value (a step's name, an action's input): not a command
-    # A line of a `run: |` block: the soft failure tolerates the failure of its own command line, `\`
-    # continuations joined. A step runs with `bash -e`, so a test that fails earlier stops it before a later
-    # `rm -f x || true`.
+    # A line of a `run:` block: the soft failure tolerates the failure of its own command line: `\` continuations
+    # joined, and in a folded block (`>`) the lines YAML folds into one. A step runs with `bash -e`, so a test
+    # that fails earlier stops it before a later `rm -f x || true`.
+    folded = _folded_block(text, before)
+    level = _indent(text)
+
+    def joins(line: str, continued: bool) -> Optional[bool]:
+        """Whether ``line`` is part of the same command line (True), not (False), or cannot be told (None)."""
+        if continued:
+            return True
+        if not line.strip() or _indent(line) != level:
+            return False  # a blank or differently indented line ends a fold
+        return folded if folded is not None else None
+
     parts, whole = [code], True
     for t in before:
         if t == FILE_EDGE:
             break
         piece = _yaml_code(t)
-        if not piece.endswith("\\"):
-            break
-        parts.insert(0, piece[:-1])
-    else:
-        whole = False  # the lines given end while the command is still continued from above
-    rest = iter(after)
-    while parts[-1].endswith("\\"):
-        parts[-1] = parts[-1][:-1]
-        t = next(rest, None)
-        if t is None:
+        same = joins(t, piece.endswith("\\"))
+        if same is None:
             whole = False
             break
+        if not same:
+            break
+        parts.insert(0, piece[:-1] if piece.endswith("\\") else piece)
+    else:
+        whole = False  # the lines given end while the command may still be continued from above
+    for t in after:
         if t == FILE_EDGE:
             break
+        continued = parts[-1].endswith("\\")
+        if continued:
+            parts[-1] = parts[-1][:-1]
+        same = joins(t, continued)
+        if same is None:
+            whole = False
+            break
+        if not same:
+            break
         parts.append(_yaml_code(t))
-    if TEST_RUNNER.search(" ".join(parts)):
+    else:
+        if parts[-1].endswith("\\") or folded is not False:
+            whole = False  # the lines given end while the command may still go on
+    if _runs_tests(" ".join(parts)):
         return True
     return False if whole else None
+
+
+def _folded_block(text: str, before: list) -> Optional[bool]:
+    """Whether a block line belongs to a folded ``run: >`` block (True), a literal ``run: |`` one or none (False);
+    None when the line that opens it is not among ``before``."""
+    for t in before:
+        if t == FILE_EDGE:
+            return False
+        if _skippable(t) or _indent(t) >= _indent(text):
+            continue
+        key = _KEY.match(_yaml_code(t))
+        return bool(key and key.group(3) == "run" and key.group(4).startswith(">"))
+    return None
+
+
+def _yaml_scalar(value: str) -> str:
+    """A one-line YAML value as the string it is: a quoted scalar's quotes removed and its escapes undone."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r"\\(.)", r"\1", value[1:-1])
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    return value
+
+
+# A test runner where a command starts: the first word of a simple command, after `&&`, `||`, `;`, `|`, `(`,
+# environment assignments and the usual wrappers. A runner named inside a quoted argument (`echo "pytest logs"`)
+# is not a command.
+_COMMAND_RUNNER = re.compile(r"(?i)^(?:\S*/)?(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|"
+                             r"(?:npm|yarn|pnpm)\s+(?:run\s+)?test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
+_WRAPPER = re.compile(r"^(?:[A-Za-z_]\w*=\S*|sudo|env|time|nice|exec|command|xvfb-run(?:\s+-a)?|npx|pnpx|bunx|"
+                      r"(?:uv|poetry|pipenv|hatch|pdm|rye)\s+run|bundle\s+exec|python[\d.]*\s+-m|coverage\s+run\s+-m|"
+                      r"timeout\s+\S+)\s+")
+_QUOTED_TEXT = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
+
+
+def _runs_tests(command: str) -> bool:
+    """Whether a shell command line runs a test runner in command position."""
+    plain = _QUOTED_TEXT.sub('""', command)
+    for part in re.split(r"&&|\|\||\$\(|[;|&()`\n]", plain):
+        part = part.strip()
+        wrapper = _WRAPPER.match(part)
+        while wrapper:
+            part = part[wrapper.end():]
+            wrapper = _WRAPPER.match(part)
+        if _COMMAND_RUNNER.match(part):
+            return True
+    return False
 
 
 def is_test_path(path: str) -> bool:
@@ -1037,13 +1107,13 @@ def _secret_values(text: str, path: Optional[str]) -> set:
         return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
     found |= {m.group(0) for m in BEARER.finditer(text)}
     found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
-    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _counted_value(m, text, False)}
+    found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _counted_value(m, text, False, path)}
     rules = []
     rules += [SECRET_YAML, SECRET_LIST] if path and IS_YAML.search(path) else []
     rules += [SECRET_CONFIG] if path and IS_CONFIG.search(path) else []
     rules += SECRET_SHELL if path and IS_SHELL.search(path) else ()
     return (found | {m.group("value").strip().rstrip(",;") for r in rules for m in r.finditer(text)
-                     if _counted_value(m, text, True)}
+                     if _counted_value(m, text, True, path)}
             | {m.group(0) for m in _jwt_matches(text)})
 
 

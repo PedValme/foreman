@@ -215,10 +215,11 @@ def note(rule: str, file: str, message: str) -> Finding:
     return _make(rule, file, 0, message, "note")
 
 
-def _tool_name(run: dict, shown: bool = True) -> str:
+def _tool_name(run: dict) -> str:
+    """The tool's name as shown: one line, spaces as hyphens, cut short. A finding's identity uses the name itself."""
     name = _dict(_dict(run.get("tool")).get("driver")).get("name")
-    return (_one_line(name, 60, shown).replace(" ", "-") if isinstance(name, str) and name.strip() and
-            _one_line(name, 60, shown) else "unknown")
+    shown = _one_line(name, 60).replace(" ", "-") if isinstance(name, str) else ""
+    return shown or "unknown"
 
 
 def _index(value) -> int:
@@ -329,7 +330,9 @@ def parse_file(path: str, root: str = "", threshold: float = DEFAULT_THRESHOLD, 
             where = ", outside the change" if score >= threshold and not in_scope else ""
             message = "%s (%s%s)" % (_message(result, rule, rule_id), why, where)
             # Identity from the report's own words (as before cleaning existed), so cleaning merges no two results.
-            identity = ("sarif:%s/%s" % (_tool_name(run, shown=False), raw_id),
+            raw_tool = _dict(_dict(run.get("tool")).get("driver")).get("name")
+            raw_tool = raw_tool if isinstance(raw_tool, str) and raw_tool.strip() else "unknown"
+            identity = ("sarif:%s/%s" % (raw_tool, raw_id),
                         "%s (%s%s)" % (_message(result, rule, raw_id, shown=False), why, where))
             f = _make("sarif:%s/%s" % (tool, rule_id), file, line, message, "blocker" if blocks else "note", name,
                       identity)
