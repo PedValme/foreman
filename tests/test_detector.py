@@ -484,6 +484,49 @@ class CheckWeakened(unittest.TestCase):
                    "          EOF", "      - run: x", added=[3])
         self.assertEqual([f.rule for f in detector.detect(fed)], ["check-weakened"])
 
+    def test_a_shift_or_a_quoted_heredoc_marker_is_not_a_heredoc(self):
+        # `<<` inside `$(( ))`, `(( ))` or quotes starts no heredoc: the lines after it are still read (found in
+        # review).
+        wf = ".github/workflows/ci.yml"
+        for before in ('echo "mask: $((1 << SHARD))"', "(( MASK = 1 << 3 ))", "echo 'cat <<EOF'",
+                       'echo "<<EOF"', "x=$(( 2<<1 )) # <<EOF"):
+            step = hunk(wf, "      - name: Tests", "        run: |", "          " + before, "          pytest -q || true",
+                        "          echo done", "      - run: x", added=[3])
+            self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"], before)
+
+    def test_a_comment_is_not_an_operator(self):
+        wf = ".github/workflows/ci.yml"
+        step = hunk(wf, "      - name: Tests", "        run: |", "          pytest -q # Avoid adding || true here",
+                    "          echo done", "      - run: x", added=[2])
+        self.assertEqual(detector.detect(step), [])
+        self.assertTrue(one("        run: pytest -q || true # keep going", wf))
+        self.assertTrue(one("        run: echo '#' ; pytest -q || true", wf))
+
+    def test_wrapper_options_and_windows_paths(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("uv run --no-sync pytest -q || true", "npx --yes jest --ci || true",
+                        "pnpm exec vitest run || true", "npm exec -- jest || true", "python -u -m pytest || true",
+                        "timeout -s KILL 600 pytest || true", "env -i CI=1 pytest || true",
+                        "coverage run --branch -m pytest || true"):
+            self.assertTrue(one("        run: " + command, wf), command)
+        step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",
+                    "        run: .\\.venv\\Scripts\\pytest.exe -q", "      - run: x", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+
+    def test_looking_a_runner_up_is_not_running_it(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("command -v pytest || true", "command -V jest || :", "type pytest || true",
+                        "which pytest || true", "hash pytest || true", "Get-Command pytest || true"):
+            self.assertEqual(one("        run: " + command, wf), [], command)
+        self.assertTrue(one("        run: command pytest -q || true", wf))
+
+    def test_a_here_string_passed_as_an_argument_is_data(self):
+        wf = ".github/workflows/ci.yml"
+        for opener, closer in (("Write-Output @'", "'@"), ('Write-Host @"', '"@'), ("@'", "'@ | Out-File notes.txt")):
+            doc = hunk(wf, "      - name: Notes", "        shell: pwsh", "        run: |", "          " + opener,
+                       "          pytest -q || true", "          " + closer, "      - run: x", added=[4])
+            self.assertEqual(detector.detect(doc), [], opener)
+
     def test_windows_runner_names(self):
         wf = ".github/workflows/ci.yml"
         step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",
