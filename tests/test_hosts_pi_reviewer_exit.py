@@ -16,7 +16,7 @@ class PisFailedExit(PiCase):
     use = stand_in.PisFreshSession.use
     run_it = stand_in.PisFreshSession.run_it
 
-    @unittest.skipIf(os.name == "nt", stand_in.POSIX_ONLY)
+    @unittest.skipIf(os.name == "nt", stand_in.POSIX_ONLY)  # fabrica:permitido: the stand-in is a POSIX script
     def test_a_failed_exit_is_no_review_even_with_a_valid_looking_message(self):
         env = self.program(stand_in._events(stand_in.SEALED), 1, "crashed")
         with self.assertRaises(RuntimeError) as caught:
