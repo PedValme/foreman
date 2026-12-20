@@ -1995,8 +1995,13 @@ class Repo:
         return best, best_ref
 
 
-def find_repo(path: str, deadline: Optional[float] = None) -> Optional[str]:
-    """The top level of the git working tree that contains ``path`` (a file or a directory), or None."""
+_NOT_A_REPOSITORY = re.compile(r"not a git repository|must be run in a work tree")
+
+
+def find_repo(path: str, deadline: Optional[float] = None, strict: bool = False) -> Optional[str]:
+    """The top level of the git working tree that contains ``path`` (a file or a directory), or None. ``strict``:
+    None only where git says there is no work tree; any other failure (git cannot run, a repository it refuses to
+    read) is raised, as a timeout always is."""
     p = os.path.abspath(path or ".")
     while p and not os.path.isdir(p):
         parent = os.path.dirname(p)
@@ -2007,7 +2012,9 @@ def find_repo(path: str, deadline: Optional[float] = None) -> Optional[str]:
         top = Repo(p, budget=5, deadline=deadline).git("rev-parse", "--show-toplevel").strip()
     except GitTimeout:
         raise  # out of time is not "not a repository"
-    except GitError:
+    except GitError as e:
+        if strict and not _NOT_A_REPOSITORY.search(str(e)):
+            raise
         return None
     return os.path.normpath(top) if top else None
 
