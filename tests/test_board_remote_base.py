@@ -119,5 +119,34 @@ class AppliesToTheWrongText(RemoteCase):
         self.assertTrue(any("package.json" in e for e in v["errors"]), v["errors"])
 
 
+class NoBaseBranch(RemoteCase):
+    """GitHub names a base branch this clone does not have: what the diff's own blobs show is still read, and the
+    verdict cannot be a pass without the base's configuration."""
+
+    def setUp(self):
+        super().setUp()
+        self.diff = self.pull_request("package.json", AppliesToTheWrongText.PKG,
+                                      AppliesToTheWrongText.PKG.replace('"verify": "jest"', '"verify": "jest || true"'),
+                                      AppliesToTheWrongText.PKG.replace('"x"', '"y"'))
+        view = pr_view(7)
+        view["baseRefName"] = "release"  # not in the clone, and no baseRefOid
+        self.gh.responses = [r for r in self.gh.responses if r[0][:3] != ("pr", "view", "7")]
+        self.gh.add(["pr", "view", "7"], view)
+
+    def test_with_the_diffs_own_blob_the_change_is_found(self):
+        v = self.verdict(self.diff)
+        self.assertEqual((v["verdict"], [d["rule"] for d in v["blockers"]]), ("BLOCKED", ["check-changed"]))
+
+    def test_without_it_the_verdict_is_incomplete(self):
+        v = self.verdict(without_blobs(self.diff))
+        self.assertEqual(v["verdict"], "INCOMPLETE")
+
+    def test_without_the_base_a_clean_diff_is_not_a_pass(self):
+        v = self.verdict("diff --git a/app.py b/app.py\nindex 1111111..2222222 100644\n--- a/app.py\n+++ b/app.py\n"
+                         "@@ -1 +1,2 @@\n x = 1\n+y = 2\n")
+        self.assertEqual(v["verdict"], "INCOMPLETE")
+        self.assertTrue(any("release" in e for e in v["errors"]), v["errors"])
+
+
 if __name__ == "__main__":
     unittest.main()

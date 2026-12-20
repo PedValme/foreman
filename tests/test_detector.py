@@ -183,15 +183,29 @@ class LineRules(unittest.TestCase):
         self.assertFalse(one('headers = {"Author' + 'ization": "Bearer " + token}', "src/client.py"))
         self.assertFalse(one('headers = {"Author' + 'ization": f"Bearer {token}"}', "src/client.py"))
 
-    def test_names_that_point_to_a_secret_are_not_one(self):
-        # Found in the final review: ordinary configuration whose key names a secret's reference, not its value.
+    def test_kubernetes_secret_references_are_not_secrets(self):
+        # Found in the final review: a Kubernetes or Helm key that names a Secret object, with a DNS-1123 name.
         for path, line in (("k8s/deploy.yaml", "          sec" + "retName: my-tls-cert"),
+                           ("k8s/deploy.yaml", "          sec" + "retName: abcd-dead-beef"),
                            ("k8s/deploy.yaml", "      existingSec" + "ret: postgres-auth"),
                            ("charts/values.yaml", "  existingSec" + "retPasswordKey: postgres-password"),
-                           ("src/login.js", 'const PASS' + 'WORD_SELECTOR = "#password-input";'),
+                           ("charts/values.yaml", '  existingSec' + 'ret: "db.credentials"')):
+            self.assertEqual(one(line, path), [], line)
+        # Any other value under those keys, and every other key, is judged as before.
+        for path, line in (("k8s/deploy.yaml", "          sec" + "retName: Pr0dLikeS3cretValue"),
+                           ("src/a.ts", 'existingSec' + 'retKey = "' + 'Ab9mN2Z7"'),
+                           ("src/a.ts", 'apiTok' + 'enHeader = "' + 'mQXb/LnZTgAyEwKpYvGjXcAzSfhNLrqH"'),
+                           ("src/a.py", 'db_pass' + 'word_hash = "' + 'DEAD-BEEF-CAFE-FEED"'),
+                           ("src/a.py", 'db_pass' + 'word_hash = "' + '1a2b3c4d5e6f7890"'),
+                           ("src/a.ts", 'apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"')):
+            self.assertTrue(one(line, path), line)
+
+    def test_names_that_point_to_a_secret_are_still_guesses(self):
+        # A known limit: other configuration whose key names a secret's reference still reads as one; a person
+        # allows it once. Telling a reference from an opaque value by its shape let real secrets through.
+        for path, line in (("src/login.js", 'const PASS' + 'WORD_SELECTOR = "#password-input";'),
                            ("src/auth.ts", '  tok' + 'enEndpoint: "/oauth/token",'),
                            ("src/auth.py", 'TOK' + 'EN_PATH = "/api/v1/auth/token"'),
-                           ("src/auth.py", 'TOK' + 'EN_URL = "https://login.acme.io/oauth/token"'),
                            ("src/mask.py", 'PASS' + 'WORD_MASK = "********"'),
                            ("src/i18n.py", 'pass' + 'word_label = "Contraseña"'),
                            ("src/settings.py", 'SEC' + 'RET_KEY_SETTING = "DJANGO_SECRET_KEY"'),
@@ -199,12 +213,7 @@ class LineRules(unittest.TestCase):
                            ("src/a.ts", '  csrfTok' + 'enHeader: "X-CSRF-Token",'),
                            ("src/a.ts", '  pass' + 'wordField: "user.password",'),
                            ("scripts/deploy", "SEC" + "RET_ARN=arn:aws:secretsmanager:us-east-1:123:secret:x")):
-            self.assertEqual(one(line, path), [], line)
-        # The same names with an opaque value (hex, base64-like, mixed), and plain secret names, still count.
-        self.assertTrue(one('PASS' + 'WORD_HASH = "' + 'Zx9kq2LmP0wRt7uV3sQ1"', "src/a.py"))
-        self.assertTrue(one('db_pass' + 'word_hash = "' + '1a2b3c4d5e6f7890"', "src/a.py"))
-        self.assertTrue(one('apiTok' + 'enHeader = "' + '7bdd36398996e2093a390dda"', "src/a.ts"))
-        self.assertTrue(one('existingSec' + 'retKey = "' + 'Ab9mN2Z7"', "src/a.ts"))
+            self.assertTrue(one(line, path), line)
         self.assertTrue(one('TOK' + 'EN_PATH = "' + 'c2VjcmV0LXZhbHVlLTEyMw=="', "src/a.py"))
         self.assertTrue(one("sec" + "ret_key = '" + "s3cr3t-long-value'", "src/settings.py"))
         self.assertTrue(one("  api_tok" + "en: " + '"' + "abcdef123456" + '"', "src/a.ts"))
@@ -368,10 +377,15 @@ class CheckWeakened(unittest.TestCase):
         cleanup = hunk(".github/workflows/ci.yml", "      - run: docker rm -f old || true", "      - run: pytest",
                        added=[0])
         self.assertEqual(detector.detect(cleanup), [])
-        # Inside a `run: |` block the rest of the step counts, but not the next step.
+        # Inside a `run: |` block the soft failure counts on the command whose failure it tolerates (its logical
+        # line, `\` continuations joined): a step runs with `bash -e`, so a failing pytest stops it before a later
+        # `echo done || true` (that later line used to count; found in review to block a harmless cleanup).
+        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q || true",
+                     "          echo done", added=[2])
+        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
         block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
                      "          echo done || true", added=[3])
-        self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
+        self.assertEqual(detector.detect(block), [])
         block = hunk(".github/workflows/ci.yml", "      - name: Build", "        run: |", "          make dist",
                      "          echo done || true", "      - name: Tests", "        run: pytest", added=[3])
         self.assertEqual(detector.detect(block), [])
@@ -387,9 +401,39 @@ class CheckWeakened(unittest.TestCase):
             self.assertEqual(one("        run: npm ci " + tail, ".github/workflows/ci.yml"), [], tail)
         self.assertEqual(one("        run: pytest || exit 1", ".github/workflows/ci.yml"), [])
         self.assertEqual(one("        run: pytest || exit", ".github/workflows/ci.yml"), [])
-        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q",
-                     "          echo done || :", added=[3])
+        block = hunk(".github/workflows/ci.yml", "      - name: Tests", "        run: |", "          pytest -q \\",
+                     "            --maxfail=1 \\", "            tests || :", added=[4])
         self.assertEqual([f.rule for f in detector.detect(block)], ["check-weakened"])
+
+    def test_a_soft_failure_counts_on_its_own_command_line(self):
+        lines = ["    steps:", "      - name: Tests", "        shell: bash", "        run: |", "          pytest -q",
+                 "          coverage report", "          ls -la", "          echo one", "          echo two",
+                 "          echo three", "          echo four", "          echo five",
+                 '          rm -f test.log || echo "cleanup failed"']
+        self.assertEqual(detector.detect(hunk(".github/workflows/ci.yml", *lines, added=[12])), [])
+
+    def test_quoted_scalars_and_keys_are_read_as_yaml_reads_them(self):
+        # An escaped quote does not end a double-quoted scalar, so a `#` inside it is not a comment; a quoted key
+        # is the same key (found in review).
+        self.assertTrue(one('        run: "echo \\"build #42\\"; pytest || true"', ".github/workflows/ci.yml"))
+        self.assertTrue(one("        run: 'echo ''build #42''; pytest || true'", ".github/workflows/ci.yml"))
+        job = hunk(".github/workflows/ci.yml", "  test:", "    'if': false", "    runs-on: ubuntu-latest",
+                   "    steps:", "      - 'run': pytest", "  lint:", added=[1])
+        self.assertEqual([f.rule for f in detector.detect(job)], ["check-weakened"])
+        step = hunk(".github/workflows/ci.yml", '      - "if": false', '        "run": pytest', "      - run: x",
+                    added=[0])
+        self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
+        self.assertEqual([f.rule for f in one('        "run": pytest || true', ".github/workflows/ci.yml")],
+                         ["check-weakened"])
+
+    def test_a_command_line_the_diff_shows_only_in_part_is_unresolved(self):
+        # Only the last arguments of a `\`-continued command are in the hunk: what it runs is not known.
+        diff = ("+++ b/.github/workflows/ci.yml\n@@ -20,3 +20,3 @@\n"
+                "             --maxfail=1 \\\n             --durations=5 \\\n-            tests || exit 1\n"
+                "+            tests || exit 0\n")
+        unresolved = []
+        self.assertEqual(detector.detect(diff, unresolved=unresolved), [])
+        self.assertEqual(unresolved, [(".github/workflows/ci.yml", 22)])
 
     def test_a_cleanup_step_after_the_tests_is_not_theirs(self):
         # A separate one-line step after `- run: pytest` was read as part of the test step (the diff's `+`).
@@ -1278,6 +1322,18 @@ class RealRanges(GitRepoCase):
                          ["check-weakened"])
         self.commit("off")
         self.assertEqual([f.rule for f in detector.scan_range(detector.Repo(self.root), base).blockers],
+                         ["check-weakened"])
+
+    def test_a_test_job_switched_off_far_above_its_tests(self):
+        # With the whole file known, the job is read whole however long it is (found in review: a cap of 200 lines
+        # left the job without a finding).
+        steps = "".join("      - run: echo step %d\n" % n for n in range(250))
+        wf = ("name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n" + steps
+              + "      - run: pytest\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ruff .\n")
+        self.write(".github/workflows/ci.yml", wf)
+        self.commit("base")
+        self.write(".github/workflows/ci.yml", wf.replace("  test:\n", "  test:\n    if: false\n"))
+        self.assertEqual([f.rule for f in detector.scan_worktree(detector.Repo(self.root)).blockers],
                          ["check-weakened"])
 
     def test_a_remote_diff_reads_its_own_base_when_the_base_branch_moved(self):

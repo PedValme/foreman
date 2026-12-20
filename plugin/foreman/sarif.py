@@ -184,10 +184,10 @@ def repo_path(uri: str, base_id: Optional[str], run: dict, root: str) -> str:
 def _one_line(text, limit: int = 240, shown: bool = True) -> str:
     """The report's words on one line. ``shown`` (what Foreman prints): no line break, control character, escape
     sequence's ESC, bidirectional override or zero-width character (a rule id with a line break printed a line that
-    read as Foreman's verdict). Not ``shown``: the words as the report has them, for a finding's identity, so two
-    results that differ only in what is cleaned stay two findings."""
+    read as Foreman's verdict), cut at ``limit``. Not ``shown``: the words as the report has them, whole, for a
+    finding's identity, so two results that differ only in what is cleaned or cut stay two findings."""
     out = " ".join((printable(str(text)) if shown else str(text)).split())
-    return out if len(out) <= limit else out[:limit - 3] + "..."
+    return out if len(out) <= limit or not shown else out[:limit - 3] + "..."
 
 
 def _message(result: dict, rule: dict, rule_id: str, shown: bool = True) -> str:

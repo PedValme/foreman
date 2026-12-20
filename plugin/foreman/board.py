@@ -733,8 +733,8 @@ def pr_verdict(root: str, number: int) -> dict:
         else:
             findings = detector.findings_from_diff(diff, name_status, messages=messages, deadline=repo.deadline,
                                                    blob_text=repo.blob, errors=v["errors"])
-            v["notes"].append("The base branch `%s` is not in the local clone, so changes to the check were not "
-                              "checked." % v["base"])
+            v["errors"].append("the base branch `%s` is not in the local clone, so the check it configures could "
+                               "not be read (fetch it and run `/foreman verdict %d` again)" % (v["base"], number))
         # GitHub answers "Binary files differ" for a file whose attributes say it has no diff, and a pull request
         # can set those itself: nothing was read of such a file, so the verdict says so instead of passing it.
         unread = detector.unread_in_diff(diff, [p for row in name_status.splitlines() for p in row.split("\t")[1:]])

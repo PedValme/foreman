@@ -155,7 +155,8 @@ WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
 WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
                            r"|\bcontinue-on-error:\s*true\b")
 # A step or a job that never runs: `if: false`, `if: ${{ false }}`.
-WORKFLOW_IF_FALSE = re.compile(r"^(\s*(?:-\s+)?)if:\s*(?:false|'false'|\"false\"|\$\{\{\s*false\s*\}\})\s*(?:#.*)?$")
+WORKFLOW_IF_FALSE = re.compile(r"^(\s*(?:-\s+)?)([\"']?)if\2:\s*(?:false|'false'|\"false\"|\$\{\{\s*false\s*\}\})\s*"
+                               r"(?:#.*)?$")
 _IF_BLOCK_WINDOW = 200  # new-side lines read around a workflow line for the step or job it belongs to
 TEST_RUNNER = re.compile(r"(?i)\b(?:pytest|py\.test|jest|vitest|mocha|tox|nox|unittest|(?:npm|yarn|pnpm)\s+(?:run\s+)?"
                          r"test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
@@ -302,32 +303,12 @@ def _url_secret(text: str) -> bool:
     return False
 
 
-# A key that names where a secret is, or something about it, rather than holding it: `secretName`, `existingSecret`,
-# `tokenEndpoint`, `TOKEN_URL`, `PASSWORD_SELECTOR`, `password_label`, `SECRET_KEY_SETTING`, `SECRET_ARN`,
-# `PASSWORD_MASK`, `password_hash`, `passwordField`. Such a key is let through only when its value has the shape
-# of a reference too (_REFERENCE_VALUE); an opaque value under it (hex, base64, mixed) still counts.
-_REFERENCE_NAME = re.compile(r"(?i)^existing|(?:name|endpoint|url|uri|path|selector|label|header|setting|arn|mask|"
-                             r"hash|field)s?$")
-_REFERENCE_VALUE = tuple(re.compile(x) for x in (
-    r"[/.:#\s]",                                  # a path, a URL, an ARN, a CSS selector, a dotted name, words
-    r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$",           # a resource's name: my-tls-cert, postgres-auth
-    r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$",           # an identifier or a scheme's id: pbkdf2_sha256
-    r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$",           # an environment variable's name: DJANGO_SECRET_KEY
-    r"^[A-Za-z]+(?:-[A-Za-z]+)+$",                # a header's name: X-CSRF-Token
-    r"^(.)\1+$",                                  # a mask: ********
-    r"^[^\W\d_][^\W\dA-Z_]*$",                    # one word: Contraseña
-))
+# Kubernetes and Helm keys that name a Secret object (`secretName`, `existingSecret`, `existingSecretPasswordKey`),
+# whose value is that object's DNS-1123 name: not a secret. Nothing else is told apart by the key's name: a
+# reference-looking key with an opaque value is a secret as often as not, so a person allows the rest once.
+_KUBE_SECRET_REFERENCE = re.compile(r"^(?:secretName|existingSecret\w*)$")
+_DNS_1123 = re.compile(r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$")
 _KEY_CHARS = re.compile(r"[\w-]*")
-
-
-def _reference_value(value: str) -> bool:
-    """A value shaped like a name, a path or a mask, not like a key: never a generated-looking one."""
-    value = value.strip().rstrip(",;")
-    if _generated_looking(value):
-        return False
-    if re.fullmatch(r"[a-z0-9_-]+", value) and not re.search(r"[g-z]", value):
-        return False  # hexadecimal, however it is cut
-    return any(r.search(value) for r in _REFERENCE_VALUE)
 
 
 def _key_name(text: str, m) -> str:
@@ -342,7 +323,8 @@ def _counted_value(m, text: str, allow_spaces: bool) -> bool:
     value = m.group("value")
     if not plausible_secret(value, allow_spaces):
         return False
-    return not (_REFERENCE_NAME.search(_key_name(text, m)) and _reference_value(value))
+    value = value.strip().rstrip(",;").strip("\"'")
+    return not (_KUBE_SECRET_REFERENCE.match(_key_name(text, m)) and len(value) <= 253 and _DNS_1123.match(value))
 
 
 def _value_rule(regex, text: str, allow_spaces: bool = True) -> bool:
@@ -494,22 +476,33 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
 # step or job that reaches it is known whole. Without it, the end of the lines given (a diff's context) leaves the
 # step or job unknown past that point.
 FILE_EDGE = "\0end of file"
-_KEY = re.compile(r"^(\s*(?:-\s+)?)([\w-]+):\s*(.*)$")
+# A key, also quoted (`'run': pytest`): (indent and dash, quote, name, value).
+_KEY = re.compile(r"""^(\s*(?:-\s+)?)(["']?)([\w-]+)\2\s*:\s*(.*)$""")
 _BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*$")
-_CONTINUE_ON_ERROR = re.compile(r"^(\s*(?:-\s+)?)continue-on-error:\s*(?:true|\$\{\{\s*true\s*\}\})\s*$")
+_CONTINUE_ON_ERROR = re.compile(r"""^(\s*(?:-\s+)?)(["']?)continue-on-error\2:\s*(?:true|\$\{\{\s*true\s*\}\})\s*$""")
 
 
 def _yaml_code(line: str) -> str:
-    """A YAML (or shell) line without its comment: a ``#`` at the start or after a space, outside quotes."""
-    quote = None
-    for i, c in enumerate(line):
-        if quote:
-            if c == quote:
+    """A YAML (or shell) line without its comment: a ``#`` at the start or after a space, outside quotes. In double
+    quotes a backslash escapes the next character (``"echo \\"#1\\""``); a quote still open at the end keeps the
+    rest of the line whole."""
+    quote, i = None, 0
+    while i < len(line):
+        c = line[i]
+        if quote == '"':
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
                 quote = None
+        elif quote == "'":
+            if c == "'":
+                quote = None  # '' in single quotes closes and opens again: the same reading
         elif c in "'\"":
             quote = c
         elif c == "#" and (i == 0 or line[i - 1] in " \t"):
             return line[:i].rstrip()
+        i += 1
     return line.rstrip()
 
 
@@ -523,7 +516,7 @@ def _yaml_mapping(column: int, starts_item: bool, before: list, after: list) -> 
     line opens a list item (``- if: false``). Blank and comment lines neither end it nor count."""
     above, below, whole_above, whole_below = [], [], starts_item, False
     if not starts_item:
-        for t in before[:_IF_BLOCK_WINDOW]:
+        for t in before:
             if _skippable(t):
                 continue
             if t != FILE_EDGE and _indent(t) >= column:
@@ -534,7 +527,7 @@ def _yaml_mapping(column: int, starts_item: bool, before: list, after: list) -> 
                 above.append(t)  # the item's first line: `- name: Tests`
             whole_above = True
             break
-    for t in after[:_IF_BLOCK_WINDOW]:
+    for t in after:
         if _skippable(t):
             continue
         if t == FILE_EDGE or _indent(t) < column:
@@ -551,10 +544,10 @@ def _run_commands(lines: list) -> list:
     while i < len(lines):
         m = _KEY.match(_yaml_code(lines[i]))
         i += 1
-        if not m or m.group(2) != "run":
+        if not m or m.group(3) != "run":
             continue
-        if not _BLOCK_SCALAR.match(m.group(3)):
-            out.append(m.group(3))
+        if not _BLOCK_SCALAR.match(m.group(4)):
+            out.append(m.group(4))
             continue
         while i < len(lines) and (_skippable(lines[i]) or _indent(lines[i]) > len(m.group(1))):
             if lines[i] != FILE_EDGE:
@@ -582,29 +575,37 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
         return False if whole else None
     if not WORKFLOW_SOFT.search(code):
         return False
-    run = _KEY.match(code)
-    if run and run.group(2) == "run" and not _BLOCK_SCALAR.match(run.group(3)):
-        return bool(TEST_RUNNER.search(run.group(3)))  # `- run: docker rm -f old || true`: the whole command
-    # A line of a `run: |` block: the commands of that block decide.
-    for i, t in enumerate(before[:_IF_BLOCK_WINDOW]):
+    key = _KEY.match(code)
+    if key and key.group(3) == "run" and not _BLOCK_SCALAR.match(key.group(4)):
+        return bool(TEST_RUNNER.search(key.group(4)))  # `- run: docker rm -f old || true`: the whole command
+    if key:
+        return False  # another key's value (a step's name, an action's input): not a command
+    # A line of a `run: |` block: the soft failure tolerates the failure of its own command line, `\`
+    # continuations joined. A step runs with `bash -e`, so a test that fails earlier stops it before a later
+    # `rm -f x || true`.
+    parts, whole = [code], True
+    for t in before:
         if t == FILE_EDGE:
             break
-        if _skippable(t) or _indent(t) >= _indent(text):
-            continue
-        parent = _KEY.match(_yaml_code(t))
-        if not (parent and parent.group(2) == "run" and _BLOCK_SCALAR.match(parent.group(3))):
-            break  # not a shell command: the line alone decides
-        lines = before[:i + 1][::-1] + [text]
-        whole = False
-        for u in after[:_IF_BLOCK_WINDOW]:
-            if u == FILE_EDGE or (not _skippable(u) and _indent(u) <= len(parent.group(1))):
-                whole = True
-                break
-            lines.append(u)
-        if any(TEST_RUNNER.search(c) for c in _run_commands(lines)):
-            return True
-        return False if whole else None
-    return bool(TEST_RUNNER.search(code))
+        piece = _yaml_code(t)
+        if not piece.endswith("\\"):
+            break
+        parts.insert(0, piece[:-1])
+    else:
+        whole = False  # the lines given end while the command is still continued from above
+    rest = iter(after)
+    while parts[-1].endswith("\\"):
+        parts[-1] = parts[-1][:-1]
+        t = next(rest, None)
+        if t is None:
+            whole = False
+            break
+        if t == FILE_EDGE:
+            break
+        parts.append(_yaml_code(t))
+    if TEST_RUNNER.search(" ".join(parts)):
+        return True
+    return False if whole else None
 
 
 def is_test_path(path: str) -> bool:
@@ -1106,11 +1107,13 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
                 texts[path] = lines_of(text_of(path)) if text_of else []
             new = texts[path]
             if 0 < line <= len(new) and new[line - 1] == text[1:]:
-                start, end = max(0, line - 1 - _IF_BLOCK_WINDOW), line + _IF_BLOCK_WINDOW
-                before = new[start:line - 1][::-1] + ([FILE_EDGE] if start == 0 else [])
-                after = new[line:end] + ([FILE_EDGE] if end >= len(new) else [])
+                before = new[:line - 1][::-1] + [FILE_EDGE]  # the whole file: no step or job is cut short
+                after = new[line:] + [FILE_EDGE]
             else:
-                before = [r[2][1:] for r in reversed(rows[max(0, i - _IF_BLOCK_WINDOW):i]) if r[4] == hunk]
+                above = [r for r in reversed(rows[max(0, i - _IF_BLOCK_WINDOW):i]) if r[4] == hunk]
+                before = [r[2][1:] for r in above]
+                if (above[-1][1] if above else line) == 1:
+                    before.append(FILE_EDGE)  # the hunk starts at the file's first line
                 after = [r[2][1:] for r in rows[i + 1:i + 1 + _IF_BLOCK_WINDOW] if r[4] == hunk]
         report = (lambda p=path, n=line: unresolved.append((p, n))) if unresolved is not None else None
         f = _line_finding(path, line, text, new_files=new_files, before=before, after=after, version_of=version,
@@ -2304,9 +2307,11 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     if hidden:
         history += "\n" + repo.git("--literal-pathspecs", "log", "-p", "--cc", *_SCAN_OPTS, "--format=", rev_range,
                                    "--", *hidden)
+    unresolved = []
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
-                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p))
+                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p),
+                      unresolved=unresolved)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
     findings += message_secrets(_range_messages(repo, rev_range)
@@ -2316,7 +2321,7 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                                              sarif_scope, paths, STALE_MARGIN_RANGE,
                                              read_at=head if sarif_at_head else None)
     report = Report(repo.root, scope, base, base_label, repo.try_git("rev-parse", head), check, findings + blockers)
-    report.notes, report.errors = notes, errors
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
     return report
 
 
@@ -2374,8 +2379,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
         new_text = lambda p: repo.try_git("show", ":" + p)
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
+    unresolved = []
     findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
-                      version_of=version_of, deadline=repo.deadline, text_of=new_text)
+                      version_of=version_of, deadline=repo.deadline, text_of=new_text, unresolved=unresolved)
     head_rev = against if has_head else None
     check = check_command_at(repo, head_rev, check)
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
@@ -2395,7 +2401,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
                                              STALE_MARGIN_WORKTREE)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
-    report.notes, report.errors = notes, errors
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
     return report
 
 
@@ -2549,10 +2555,11 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
                        errors: Optional[list] = None,
                        base_blob: Optional[Callable[[str], Optional[str]]] = None) -> list:
     """Blockers in a change known only as a unified diff (a pull request that is not available locally): markers,
-    secrets in the added lines, deleted and moved tests and, when ``base_is_file`` and ``base_text`` describe the
-    base, a change to what the check runs. ``name_status`` defaults to the one in the diff's headers; ``messages``
-    are the commit messages (for ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen:
-    that needs the commits themselves (``scan_range``).
+    secrets in the added lines, deleted and moved tests and a change to what the check runs: the base's configured
+    check when ``base_is_file`` and ``base_text`` describe the base, the default entry points always.
+    ``name_status`` defaults to the one in the diff's headers; ``messages`` are the commit messages (for
+    ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen: that needs the commits
+    themselves (``scan_range``).
 
     The files that decide what the check runs (``package.json``, Makefiles, ``tox.ini``, those the check command
     names, ``.foreman.json``) are rebuilt: the old side is the blob the file's ``index`` line names when
@@ -2588,6 +2595,10 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
                    new_files=added_from_name_status(name_status), version_of=version_of, deadline=deadline,
                    text_of=new_text, unresolved=unresolved)
+    if base_is_file is None:
+        # No base: its configuration is not known, but the default entry points (package.json, Makefiles, tox.ini)
+        # are still read from the versions the diff names; one that cannot be rebuilt is an error below.
+        base_is_file = lambda p: False  # noqa: E731
     if base_is_file is not None:
         protected = [CONFIG_FILE] if base_is_file(CONFIG_FILE) else []
 
@@ -2633,16 +2644,22 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
         if errors is None:
             raise GitError(message)
         errors.append(message)
-    if unresolved:
-        shown = ", ".join("%s:%d" % (printable(p), n) for p, n in unresolved[:5]) + (
-            " and %d more" % (len(unresolved) - 5) if len(unresolved) > 5 else "")
-        message = ("could not tell what the workflow change at %s switches off: its step or job reaches past the "
-                   "diff, and the workflow it was made against is not in this clone (fetch the pull request and "
-                   "inspect it again)" % shown)
+    for message in _unresolved_errors(unresolved, "the workflow it was made against is not in this clone (fetch the "
+                                                  "pull request and inspect it again)"):
         if errors is None:
             raise GitError(message)
         errors.append(message)
     return found
+
+
+def _unresolved_errors(unresolved: list, why: str = "the workflow could not be read whole") -> list:
+    """The inspection error for workflow lines ``detect`` could not judge, as one message (or none)."""
+    if not unresolved:
+        return []
+    shown = ", ".join("%s:%d" % (printable(p), n) for p, n in unresolved[:5]) + (
+        " and %d more" % (len(unresolved) - 5) if len(unresolved) > 5 else "")
+    return ["could not tell what the workflow change at %s switches off or lets fail: its step, job or command "
+            "reaches past what was read, and %s" % (shown, why)]
 
 
 def scan_branch(repo: Repo, check: Optional[str] = None, sarif=(), sarif_threshold: Optional[float] = None,

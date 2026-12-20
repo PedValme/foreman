@@ -512,18 +512,20 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   many folders, only the root's and each file's own folder's Makefiles are asked whether they include it; a pattern
   with a bracket (`include ci/suite[12].mk`);
 - a Jest project's `displayName` when the check picks projects by name (`--selectProjects`);
-- secret key/value guesses inside test files (only real credential formats count there), and outside them a key
-  whose name says it points to a secret or describes one (`secretName`, `existingSecret…`, `…Endpoint`, `…_URL`,
-  `…_PATH`, `…Selector`, `…Label`, `…Header`, `…_SETTING`, `…_ARN`, `…Mask`, `…_hash`, `…Field`) when its value
-  is shaped like a reference too: a path, URL or selector, a resource's name (`my-tls-cert`), an environment
-  variable's or header's name, a scheme's id (`pbkdf2_sha256`), a mask, one word. An opaque value under such a key
-  (hexadecimal, base64, mixed) still counts;
+- secret key/value guesses inside test files (only real credential formats count there); outside them, a key that
+  names a secret's reference rather than holding one (`tokenEndpoint` with a path as value, `PASSWORD_SELECTOR`,
+  `password_label`, `SECRET_ARN`) is not told apart from a secret: it is a `secret` finding that a person allows
+  once with `/foreman allow`. Only Kubernetes and Helm keys that name a Secret object (`secretName`,
+  `existingSecret…`) with a lowercase DNS-1123 name as value (`my-tls-cert`) are let through;
 - for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
   runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
   whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
   from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
-  or the diff does not apply, the verdict is `INCOMPLETE` until you fetch the pull request. Other files are read
-  from the diff's lines only;
+  or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
+  fetch. Other files are read from the diff's lines only;
+- in a workflow, a soft failure (`|| true`, `; true`…) counts on the command whose failure it tolerates, its own
+  logical line with `\` continuations joined: a step runs with `bash -e`, so a later `rm -f x || true` does not let
+  an earlier failing test pass. A shell other than bash or sh, or `set +e`, is not read;
 - in a workflow, what a step or job runs is read from its `run:` commands: an action it `uses:`, a reusable workflow
   it calls, or a script a command runs is not read, so a test run there is not recognised.
 
@@ -717,20 +719,21 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   against the base branch's tip after that branch moved, it did not apply, and a change to `package.json`'s test
   script read as unchanged. The files that decide what the check runs, and a workflow whose change needs more than
   the diff's context, are now rebuilt from the version the diff names, never from a different one; when the clone
-  lacks it the verdict is `INCOMPLETE`.
+  lacks it, or lacks the base branch, the verdict is `INCOMPLETE`.
 - **The detector reads more, and less by mistake.** `|| exit 0`, `|| :`, `|| echo`, `; true` and `if: false` on a
   test step or job in a workflow are `check-weakened`, judged by the step's or job's `run:` commands (not its name
-  or a comment), across the whole job; a separate cleanup step after the tests is not. A testify suite's
-  `s.T().Skip()`, a quoted `"Authorization": "Bearer …"`, an OpenPGP secret key block and an encrypted PKCS#8 key
-  are found. `model.fit(X, y)` and `def fit(…)` are not a focused test (`window.fit(…)` still is), and a key that
-  names a secret's reference with a value shaped like one (`secretName: my-tls-cert`, `tokenEndpoint:
-  "/oauth/token"`) is not a secret.
+  or a comment, with quoted keys and escaped quotes read as YAML reads them), across the whole job; a soft failure
+  counts on the test command it tolerates, not on a later cleanup in the same step or a separate step. A testify
+  suite's `s.T().Skip()`, a quoted `"Authorization": "Bearer …"`, an OpenPGP secret key block and an encrypted
+  PKCS#8 key are found. `model.fit(X, y)` and `def fit(…)` are not a focused test (`window.fit(…)` still is), and a
+  Kubernetes `secretName` or Helm `existingSecret…` naming a Secret object (`my-tls-cert`) is not a secret.
 - **Files are read as git stores them.** An untracked link is read as its own text, never through to its target; a
   FIFO is never opened, also as a SARIF report; a file shown as binary under a name git quotes is read.
 - **A SARIF report that computed nothing is not clean**: no runs, or a run without `results`, is `INCOMPLETE`. A
   configured report linked out of the repository is too. Its rule ids, messages and tool name are printed on one
-  line, without control, bidirectional or zero-width characters; a finding's identity still comes from the
-  report's own words, so two results that differ only in those characters stay two findings.
+  line, without control, bidirectional or zero-width characters and cut to a length; a finding's identity still
+  comes from the report's own words, whole, so two results that differ only in what is cleaned or cut stay two
+  findings.
 
 ## What changed in 0.2.1
 

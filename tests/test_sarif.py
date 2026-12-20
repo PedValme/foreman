@@ -559,6 +559,19 @@ class CommandLine(SarifCase):
         res = sarif.parse_file(path, self.root)
         self.assertEqual(len(res.blockers), 6)
         self.assertEqual(len({f.fingerprint for f in res.blockers}), 6)
+        # Nor does cutting a long message or tool name short for display.
+        long_text = "x" * 300
+        tools = [doc([result("C", long_text + "a", "app.py", 1, level="error"),
+                      result("C", long_text + "b", "app.py", 1, level="error")], tool="t" * 70 + "1"),
+                 doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "2")]
+        both = tools[0]
+        both["runs"] += tools[1]["runs"]
+        cut = sarif.parse_file(self.sarif_file(both, "long.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in cut.blockers}), 3)
+        mixed = doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "1")
+        mixed["runs"] += doc([result("C", "same", "app.py", 1, level="error")], tool="t" * 70 + "2")["runs"]
+        twin = sarif.parse_file(self.sarif_file(mixed, "twin.sarif"), self.root)
+        self.assertEqual(len({f.fingerprint for f in twin.blockers}), 2)
         # An ordinary result keeps the identity it had, so an exception granted for it still applies.
         plain = res.blockers[0]
         self.assertEqual(plain.fingerprint, detector.fingerprint("sarif:scanner/A", "app.py", plain.message, "",
