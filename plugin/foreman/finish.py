@@ -33,11 +33,12 @@ def _finding_lines(findings: list) -> list:
     out = []
     for f in findings[:MAX_LISTED]:
         where = "%s:%d" % (f.get("file"), f["line"]) if f.get("line") else str(f.get("file"))
-        out.append("- [%s] %s - %s" % (f.get("severity"), review._one_line(where), f.get("title")))
+        out.append("- [%s] %s - %s" % (review._one_line(f.get("severity")), review._one_line(where),
+                                       review._one_line(f.get("title"))))
         if f.get("why"):
-            out.append("  Why: %s" % f["why"])
+            out.append("  Why: %s" % review._one_line(f["why"]))
         if f.get("fix"):
-            out.append("  Fix: %s" % f["fix"])
+            out.append("  Fix: %s" % review._one_line(f["fix"]))
     if len(findings) > MAX_LISTED:
         out.append("- ... and %d more (run `foreman_review` to see them)" % (len(findings) - MAX_LISTED))
     return out

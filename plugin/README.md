@@ -743,6 +743,14 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   line, without control, bidirectional or zero-width characters and cut to a length; a finding's identity still
   comes from the report's own words, whole, so two results that differ only in what is cleaned or cut stay two
   findings.
+- **Words from outside Foreman cannot forge its output.** A pull request's title, a branch, a label, a path, a
+  `.foreman.json` value, `gh`'s and git's words, an error that quotes a path and a model's answer are printed on
+  one line, without control characters, escape sequences, bidirectional or zero-width characters, wherever Foreman
+  shows them: status, the board, verdicts, reviews, the pipeline, notifications, the Desktop panel and the gate's
+  messages to the agent and to you. What `gh pr merge`, `close` and `comment` print comes back behind `  | `, so no
+  line of it reads as Foreman's own.
+- **`/foreman status "<path>"`** drops the quotes around the path, and a relative path is read inside the
+  repository pinned for the session when it is there. `--repo "<path with spaces>"` reads the whole quoted path.
 
 ## What changed in 0.2.1
 

@@ -223,6 +223,20 @@ def printable(text: Optional[str]) -> str:
     return _INVISIBLE_CHARS.sub("", _CONTROL_CHARS.sub(" ", text or ""))
 
 
+def one_line(text, limit: int = 0) -> str:
+    """Text from outside Foreman (a pull request's title, a branch, a path, gh's or git's words, a model's answer)
+    to print inside one of Foreman's lines: ``printable``, its whitespace folded to single spaces so it cannot
+    start a line of its own, and cut at ``limit`` (when given) with a visible "..."."""
+    one = " ".join(printable("" if text is None else str(text)).split())
+    return one if limit <= 0 or len(one) <= limit else one[:max(1, limit - 3)].rstrip() + "..."
+
+
+def shown_lines(text, prefix: str = "  | ", limit: int = 200) -> list:
+    """Several lines of outside text (a command's output), each ``one_line`` behind ``prefix``, so none of them
+    reads as a line of Foreman's own. Empty lines are dropped."""
+    return [prefix + one_line(line, limit) for line in str(text or "").splitlines() if line.strip()]
+
+
 def lines_of(text: Optional[str], keepends: bool = False) -> list:
     """The lines of a diff, a patch or a file as git counts them: split at "\\n" only. ``str.splitlines`` also
     splits at a lone "\\r", "\\x0b", "\\x0c", "\\x1c"-"\\x1e", "\\x85", "\\u2028" and "\\u2029", which can sit inside

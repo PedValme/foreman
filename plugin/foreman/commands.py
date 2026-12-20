@@ -109,27 +109,30 @@ def has_tests(repo: Repo) -> bool:
     return any(detector.is_test_path(p) for p in out.splitlines())
 
 
+_one = detector.one_line  # every word from outside Foreman, printed on one clean line
+
+
 def _format_finding(d: dict, with_id: bool = False) -> str:
-    head = "  [%s] %s — %s" % (d["rule"], d["location"], d["message"])
-    return head + (" (id %s)" % d["id"] if with_id else "\n      fix: %s" % d["fix"])
+    head = "  [%s] %s — %s" % (_one(d["rule"]), _one(d["location"]), _one(d["message"]))
+    return head + (" (id %s)" % _one(d["id"]) if with_id else "\n      fix: %s" % _one(d["fix"]))
 
 
 def format_verdict(v: dict) -> str:
     if v["verdict"] == "NO_REPOSITORY" and v.get("path") is None:
-        return v.get("message", NO_REPOSITORY_HERE)
+        return _one(v.get("message", NO_REPOSITORY_HERE))
     if v["verdict"] in ("NO_REPOSITORY", "ERROR"):
-        return "Foreman: %s. %s" % (v["verdict"].replace("_", " ").lower(), v.get("message", ""))
+        return "Foreman: %s. %s" % (v["verdict"].replace("_", " ").lower(), _one(v.get("message", "")))
     hint = "" if v.get("chosen_from") in (None, RECORDED, "given") else " (from %s)" % HOW.get(v["chosen_from"], "?")
-    lines = ["Foreman: %s" % v["verdict"], "Repository: %s%s" % (v["repo"], hint)]
+    lines = ["Foreman: %s" % v["verdict"], "Repository: %s%s" % (_one(v["repo"]), hint)]
     if v.get("base"):
         ahead = v.get("commits_ahead")
-        lines.append("Branch: %s vs %s%s" % (v["branch"], v["base"],
+        lines.append("Branch: %s vs %s%s" % (_one(v["branch"]), _one(v["base"]),
                                              "" if ahead is None else " (%d commit(s) ahead)" % ahead))
     else:
-        lines.append("Branch: %s (no base branch found; only uncommitted changes are checked)" % v["branch"])
+        lines.append("Branch: %s (no base branch found; only uncommitted changes are checked)" % _one(v["branch"]))
     lines.append("Uncommitted files: %d" % v.get("uncommitted_files", 0))
     if v.get("check"):
-        lines.append("Check command (from the base): %s" % v["check"])
+        lines.append("Check command (from the base): %s" % _one(v["check"]))
     if v["blockers"]:
         lines.append("Blockers:")
         lines += [_format_finding(d) for d in v["blockers"]]
@@ -141,9 +144,9 @@ def format_verdict(v: dict) -> str:
         lines += [_format_finding(d, with_id=True) for d in v["allowed_by_user"]]
     if v.get("errors"):
         lines.append("Could not inspect (do not treat this as clean; approve only after you have checked it yourself):")
-        lines += ["  " + detector.printable(e) for e in v["errors"]]
+        lines += ["  " + _one(e) for e in v["errors"]]
     if v.get("notes"):
-        shown = "; ".join("%s: %s" % (n["location"], n["message"]) for n in v["notes"][:2])
+        shown = "; ".join("%s: %s" % (_one(n["location"]), _one(n["message"])) for n in v["notes"][:2])
         lines.append("SARIF: %d note(s), not blocking: %s%s" % (len(v["notes"]), shown,
                                                                  " (+%d more)" % (len(v["notes"]) - 2) if len(v["notes"]) > 2 else ""))
     if v["verdict"] == CLEAN:
@@ -159,8 +162,26 @@ def format_verdict(v: dict) -> str:
 
 # ─── /foreman ────────────────────────────────────────────────────────────────
 
+def _unquoted(text: str) -> str:
+    """A path as typed in a chat: one pair of matching quotes around it dropped (a path with spaces)."""
+    text = (text or "").strip()
+    return text[1:-1].strip() if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'" else text
+
+
+def verdict_for_args(args: str, keys: tuple = (), platform: Optional[str] = None) -> dict:
+    """``/foreman status [path]``'s verdict. A relative path is read inside the repository pinned for this session
+    when it is there; otherwise as ``verdict`` reads it."""
+    path = _unquoted(args) or None
+    if path and not os.path.isabs(os.path.expanduser(path)):
+        from . import board
+        pin = board.pinned(keys)
+        if pin and os.path.exists(os.path.join(pin, path)):
+            path = os.path.normpath(os.path.join(pin, path))
+    return verdict(path, *keys, platform=platform)
+
+
 def cmd_status(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
-    return format_verdict(verdict(args.strip() or None, *keys, platform=platform))
+    return format_verdict(verdict_for_args(args, keys, platform))
 
 
 def cmd_allow(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
@@ -173,21 +194,23 @@ def cmd_allow(args: str, keys: tuple = (), platform: Optional[str] = None) -> st
                  "exact finding through for 24 hours:" % MARKER]
         for e in items:
             age = int((time.time() - (e.get("created") or time.time())) // 60)
-            lines.append("  %s  [%s] %s — %s (%d min ago%s)" % (e.get("id", "?"), e.get("rule", "?"),
-                                                              e.get("location", "?"), e.get("message", ""), age,
-                                                              ", " + str(e["repo"]) if e.get("repo") else ""))
+            lines.append("  %s  [%s] %s — %s (%d min ago%s)" % (_one(e.get("id", "?")), _one(e.get("rule", "?")),
+                                                              _one(e.get("location", "?")), _one(e.get("message", "")),
+                                                              age, ", " + _one(e["repo"]) if e.get("repo") else ""))
         return "\n".join(lines)
     ok, entry = grants.grant(short_id)
     if not ok:
-        return "Foreman: %s Run `/foreman allow` to list what is waiting." % entry
+        return "Foreman: %s Run `/foreman allow` to list what is waiting." % _one(entry)
     try:
         from . import pipeline
         pipeline.event_in_repo(entry.get("repo") or "", "You allowed %s [%s] %s" % (
             entry.get("id", short_id), entry.get("rule", "?"), entry.get("location", "?")))
     except Exception:
         logger.warning("foreman: cannot record the grant on the pipeline", exc_info=True)
-    return "Foreman: allowed %s [%s] %s for 24 hours. %s" % (entry.get("id", short_id), entry.get("rule", "?"),
-                                                            entry.get("location", "?"), _covers(entry.get("rule", "")))
+    return "Foreman: allowed %s [%s] %s for 24 hours. %s" % (_one(entry.get("id", short_id)),
+                                                            _one(entry.get("rule", "?")),
+                                                            _one(entry.get("location", "?")),
+                                                            _covers(entry.get("rule", "")))
 
 
 _FILE_RULES = {"check-changed", "check-weakened", "test-moved", "test-deleted"}
@@ -248,14 +271,14 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
         rest = parts[1] if len(parts) > 1 else ""
         entry = SUBCOMMANDS.get(name)
         if entry is None:
-            return "Unknown subcommand `%s`.\n\n%s" % (name, cmd_help())
+            return "Unknown subcommand `%s`.\n\n%s" % (_one(name, 40), cmd_help())
         fn: Callable[..., str] = entry[0]
         keys = tuple(k for k in (session_key, session_id) if isinstance(k, str) and k)
         platform = kwargs.get("platform")
         return fn(rest, keys, platform if isinstance(platform, str) else None)
     except Exception as e:
         logger.warning("foreman: /foreman failed", exc_info=True)
-        return "Foreman failed: %s: %s" % (type(e).__name__, e)
+        return "Foreman failed: %s: %s" % (type(e).__name__, _one(e, 300))
 
 
 # ─── foreman_check tool ──────────────────────────────────────────────────────

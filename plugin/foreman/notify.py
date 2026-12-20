@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Optional
 
-from . import board, grants
+from . import board, detector, grants
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ ZWSP = "\u200b"
 def clean(text, width: int) -> str:
     """Third-party text (a PR title, a branch, a model's words) made inert on every platform: one line, no markup
     (Markdown, HTML), no Hermes media directive, no @mention, no link a chat would make clickable."""
-    t = _INVISIBLE.sub("", " ".join(str(text or "").split()))
+    t = _INVISIBLE.sub("", detector.one_line(text or ""))
     t = re.sub(r"(?i)media\s*:", "media ", t)              # `MEDIA:<path>` would make Hermes attach a local file
     t = _MARKUP.sub(" ", t)
     t = re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])", " ", t)  # _italic_, but keep snake_case words
@@ -355,9 +355,9 @@ def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None)
                             "rejected, with the commands to merge or reject it when it waits. " + _HOW)]
         if last:
             e = last[0]
-            lines.append("Last: %s %s, %s" % (e.get("kind"), e.get("id"), (
+            lines.append("Last: %s %s, %s" % (detector.one_line(e.get("kind"), 40), detector.one_line(e.get("id"), 120), (
                 "sent" + (" — Hermes said: %s" % clean(e["hermes_said"], 160) if e.get("hermes_said") else ""))
-                if e.get("sent") else "not sent (%s)" % e.get("why_not")))
+                if e.get("sent") else "not sent (%s)" % detector.one_line(e.get("why_not"), 160)))
         lines.append("Usage: /foreman notify on [telegram|discord:#ops|...] · to <target> · off · test")
         return "\n".join(lines)
     if sub == "off":
