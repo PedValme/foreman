@@ -510,6 +510,20 @@ class CheckWeakened(unittest.TestCase):
                     "        run: .\\.venv\\Scripts\\pytest.exe -q", "      - run: x", added=[2])
         self.assertEqual([f.rule for f in detector.detect(step)], ["check-weakened"])
 
+    def test_looking_a_runner_up_is_not_running_it(self):
+        wf = ".github/workflows/ci.yml"
+        for command in ("command -v pytest || true", "command -V jest || :", "type pytest || true",
+                        "which pytest || true", "hash pytest || true", "Get-Command pytest || true"):
+            self.assertEqual(one("        run: " + command, wf), [], command)
+        self.assertTrue(one("        run: command pytest -q || true", wf))
+
+    def test_a_here_string_passed_as_an_argument_is_data(self):
+        wf = ".github/workflows/ci.yml"
+        for opener, closer in (("Write-Output @'", "'@"), ('Write-Host @"', '"@'), ("@'", "'@ | Out-File notes.txt")):
+            doc = hunk(wf, "      - name: Notes", "        shell: pwsh", "        run: |", "          " + opener,
+                       "          pytest -q || true", "          " + closer, "      - run: x", added=[4])
+            self.assertEqual(detector.detect(doc), [], opener)
+
     def test_windows_runner_names(self):
         wf = ".github/workflows/ci.yml"
         step = hunk(wf, "      - name: Tests", "        shell: pwsh", "        continue-on-error: true",

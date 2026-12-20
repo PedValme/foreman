@@ -810,7 +810,7 @@ def _logical_lines(chars: list) -> list:
 
 # After `<<` or `<<-`: the delimiter word, bare or quoted. PowerShell's `@'` / `@"` here-strings end a line.
 _HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\1")
-_HERE_STRING = re.compile(r"(?:^|[=(|,]\s*)@(['\"])\s*$")
+_HERE_STRING = re.compile(r"(?:^|[\s=(|,])@(['\"])\s*$")  # alone, assigned, piped, or a command's argument
 
 
 def _heredoc_in(text: str) -> Optional[tuple]:
@@ -962,6 +962,8 @@ def _command_words(words: list) -> list:
             while rest and not re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", rest[0]):
                 rest = rest[1:]
             words = rest[1:]
+        elif first == "command" and words[1:2] and words[1].startswith("-") and set(words[1][1:]) & set("vV"):
+            return []  # `command -v pytest` looks the program up; it does not run it
         elif first in _ONE_WORD_WRAPPERS:
             words = options(words[1:])
         elif ((first in _RUN_WRAPPERS and words[1:2] == ["run"]) or (first == "bundle" and words[1:2] == ["exec"])
