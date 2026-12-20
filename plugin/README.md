@@ -125,7 +125,7 @@ hermes
 | `check-weakened` | `\|\| true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
-| turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, a `hermes config set\|edit\|unset` on the plugins' settings, or a write into a Hermes home's `config.yaml` (a redirection into it, `sed -i`, `tee`, an editor, a copy onto it, `write_file` or `patch`; reading it, printing its name or mentioning it in a message is fine, and another program that names it asks you): you change those yourself |
+| turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, a `hermes config set\|edit\|unset` on the plugins' settings, or a write into a Hermes home's `config.yaml` (a redirection into it, `sed -i`, `perl -i`, `tee`, an editor, a copy onto it or a move away from it, `dd of=`, a `git checkout` or `restore` of it, `write_file` or `patch`; reading it, printing its name or mentioning it in a message is fine, and another program that names it asks you): you change those yourself |
 | hook bypass | `git commit --no-verify`/`-n`, `git push --no-verify` (and the abbreviations git takes, `--no-veri`, `--no-verif`), `git -c core.hooksPath=…`, `git config core.hooksPath`, hook-disabling variables (`HUSKY=0`, `SKIP=…`, `LEFTHOOK=0`, `PRE_COMMIT_ALLOW_NO_CONFIG=1` and others) |
 
 It acts at three moments:
@@ -168,7 +168,9 @@ first push to a remote that has none of the history (Foreman reads its secrets, 
 to read its tests against), and any command Foreman could not inspect (a git error, its 18-second budget, a working
 directory that is not on the Hermes host, a commit message from a pipe or a file it cannot read whole) go to Hermes's
 approval prompt. So do commands whose publishing Foreman cannot read: a gated command fed its arguments by `xargs`,
-`git subtree push`, git run with another repository, work tree or index (`--git-dir`, `--work-tree`, `GIT_DIR`,
+a folder, git command, option or branch the shell fills in when it runs (`git -C "$REPO"`, `cd $X/..`,
+`git push origin $(git branch --show-current)`; a message given with `-m "$(…)"` is still read), `git subtree push`,
+git run with another repository, work tree or index (`--git-dir`, `--work-tree`, `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`), a `gh api` call that writes a branch with no push (the contents API,
 `git/refs`, `git/commits`, a pull request's `update-branch`, the GraphQL `createCommitOnBranch`, `updateRef`,
 `updateRefs`, `createRef` or `updatePullRequestBranch`), a program it does not know that names Hermes's
@@ -176,7 +178,8 @@ approval prompt. So do commands whose publishing Foreman cannot read: a gated co
 refuse where the process started. **In YOLO mode or with approvals off, Hermes lets these through without a
 person.** An "always" answer for such a push covers only that destination and the refs as they are now; one for
 something Foreman could not inspect or read covers only that call, except a working directory that is not on the
-Hermes host (a remote terminal backend), where it covers that directory and that kind of command. Blocks (everything in the table above, and a plain
+Hermes host (a remote terminal backend), named as `workdir` or a written-out path, where it covers that directory
+and that kind of command. Blocks (everything in the table above, and a plain
 `gh pr merge` run by the agent) are not approvals and hold in every mode, YOLO included; so does `/foreman allow`,
 which only you can type.
 
@@ -530,8 +533,8 @@ followed by the same line in another test of that file is covered by it.
 - `git push --follow-tags` (or `push.followTags`) is read for the annotations of the annotated tags on what it pushes
   whose target that remote's branches do not have yet (as this clone knows them; Foreman does not ask the remote).
   A tag the remote lacks on history it already has is not read; past 500 such tags it asks a person;
-- a commit message on standard input is read when the line holds it (a heredoc or a here-string the shell does not
-  expand); from a pipe or a file, a person is asked;
+- a commit message on standard input is read when the line holds it (the last input redirection is a heredoc or a
+  here-string the shell does not expand); from a pipe or a file, a person is asked;
 - `gh pr create --head <branch>` reads that branch as this clone has it, locally and on each remote; a branch the
   clone does not have asks a person;
 - the base a push or pull request is compared with comes from the local remote-tracking refs and upstream: an agent
@@ -585,7 +588,8 @@ followed by the same line in another test of that file is covered by it.
   exported earlier or given with `--config-env`, or set in the environment in front of a commit;
 - Hermes's `config.yaml` written through a path that does not name it (a relative `config.yaml` from a directory
   inside a Hermes home the line did not `cd` into, a symlink, a variable other than `$HOME` or `$HERMES_HOME`), by a
-  script, or by a program Foreman counts as a reader (`awk` with its own output file);
+  script, or by a program Foreman counts as a reader (`sed` with a `w` command, `jq`'s or `yq`'s output redirected
+  elsewhere and copied back by a later command);
 - hook-disabling variables set in the shell profile or by a script, or a hook manager's own config switching hooks
   off;
 - a SARIF report replaced by a separate command (`cp empty.sarif results.sarif`): generate it in a CI step the agent
@@ -642,18 +646,21 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   push to an empty remote, which read nothing, is read for secrets across its whole history and asks a person for
   the rest.
 - **Commands that publish without being read now are.** `gh repo create --push` is read as the push it makes.
-  Unquoted backticks run what they hold, as `$(…)` does. `xargs` feeding a gated command, `git subtree push`, `gh api`
-  writes to a branch with no push, git configuration in the environment in front of a push, and a gated command
-  written to a background process (`process_manage`) ask a person; a GraphQL query the shell fills in counts as a
-  merge (a backtick in single quotes is text). `--no-veri` and `--no-verif` skip hooks as `--no-verify` does, and a
-  write into Hermes's `config.yaml` is refused like `hermes plugins disable`.
+  Unquoted backticks and `$(…)` are part of the word they are in, and what they run is read (an unquoted `$(…)` was
+  split off and the git command lost its verb). `xargs` feeding a gated command, a command, option or branch the
+  shell fills in, `git subtree push`, `gh api` writes to a branch with no push, git configuration in the environment
+  in front of a push, and a gated command written to a background process (`process_manage`) ask a person; a GraphQL
+  query the shell fills in is refused, with a way to write it that Foreman can read (a backtick in single quotes is
+  text). `--no-veri` and `--no-verif` skip hooks as `--no-verify` does, and a write into Hermes's `config.yaml`, a
+  move away from it or a `git checkout` of it, is refused like `hermes plugins disable`.
 - **A command is read where it runs.** A `cd` inside a subshell does not move what follows it, `env -C` and `sudo -D`
   move only their command, and `cd -` goes back where the line was; with no earlier `cd` it is refused as a place
-  Foreman cannot tell. `git --git-dir`/`--work-tree` and `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` in front of
-  a command ask a person. A git error other than "not a git repository" is no longer read as no repository.
+  Foreman cannot tell. A folder the shell fills in (`git -C "$REPO"`, `cd $X/..`) asks a person, never read as its
+  text. `git --git-dir`/`--work-tree` and `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` in front of a command ask a
+  person. A git error other than "not a git repository" is no longer read as no repository.
 - **A commit after `git add` in the same line** is read for what the index already holds as well as the worktree. A
-  message given as `-F -` with a heredoc or a here-string is read; one from a pipe, or a `-F` file Foreman cannot
-  read whole, asks a person.
+  message given as `-F -` with a heredoc or a here-string as its last input is read; one from a pipe, or a `-F` file
+  Foreman cannot read whole, asks a person.
 - **An "always" answer to something Foreman could not inspect or read covers only that call**, not every later one
   that fails the same way; for a working directory that is not on the Hermes host, it covers that directory and
   that kind of command.

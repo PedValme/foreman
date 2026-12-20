@@ -83,7 +83,9 @@ _SAFE_GH = {"view", "list", "status", "checks", "diff"}
 
 _LABELS = {"commit": "`git commit`", "push": "`git push`", "pr-create": "`gh pr create`", "pr-merge": "`gh pr merge`",
            "hooks-config": "`git config core.hooksPath`", "repo-create": "`gh repo create --push`",
-           "api-write": "`gh api`"}
+           "api-write": "`gh api`", "git": "`git`"}
+# What a refused merge could not read: a GraphQL query the shell fills in, a `gh` command the shell names.
+_UNSEEN_QUERY, _UNSEEN_GH = "\0query", "\0gh"
 
 
 # ─── Command parsing (best effort) ───────────────────────────────────────────
@@ -271,6 +273,16 @@ def tokenize(command: str, _depth: int = 0) -> list:
         tokens.extend(tokenize(text, _depth + 1))
         op(_Op("\n"))
 
+    def unquoted(at):
+        """Where an unquoted ``$(`` at ``at`` ends and what it runs, or None (and no later one is looked for)."""
+        nonlocal lines, unclosed
+        if unclosed:
+            return None
+        lines = lines or _Lines(command)
+        found = _substitution_end(command, at, lines)
+        unclosed = not found
+        return found
+
     def substitution(end, runs):
         """The substitution from ``i`` to ``end``: text of the current word; a gated command it ``runs``, read."""
         nonlocal i, expands
@@ -326,6 +338,13 @@ def tokenize(command: str, _depth: int = 0) -> list:
             has_word, plain = True, False
             end = _BACKTICKS.match(command, i).end()
             substitution(end, command[i + 1:end - 1])
+            continue
+        elif c == "$" and command.startswith("$(", i) and not command.startswith("$((", i) and (found := unquoted(i)):
+            # unquoted, `$(…)` is part of the word it is in (`git -C $(pwd) push`), not an operator: read as a
+            # substitution, as backticks are (found in a review: split into `$`, `(` and `)`, the git command lost
+            # its verb and passed unread). Arithmetic `$((…))` is left as it was.
+            has_word, plain = True, False
+            substitution(*found)
             continue
         elif c == "#" and not has_word:
             end = command.find("\n", i)
@@ -416,6 +435,22 @@ def _resolve(cwd: str, path: str) -> str:
     return os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
 
 
+def _expands(word: str) -> bool:
+    """The shell fills part of ``word`` in when it runs (a substitution, a variable): its text is not its value."""
+    known = getattr(word, "expands", None)  # a word as the tokenizer read it; else by what it holds
+    return bool(known) if known is not None else bool(re.search(r"[$`]", word or ""))
+
+
+def _place(cwd: str, word: str) -> str:
+    """The folder a ``cd``, ``-C`` or ``--source`` word names from ``cwd``; ``_EXPANDED_DIR`` when the shell fills it
+    in (found in a review: `git -C "$REPO" push` was read in a folder literally named `$REPO`, and `cd $X/..` as
+    the current one)."""
+    home = re.match(r"^\$(?:HOME|\{HOME\})(?=/|$)([^$`]*)$", word or "")  # `"$HOME/x"`: the same home as `~`
+    if home:
+        return _resolve(cwd, "~" + home.group(1))
+    return _EXPANDED_DIR if _expands(word) else _resolve(cwd, word)
+
+
 def _short(command: str, limit: int = 80) -> str:
     one = " ".join(command.split())
     return one if len(one) <= limit else one[:limit - 3] + "..."
@@ -448,23 +483,31 @@ _GIT_CONFIG_ENV = re.compile(r"^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS
 def _stdin_of(words: list) -> Optional[str]:
     """The text a command reads on standard input when the line itself holds it: a heredoc's body (as the shell
     passes it: without leading tabs for ``<<-``) or a here-string. None for anything else (a pipe, a file) and for a
-    body the shell would still expand (an unquoted delimiter with ``$`` or a backtick in it)."""
+    body the shell would still expand (an unquoted delimiter with ``$`` or a backtick in it). The shell gives the
+    command the last of its input redirections (found in a review: the first was read, and `<<'EOF' … < secret.txt`
+    committed the file's text unread)."""
+    last = None
     for k, w in enumerate(words):
-        if not isinstance(w, _Redir):
-            continue
-        if w in ("<<", "<<-"):
-            body = w.body
-            if body is None or (not w.quoted and re.search(r"[$`]", body)):
-                return None
-            return "".join(line.lstrip("\t") for line in body.splitlines(True)) if w == "<<-" else body
-        if w == "<<<":
-            text = words[k + 1] if k + 1 < len(words) else None
-            return None if text is None or getattr(text, "expands", True) else text + "\n"
-        if w.startswith("<"):
+        if isinstance(w, _Redir) and w.startswith("<"):
+            last = k
+    if last is None:
+        return None
+    w = words[last]
+    if w in ("<<", "<<-"):
+        body = w.body
+        if body is None or (not w.quoted and re.search(r"[$`]", body)):
             return None
-    return None
+        return "".join(line.lstrip("\t") for line in body.splitlines(True)) if w == "<<-" else body
+    if w == "<<<":
+        text = words[last + 1] if last + 1 < len(words) else None
+        return None if text is None or getattr(text, "expands", True) else text + "\n"
+    return None  # a file, a descriptor: not in the line
 _FED = ("`%s` takes its arguments from `xargs` or a `{}` placeholder: Foreman cannot read what it would publish. Run "
         "it with its arguments written out, or approve if you have checked what it publishes.")
+_FILLED = ("%s takes `%s` from the shell when it runs (a substitution or a variable): Foreman cannot read which "
+           "command, option or branch that is. Write it out, or approve if you have checked what it does.")
+_EXPANDED = ("%s runs in a folder the shell fills in (`$…`, a substitution): Foreman cannot tell which repository that "
+             "is. Write the path out, or approve if you have checked what it records.")
 
 
 def _parts(command: str):
@@ -543,7 +586,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
                 fed = fed or ("xargs" if _prog(words[0]) == "xargs" else "")
                 chdir = _wrapper_dir(words)
                 if chdir is not None:
-                    here, here_located = (_resolve(here, chdir) if chdir else _UNKNOWN_DIR), True
+                    here, here_located = (_place(here, chdir) if chdir else _UNKNOWN_DIR), True
                 words = _skip_wrapper(words)
 
         def mark(act):
@@ -566,7 +609,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             elif "-" in args or any(re.match(r"^[+-]\d+$", w) for w in args) or (prog == "pushd" and not target):
                 cwd, oldpwd = _UNKNOWN_DIR, cwd  # the previous directory, or the stack's: not known here
             else:
-                cwd, oldpwd = (_resolve(cwd, target) if target else os.path.expanduser("~")), cwd
+                cwd, oldpwd = (_place(cwd, target) if target else os.path.expanduser("~")), cwd
             located, state["moved"] = True, True
             continue
         if prog == "popd":
@@ -717,13 +760,15 @@ _PUSH_FORCE_FLAG = re.compile(r"^(-[uqv]*f[uqvf]*|--force|--force-if-includes|--
 
 
 def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
-    hooks_bypassed, bypass, i, inline, elsewhere = False, "", 0, [], ""
+    hooks_bypassed, bypass, i, inline, elsewhere, filled = False, "", 0, [], "", ""
     while i < len(words):
         w = words[i]
         if w == "-C" and i + 1 < len(words):
-            cwd, located = _resolve(cwd, words[i + 1]), True
+            cwd, located = _place(cwd, words[i + 1]), True
             i += 2
         elif w == "-c" and i + 1 < len(words):
+            if _expands(words[i + 1]):  # a setting the shell writes: it may be any, core.hooksPath included
+                filled = filled or "-c " + words[i + 1]
             if words[i + 1].lower().startswith("core.hookspath"):
                 hooks_bypassed, bypass = True, "-c " + words[i + 1]
             elif _PUSH_CONFIG.match(words[i + 1]):
@@ -737,22 +782,30 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
                 elsewhere = elsewhere or "%s %s" % (w, words[i + 1])
             i += 2
         elif w.startswith("-"):
+            filled = filled or (w if _expands(w) else "")
             i += 1
         else:
             break
     if i >= len(words):
         return None, ""
     sub, rest = words[i], words[i + 1:]
+    if _expands(sub):  # `git $(echo push) …`: which command runs is not known before it does
+        return Action("git", cwd, rest, hooks_bypassed, git_add_seen, bypass, located,
+                      unread=_FILLED % ("`git`", _short(sub, 60))), sub
     # what git records with another git dir or work tree is not what Foreman would read in the folder: a person
     unread = _ELSEWHERE % ("`git %s`" % sub, _short(elsewhere, 60)) if elsewhere else ""
     if sub == "commit":
         flag = _commit_no_verify(rest)
+        filled = filled or next((a for kind, a in _commit_words(rest) if kind != "value" and _expands(a)), "")
         return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
-                      unread=unread), sub
+                      unread=unread or (_FILLED % ("`git commit`", _short(filled, 60)) if filled else "")), sub
     if sub == "push":
         flag = next((a for a in rest if _NO_VERIFY.match(a)), "")
+        filled = filled or next((a for k, a in enumerate(rest) if _expands(a)
+                                 and not (k and rest[k - 1] in ("-o", "--push-option"))), "")
         return Action("push", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
-                      inline_config=inline, unread=unread), sub
+                      inline_config=inline,
+                      unread=unread or (_FILLED % ("`git push`", _short(filled, 60)) if filled else "")), sub
     if sub == "subtree" and "push" in rest:
         return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, unread=(
             "`git subtree push` publishes a history it builds from one folder at that moment: Foreman cannot read it "
@@ -890,6 +943,10 @@ def _parse_gh(words: list, cwd: str, located: bool, moved: bool = False):
         return i
 
     i = skip_flags(0)
+    j = skip_flags(i + 1) if i < len(words) and words[i] == "pr" else i
+    if any(k < len(words) and _expands(words[k]) for k in (i, j)):
+        # `gh $(echo pr) merge 5`: which command runs is not known before it does, and it may merge
+        return Action("pr-merge", cwd, [_UNSEEN_GH], located=located), words[i]
     if i < len(words) and words[i] == "api":
         # a relative query file is read only where the command surely runs: not after a `cd` of the same line,
         # which may not have run (`false && cd x; gh api …`), nor before the directory is known
@@ -907,7 +964,7 @@ def _parse_gh(words: list, cwd: str, located: bool, moved: bool = False):
         if j < len(words) and words[j] == "create":
             pushes, source, remote = _repo_create(words[j + 1:])
             if pushes:  # `gh repo create --source=. --push` pushes the current branch to the new remote
-                where = _resolve(cwd, source) if source else cwd
+                where = _place(cwd, source) if source else cwd
                 return Action("repo-create", where, [remote, "HEAD"], located=located or bool(source)), "create"
         return None, words[j] if j < len(words) else ""
     if i < len(words) and words[i] == "pr":
@@ -1093,7 +1150,7 @@ def _api_call(args: list, cwd: Optional[str]) -> tuple:
         write = _API_BRANCH_WRITE.search(route) if method != "GET" else None
         return None, ("%s %s" % (method, route) if write else "")
     if unseen:
-        return "", ""  # a query the shell writes when it runs: Foreman cannot see it
+        return _UNSEEN_QUERY, ""  # a query the shell writes when it runs: Foreman cannot see it
     texts = list(raw)
     for source in files:  # `-F query=@file`: the field's text as it is
         text = None if source in ("", "-") else _api_read(cwd, source)
@@ -1118,7 +1175,8 @@ def _api_merge(args: list, cwd: Optional[str]) -> Optional[str]:
     merge like ``gh pr merge`` (rule 18). A GraphQL query Foreman cannot read whole (stdin, a missing or special
     file, one past 1 MiB, a relative file before the working directory is known, a substitution the shell fills in)
     counts as one: it cannot tell, and the call is refused rather than let through."""
-    return _api_call(args, cwd)[0]
+    target = _api_call(args, cwd)[0]
+    return "" if target == _UNSEEN_QUERY else target
 
 
 def _option_values(args: list, short: str, long: str) -> list:
@@ -1332,6 +1390,8 @@ def locate(*keys: str, platform: Optional[str] = None, deadline: Optional[float]
 
 # A placeholder base for commands whose directory Foreman could not determine; it never exists.
 _UNKNOWN_DIR = os.path.abspath(os.path.join(os.sep, "__foreman_unknown_directory__"))
+# A placeholder for a folder the shell fills in (`cd "$REPO"`, `git -C $(pwd)`); it never exists either.
+_EXPANDED_DIR = os.path.abspath(os.path.join(os.sep, "__foreman_expanded_directory__"))
 
 
 def session_cwd(*keys: str, platform: Optional[str] = None, deadline: Optional[float] = None) -> str:
@@ -2255,8 +2315,12 @@ _HOME_CONFIG_TEXT = re.compile(r"(?i)^%s/config\.ya?ml$" % _HOME_SPELT)
 _CONFIG_PRINTERS = {"echo", "printf", "write-output", "write-host"}
 _CONFIG_READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "ls", "stat", "file",
                    "diff", "cmp", "bat", "jq", "get-content", "select-string", "type", "test", "[", "md5sum", "shasum",
-                   "sha256sum", "realpath", "readlink", "dirname", "basename", "awk", "sed", "yq", "perl"}
-_CONFIG_IN_PLACE = {"sed", "yq", "perl"}  # these write the file with -i / --in-place / --inplace
+                   "sha256sum", "realpath", "readlink", "dirname", "basename", "sed", "yq"}
+# these write the file with -i / --in-place / --inplace (`perl` and `awk` can write a file otherwise too: they ask)
+_CONFIG_IN_PLACE = {"sed", "yq", "perl", "gawk"}
+# git commands that rewrite a working tree's file (in a Hermes home that is itself a repository)
+_GIT_FILE_WRITES = {"checkout", "restore", "rm", "mv", "reset", "stash", "apply", "am", "switch", "merge", "pull",
+                    "cherry-pick", "revert", "clean", "config"}
 _CONFIG_EDITORS = {"vi", "vim", "nvim", "view", "nano", "pico", "emacs", "code", "ed", "ex", "micro", "hx", "kak", "joe",
                    "subl", "gedit", "notepad", "tee", "truncate", "touch", "rm", "unlink", "shred"}
 _CONFIG_COPIERS = {"cp", "mv", "install", "rsync", "ln", "copy", "move", "copy-item", "move-item", "scp", "ditto"}
@@ -2324,15 +2388,33 @@ def _hermes_config_verdict(command: str) -> Optional[str]:
             target = next((w for w in args if not w.startswith("-")), "")
             in_home = bool(target) and _is_hermes_home(target, homes)
             continue
+        here_home = in_home
         if prog in ("git", "gh"):  # a message or a title that mentions it is text
             args = [a for k, a in enumerate(args) if not (k and args[k - 1] in _TEXT_OPTS)
                     and a.partition("=")[0] not in _TEXT_OPTS]
+        if prog == "git":  # `git -C ~/.hermes checkout -- config.yaml`: the home's own repository rewrites it
+            k = 0
+            while k < len(args) and args[k].startswith("-"):
+                if args[k] in ("-C", "-c") and k + 1 < len(args):
+                    here_home = _is_hermes_home(args[k + 1], homes) if args[k] == "-C" else here_home
+                    k += 1
+                k += 1
+            if k < len(args) and args[k] in _GIT_FILE_WRITES and any(
+                    _is_hermes_config(a.partition("=")[2] if a.startswith("-") else a, homes, here_home)
+                    for a in args[k + 1:]):
+                return "block"
+            continue  # any other git command only reads it (`git -C ~/.hermes diff config.yaml`)
         operands = [a for a in args if not a.startswith("-")]
         if prog in _CONFIG_COPIERS and operands and (
                 _is_hermes_config(operands[-1], homes, in_home) or (_is_hermes_home(operands[-1], homes) and any(
                     _CONFIG_NAME.fullmatch(os.path.basename(a.replace("\\", "/"))) for a in operands[:-1]))):
             return "block"  # copied or moved onto it, or into a home under its name
-        if not any(_is_hermes_config(a.partition("=")[2] if a.startswith("-") else a, homes, in_home) for a in args):
+        if prog in ("mv", "move", "move-item") and any(_is_hermes_config(a, homes, in_home) for a in operands[:-1]):
+            return "block"  # moved away: as good as removed
+        if prog == "dd" and any(a.startswith("of=") and _is_hermes_config(a[3:], homes, in_home) for a in args):
+            return "block"
+        if not any(_is_hermes_config(a.partition("=")[2] if a.startswith("-") else a, homes, here_home)
+                   for a in args):
             continue
         if prog in _CONFIG_EDITORS or (prog in _CONFIG_IN_PLACE and any(
                 re.match(r"^(?:-[A-Za-z]*i|--in-?place)", a) for a in args)):
@@ -2501,6 +2583,14 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         merge = next((a for a in parse_actions(command, where(), located=bool(workdir)) if a.kind == "pr-merge"),
                      None)
     if merge is not None:  # never `approve`: "always", a session answer or YOLO would let later merges through
+        if merge.args == [_UNSEEN_QUERY]:
+            return {"action": "block", "message": "Foreman blocked `gh api graphql`: the shell fills its query in when "
+                    "it runs (a substitution or a variable), so Foreman cannot read whether it merges. Write the query "
+                    "in single quotes and pass values as GraphQL variables: `gh api graphql -f "
+                    "query='query($o: String!) { … }' -f o=\"$OWNER\"`."}
+        if merge.args == [_UNSEEN_GH]:
+            return {"action": "block", "message": "Foreman blocked this `gh` command: the shell fills in which command "
+                    "it is when it runs, so Foreman cannot read whether it merges. Write the command out."}
         return {"action": "block", "message": "Merging is the user's decision. Ask them to run `/foreman merge %s`."
                 % _merge_target(merge.args)}
     if any(a.kind == "hooks-config" for a in first):
@@ -2515,6 +2605,9 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         return {"action": "block", "message": "Foreman blocked %s: it cannot tell which repository this runs in. "
                 "Re-run it with `workdir` set to the repository, or as `git -C <repo> ...`."
                 % _LABELS[unknown[0].kind]}
+    for a in actions:  # a folder the shell fills in: never read as the literal text, nor its `..` as a way back
+        if _inside(a.cwd, _canon(_EXPANDED_DIR)):
+            a.unread = a.unread or _EXPANDED % _LABELS[a.kind]
     what = ", ".join(dict.fromkeys(_LABELS[a.kind] for a in actions))
     combined = next((a for a in actions if a.preceded_by), None)
     if combined is not None:

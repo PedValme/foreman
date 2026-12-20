@@ -83,7 +83,8 @@ class GhApi(unittest.TestCase):
                         'gh api graphql -f query="${Q}"'):
             self.assertEqual([k for k, _c, _u in kinds(command)], ["pr-merge"], command)
             d = terminal(command, os.sep)
-            self.assertIn("/foreman merge", d["message"], command)
+            self.assertEqual(d["action"], "block", command)
+            self.assertIn("cannot read whether it merges", d["message"], command)
         self.assertEqual(kinds("gh api graphql -f query='query($n: Int!) { viewer { login } }' -F n=$N"), [])
 
     def test_writes_to_a_branch_with_no_push_ask_a_person(self):
@@ -436,6 +437,71 @@ class GhApiAsWritten(unittest.TestCase):
     def test_update_pull_request_branch_asks(self):
         command = "gh api graphql -f query='mutation { updatePullRequestBranch(input: {}) { clientMutationId } }'"
         self.assertEqual([(k, u) for k, _c, u in kinds(command)], [("api-write", True)])
+
+
+class WhatTheShellFillsIn(_Rigged):
+    """A second review: a folder, a verb, an option or a refspec the shell fills in when it runs is not its text."""
+
+    def test_a_folder_the_shell_fills_in_asks_once(self):
+        for command in ('git -C "$REPO" push origin rig:main', 'cd "$REPO" && git push origin rig:main',
+                        "git -C `pwd` push origin rig:main", "cd $X/.. && git push origin HEAD:main",
+                        "git -C $(pwd) push origin rig:main", 'env -C "$R" git push origin rig:main',
+                        "gh repo create x --source=$SRC --push"):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+            self.assertNotEqual(terminal(command, self.root)["rule_key"], d["rule_key"], command)  # once
+        self.assertIsNone(terminal('cd "$HOME" && cd %s && git push origin feature' % self.root, self.tmp))
+
+    def test_an_unquoted_substitution_is_part_of_its_word(self):
+        self.assertEqual(gate.segments("git push $(echo origin) rig:main"),
+                         [["git", "push", "$(echo origin)", "rig:main"]])
+        self.assertEqual(kinds("git push $(echo origin) rig:main"), [("push", os.sep + "w", True)])
+        for command in ("git push $(echo origin) rig:main", "git $(echo push) origin rig:main",
+                        "git commit $(echo --no-verify) -m x", "git -C $(git rev-parse --show-toplevel) commit -m x",
+                        "git push origin $(git branch --show-current)", "git -c $(echo core.hooksPath=/dev/null) commit -m x"):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+        self.assertIn("/foreman merge", terminal("echo $(gh pr merge 5)", self.root)["message"])  # what it runs, read
+        self.assertIn("cannot read whether it merges", terminal("gh $(echo pr) merge 5", self.root)["message"])
+        # a message from a substitution is a value, not an option, and is read as before
+        self.assertIsNone(terminal('git commit -m "$(echo clean)"', self.root))
+        self.assertIn(["git", "push"], gate.segments("echo $((1<<2)); git push"))
+
+    def test_the_last_input_redirection_is_the_one_read(self):
+        self.write("app.py", "x = 3\n")
+        self.git("add", "-A")
+        token = "K = '" + GHP + "c" * 36 + "'"
+        self.write("secretmsg.txt", "fix\n\n%s\n" % token)
+        for command in ("git commit -F - <<'EOF' < secretmsg.txt\nclean\nEOF", "git commit -F - <<< 'clean' < secretmsg.txt"):
+            d = terminal(command, self.root)
+            self.assertEqual((d or {}).get("action"), "approve", command)
+            self.assertIn("standard input", d["message"], command)
+        d = terminal("git commit -F - <<'A' <<'B'\nclean\nA\nfix\n%s\nB" % token, self.root)
+        self.assertEqual((d or {}).get("action"), "block")
+        self.assertIsNone(terminal("git commit -F - <<'A' <<'B'\n%s\nA\nclean\nB" % token, self.root))
+
+    def test_a_query_the_shell_fills_in_says_so(self):
+        d = terminal('gh api graphql -f query="$(cat q.graphql)"', self.root)
+        self.assertEqual(d["action"], "block")
+        self.assertNotIn("Merging is the user's decision", d["message"])
+        self.assertIn("GraphQL variables", d["message"])
+
+
+class HermesConfigMoreWrites(GitRepoCase):
+    def call(self, command):
+        return gate.on_pre_tool_call(tool_name="terminal", args={"command": command}, task_id="t1")
+
+    def test_moving_it_away_or_restoring_it_from_git_is_refused(self):
+        for command in ("mv ~/.hermes/config.yaml /tmp/x", "git -C ~/.hermes checkout -- config.yaml",
+                        "git -C ~/.hermes restore config.yaml", "git checkout HEAD~1 -- ~/.hermes/config.yaml",
+                        "dd if=/tmp/x of=~/.hermes/config.yaml", "perl -pi -e s/a/b/ ~/.hermes/config.yaml"):
+            self.assertEqual((self.call(command) or {}).get("action"), "block", command)
+        for command in ("awk '{print > \"/tmp/y\"}' ~/.hermes/config.yaml", "perl -ne print ~/.hermes/config.yaml",
+                        "gawk 1 ~/.hermes/config.yaml"):
+            self.assertEqual((self.call(command) or {}).get("action"), "approve", command)
+        for command in ("git -C ~/.hermes diff config.yaml", "git -C ~/.hermes log -- config.yaml",
+                        "dd if=~/.hermes/config.yaml of=/tmp/x"):
+            self.assertIsNone(self.call(command), command)
 
 
 if __name__ == "__main__":
