@@ -328,7 +328,11 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
 - Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
   it would do and the command to type to confirm it.
 
-In a terminal and in messaging chats a command runs and asks as before.
+In a terminal and in messaging chats a command runs and asks as before, a messaging chat you also have open in
+Desktop included. A terminal session that is open in Desktop at the same time follows the rules above. With Hermes's
+`plugins.isolation: host`, a command that went on in the background loses its chat once it was acknowledged: its
+result is kept for `/foreman result`, but the notice may not arrive and a merge or a comment may be refused. The strip
+needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 ## Desktop panel
 

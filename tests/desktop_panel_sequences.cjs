@@ -274,6 +274,15 @@ async function stripShowsTheChatsCommand() {
   els[0].querySelector('button').click()
   await sleep(30)
   check('strip: asks in its own chat', JSON.stringify(sent) === '["chat-1","/foreman result abcdef012345"]', JSON.stringify(sent))
+  const SDK = M['@hermes/plugin-sdk']
+  const hook = SDK.useComposerSession
+  delete SDK.useComposerSession
+  const older = mount(() => Promise.resolve(Object.assign(snap([item(6)]), { commands })))
+  await sleep(80)
+  check('strip: an older desktop keeps the pane, without the strip', older.text().includes('Change 6') &&
+    !older.env.contributions.some(c => c.area === 'composer.top'), older.text().slice(0, 200))
+  older.unmount()
+  SDK.useComposerSession = hook
   commands = [{ id: '"><script>', command: '/x', state: 'running' }, null, { id: run.id, state: 'done' }]
   m.env.emit('plugin.foreman.pipeline.updated')
   await sleep(80)

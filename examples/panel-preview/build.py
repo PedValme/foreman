@@ -25,6 +25,7 @@ PLUGIN = ROOT / "plugin" / "desktop" / "plugin.js"
 OUT = HERE / "out"
 
 IMPORT = re.compile(r"^import\s*\{([^}]*)\}\s*from\s*'([^']+)'\s*$", re.MULTILINE)
+IMPORT_ALL = re.compile(r"^import\s*\*\s*as\s+(\w+)\s+from\s*'([^']+)'\s*$", re.MULTILINE)
 MODULES = ("@hermes/plugin-sdk", "react", "react/jsx-runtime")
 REACT_FILES = {
     "react": "react/cjs/react.production.js",
@@ -44,7 +45,12 @@ def classic(source: str) -> str:
         bound = ", ".join(re.sub(r"\s+as\s+", ": ", n.strip()) for n in names.split(",") if n.strip())
         return "const { %s } = window.__PREVIEW_MODULES__[%r]" % (bound, module)
 
-    out = IMPORT.sub(one, source)
+    def whole(match: re.Match) -> str:
+        if match.group(2) not in MODULES:
+            raise SystemExit("plugin.js imports %r, which the preview does not provide" % match.group(2))
+        return "const %s = window.__PREVIEW_MODULES__[%r]" % match.groups()
+
+    out = IMPORT_ALL.sub(whole, IMPORT.sub(one, source))
     out, n = re.subn(r"^export default ", "window.__FOREMAN_PLUGIN__ = ", out, flags=re.MULTILINE)
     if n != 1 or re.search(r"^\s*(import|export)\b", out, re.MULTILINE):
         raise SystemExit("plugin.js has an import or export the preview cannot rewrite")

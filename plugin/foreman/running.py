@@ -40,7 +40,6 @@ SLOW_GRACE_SECONDS = 2.0    # one that asks a model never does: acknowledged at 
 SLOW = ("review", "merge")
 BEAT_SECONDS = 5.0
 STALE_SECONDS = 25.0        # no beat for this long: the process that ran it is gone (panel_api says the same)
-REPEAT_SECONDS = 3.0        # a resend that arrives just after the end gets the same answer
 KEEP_SECONDS = 24 * 3600
 MAX_RECORDS = 30
 MAX_RESULT = 40000
@@ -58,8 +57,12 @@ def may_ask() -> bool:
     return bool(_ASKING.get())
 
 
-def in_window(ctx: Any) -> bool:
-    """Whether a window with a deadline (Desktop) is attached to the calling chat. False when Hermes cannot say."""
+def in_window(ctx: Any, platform: Optional[str]) -> bool:
+    """Whether a window with a deadline (Desktop) is attached to the calling chat. False when Hermes cannot say, and
+    in a messaging chat, also one that is open in Desktop too: Hermes says who is attached, not who typed, and there
+    the person may be on the phone, with buttons to answer and no strip to look at."""
+    if platform != "local":
+        return False
     viewers = getattr(ctx, "session_viewers", None)
     if not callable(viewers):
         return False
@@ -160,7 +163,6 @@ def records() -> list:
 class _Job:
     def __init__(self, key: Optional[tuple], command: str, sessions: list):
         self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
-        self.ended = 0.0  # time.monotonic()
         now = time.time()
         self.record = {"id": uuid.uuid4().hex[:12], "command": command, "sessions": sessions, "state": "running",
                        "started": now, "beat": now, "finished": None, "text": "", "delivered": False}
@@ -184,7 +186,6 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     with _lock:
         job.text = text
         job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
-        job.ended = time.monotonic()
         late = job.acknowledged
         if late:
             _save(job.record)
@@ -195,8 +196,11 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     post = getattr(ctx, "post_message", None)
     if callable(post):
         try:
-            post("Foreman: `%s` %s: %s `/foreman result` prints it in the chat." % (
+            sent = post("Foreman: `%s` %s: %s `/foreman result` prints it in the chat." % (
                 job.record["command"], "finished" if state == "done" else "failed", headline(text)))
+            if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
+                logger.warning("foreman: the notice that a command finished was refused: %s",
+                               detector.one_line(getattr(sent, "error", ""), 200))
         except Exception:
             logger.warning("foreman: cannot say that a command finished", exc_info=True)
 
@@ -229,7 +233,7 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
     key = (sessions[0], " ".join(command.split())) if sessions else None  # no session, nothing to join on
     earlier = records()
     with _lock:
-        for k in [k for k, j in _jobs.items() if j.done.is_set() and time.monotonic() - j.ended > REPEAT_SECONDS]:
+        for k in [k for k, j in _jobs.items() if j.done.is_set()]:
             del _jobs[k]
         job = _jobs.get(key) if key else None
         if job is None:
@@ -248,13 +252,14 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
         _changed()
         threading.Thread(target=contextvars.copy_context().run, args=(_work, job, work, ctx),
                          name="foreman-" + name, daemon=True).start()
-        threading.Thread(target=_beat, args=(job,), name="foreman-beat", daemon=True).start()
+        # Its own copy too: Hermes keeps the profile, and so the folder of the record, in the context.
+        threading.Thread(target=contextvars.copy_context().run, args=(_beat, job), name="foreman-beat", daemon=True).start()
     job.done.wait(grace)
     with _lock:
         if not job.done.is_set():
             job.acknowledged = True
             return _acknowledge(job.record)
-        if job.acknowledged:  # a resend after the end: the chat has it now
+        if job.acknowledged:  # a repeat that was waiting when it ended: the chat has it now
             job.record["delivered"] = True
             _save(job.record)
         else:

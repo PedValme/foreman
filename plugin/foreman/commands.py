@@ -308,7 +308,7 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
             return fn(rest, keys, platform)
 
         ctx = _board._CTX
-        if name in _AT_ONCE or not running.in_window(ctx):
+        if name in _AT_ONCE or not running.in_window(ctx, platform):
             return work()
         chat = getattr(kwargs.get("source"), "chat_id", None)  # a local chat's own id, the one its window knows
         sessions = list(dict.fromkeys(keys + ((chat,) if isinstance(chat, str) and chat else ())))

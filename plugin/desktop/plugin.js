@@ -18,7 +18,9 @@
 // Robustness: every host call is wrapped (a host that lacks a member or throws changes nothing here), both
 // contributions render inside their own error boundary (a bad snapshot shows a small "reload" card, never a throw into
 // the app), a failing REST call keeps the last answer on screen ("reconnecting…"), and nothing writes after dispose.
-import { atom, Button, COMPOSER_AREAS, host, PALETTE_AREA, PANES_AREA, STATUSBAR_AREAS, useComposerSession, useValue } from '@hermes/plugin-sdk'
+import { atom, Button, host, PALETTE_AREA, PANES_AREA, STATUSBAR_AREAS, useValue } from '@hermes/plugin-sdk'
+// What an older Desktop may lack is read from here: importing a name it does not export would lose the whole panel.
+import * as sdk from '@hermes/plugin-sdk'
 import { Component, useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -684,7 +686,7 @@ function Run({ ctx, run, at, sessionId }) {
 // Above a chat box (composer.top), for that chat only: tiled chats each get their own.
 function Strip({ ctx, store }) {
   const state = useValue(store)
-  const session = useComposerSession() || {}
+  const session = sdk.useComposerSession() || {}
   const ids = [session.sessionId, session.storedSessionId].filter(id => typeof id === 'string' && id)
   const runs = runsOf(state).filter(r => r.sessions.some(s => ids.includes(s))).slice(0, 3)
   if (!runs.length) return null
@@ -904,11 +906,11 @@ export default {
         data: { placement: 'right', width: '380px' },
         render: () => jsx(Guard, { children: jsx(Panel, { ctx, store, refresh }) })
       },
-      {
+      ...(sdk.COMPOSER_AREAS && sdk.COMPOSER_AREAS.top && typeof sdk.useComposerSession === 'function' ? [{
         id: 'strip',
-        area: COMPOSER_AREAS.top,
+        area: sdk.COMPOSER_AREAS.top,
         render: () => jsx(Guard, { quiet: true, children: jsx(Strip, { ctx, store }) })
-      },
+      }] : []),
       {
         id: 'chip',
         area: STATUSBAR_AREAS.right,

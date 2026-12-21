@@ -104,9 +104,33 @@ class RunningCase(unittest.TestCase):
         self.assertIn("/foreman result", second)
         self.release.set()
         self.settle()
-        third = self.run_slow()  # a resend that arrives just after the end
-        self.assertEqual(third, "Foreman: done.\nmore")
         self.assertEqual(len(self.runs), 1)
+
+    def test_typed_again_after_the_end_it_runs_again(self):
+        self.release.set()
+        for n in (1, 2):
+            self.assertEqual(running.run(self.slow(), "status", "/foreman", ["key"], None, grace=WAIT), "Foreman: done.\nmore")
+            self.assertEqual(len(self.runs), n)
+
+    def test_every_write_of_a_record_goes_to_the_profile_that_ran_it(self):
+        import contextvars
+        profile = contextvars.ContextVar("profile", default="default")
+        beaten = threading.Event()
+        real = running._save
+
+        def save(record):
+            real(record)
+            if threading.current_thread().name == "foreman-beat":
+                beaten.set()
+        profile.set("named")
+        with mock.patch.object(grants, "store_dir", lambda: os.path.join(self.tmp, profile.get())), \
+                mock.patch.object(running, "BEAT_SECONDS", 0.001), mock.patch.object(running, "_save", save):
+            self.run_slow()
+            self.assertTrue(beaten.wait(WAIT))
+            self.release.set()
+            self.settle()
+            self.assertEqual(running.records()[0]["state"], "done")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "default")))
 
     def test_another_chat_or_another_command_is_another_run(self):
         self.run_slow()
@@ -176,7 +200,7 @@ class RunningCase(unittest.TestCase):
 
     # ─── /foreman, by surface ────────────────────────────────────────────────
 
-    def slash(self, ctx, args="probe", **more):
+    def slash(self, ctx, args="probe", platform="local", **more):
         board._CTX = ctx
         seen = {}
 
@@ -185,7 +209,7 @@ class RunningCase(unittest.TestCase):
             return "ok"
         with mock.patch.dict(commands.SUBCOMMANDS, {"probe": (probe, "")}), \
                 mock.patch.object(running, "GRACE_SECONDS", WAIT), mock.patch.object(gate, "turned_off", lambda: False):
-            seen["out"] = commands.handle_slash(args, session_key="key", session_id="sid", platform="local", **more)
+            seen["out"] = commands.handle_slash(args, session_key="key", session_id="sid", platform=platform, **more)
         return seen
 
     def test_only_a_window_moves_a_command_to_its_own_thread(self):
@@ -199,11 +223,25 @@ class RunningCase(unittest.TestCase):
                 self.assertEqual(seen["may_ask"], not moved)
                 self.assertEqual(seen["asker"] is None, moved)  # nobody can answer inside a window's command
 
+    def test_a_messaging_chat_open_in_desktop_too_keeps_its_buttons(self):
+        seen = self.slash(Window("desktop"), platform="telegram")
+        self.assertFalse(seen["thread"].startswith("foreman-"))
+        self.assertIsNotNone(seen["asker"])
+
+    def test_a_refused_notice_is_logged(self):
+        ctx = Window("desktop")
+        ctx.post_message = lambda text: types.SimpleNamespace(ok=False, error="no_conversation")
+        self.run_slow(ctx)
+        with self.assertLogs("foreman.running", "WARNING") as logs:
+            self.release.set()
+            self.settle()
+        self.assertIn("no_conversation", logs.output[0])
+
     def test_a_host_that_cannot_say_who_is_attached_runs_as_before(self):
         def broken():
             raise RuntimeError("no gateway")
         for ctx in (None, types.SimpleNamespace(), types.SimpleNamespace(session_viewers=broken)):
-            self.assertFalse(running.in_window(ctx))
+            self.assertFalse(running.in_window(ctx, "local"))
 
     def test_the_chat_id_the_window_knows_is_recorded(self):
         with mock.patch.object(running, "run", side_effect=lambda work, name, command, sessions, ctx: (command, sessions)):
