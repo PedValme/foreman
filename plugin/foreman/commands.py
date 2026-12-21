@@ -312,7 +312,10 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
             return work()
         chat = getattr(kwargs.get("source"), "chat_id", None)  # a local chat's own id, the one its window knows
         sessions = list(dict.fromkeys(keys + ((chat,) if isinstance(chat, str) and chat else ())))
-        return running.run(work, name, ("/foreman " + (raw_args or "").strip()).strip(), sessions, ctx)
+        out = running.run(work, name, ("/foreman " + (raw_args or "").strip()).strip(), sessions, ctx)
+        if name == "board" and running.PANEL_OFF not in out and not running.panel_on():
+            out += "\n\n" + running.PANEL_OFF
+        return out
     except Exception as e:
         logger.warning("foreman: /foreman failed", exc_info=True)
         return "Foreman failed: %s: %s" % (type(e).__name__, _one(e, 300))

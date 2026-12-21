@@ -245,12 +245,17 @@ function notify(message) {
 const RUN_ID = /^[0-9a-f]{12}$/
 const RUN_WORDS = { done: 'finished', failed: 'failed', interrupted: 'interrupted' }
 
-// The commands still running, or ended and not read yet, that the backend reports (foreman/panel_api.py).
-function runsOf(state) {
+// The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
+// opened or dismissed it in this window; until then it stays above the chat box.
+const $seen = atom([])
+const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
+
+function runsOf(state, seen = []) {
   const list = state.snapshot && Array.isArray(state.snapshot.commands) ? state.snapshot.commands : []
   return list
     .filter(r => r && typeof r === 'object' && RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
-    .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline),
+    .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
+      read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
       elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
       sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
 }
@@ -648,7 +653,9 @@ function Panel({ ctx, store, refresh }) {
     body = h('div', { className: 'fm-list' }, children)
   }
   const ready = state.phase === 'ready'
-  const runs = runsOf(state)
+  const seen = useValue($seen)
+  const all = runsOf(state, seen)
+  const runs = [...all.filter(r => !r.read), ...all.filter(r => r.read)]
   const tally = [['owner', 'waiting for you'], ['blocked', 'blocked'], ['moving', 'on the line'], ['done', 'done']]
     .filter(([k]) => counts[k]).map(([k, word]) => ({ k, text: `${counts[k]} ${word}` }))
   return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
@@ -662,25 +669,35 @@ function Panel({ ctx, store, refresh }) {
     h('div', { className: 'fm-scroll' },
       runs.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
         h('h2', { className: 'fm-group-label' }, 'Commands'),
-        runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null }))) : null,
+        runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null,
       body))
 }
 
 // One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
 // may not be this machine's); between two answers this one only adds the time since the last.
-function Run({ ctx, run, at, sessionId }) {
+function Run({ ctx, run, at, sessionId, pane }) {
+  const [open, setOpen] = useState(false)
   const now = useNow(1000)
   const running = run.state === 'running'
   const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))
   const read = { command: `/foreman result ${run.id}`, mode: 'submit' }
-  return h('div', { className: 'fm-run', 'data-state': run.state },
+  const row = h('div', { className: 'fm-run', 'data-state': run.state, 'data-read': run.read ? 'true' : 'false' },
     h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
     h('span', { className: 'fm-run-command', title: run.command }, run.command),
     h('span', { className: 'fm-run-word', role: 'status' }, running ? 'working…' : RUN_WORDS[run.state]),
     h('span', { className: 'fm-run-time' }, time),
     running ? null : h('span', { className: 'fm-run-text', title: run.headline }, run.headline),
-    running ? null : h('button', { type: 'button', className: 'fm-run-show', title: read.command,
-      onClick: () => void sendCommand(ctx, read, sessionId) }, 'Show in chat'))
+    running ? null : pane
+      ? h('button', { type: 'button', className: 'fm-run-show', 'aria-expanded': open,
+        onClick: () => { setOpen(!open); markSeen(run.id) } }, open ? 'Hide' : 'Show')
+      : h('button', { type: 'button', className: 'fm-run-show', title: read.command,
+        onClick: () => void sendCommand(ctx, read, sessionId) }, 'Show in chat'),
+    running || pane ? null : h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: 'Dismiss (the pane keeps it)',
+      'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×'))
+  if (!pane || running || !open) return row
+  return h('div', { className: 'fm-run-item' }, row,
+    h('pre', { className: 'fm-run-output', tabIndex: 0 }, run.output || 'No output: the command did not finish.'),
+    run.cut ? h('p', { className: 'fm-note' }, `Cut here; ${read.command} prints all of it in a chat.`) : null)
 }
 
 // Above a chat box (composer.top), for that chat only: tiled chats each get their own.
@@ -688,7 +705,8 @@ function Strip({ ctx, store }) {
   const state = useValue(store)
   const session = sdk.useComposerSession() || {}
   const ids = [session.sessionId, session.storedSessionId].filter(id => typeof id === 'string' && id)
-  const runs = runsOf(state).filter(r => r.sessions.some(s => ids.includes(s))).slice(0, 3)
+  const seen = useValue($seen)
+  const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => ids.includes(s))).slice(0, 3)
   if (!runs.length) return null
   return h('div', { className: 'fm-strip', role: 'group', 'aria-label': 'Foreman' },
     runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: session.sessionId || session.storedSessionId })))
@@ -699,7 +717,11 @@ function Chip({ ctx, store }) {
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
   const c = countsOf(items)
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
-  const text = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const runs = runsOf(state, useValue($seen))
+  const working = runs.filter(r => r.state === 'running').length
+  const unread = runs.filter(r => r.state !== 'running' && !r.read).length
+  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const text = [working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
     title: text ? `Foreman: ${text}` : 'Foreman: nothing on the line', 'aria-label': text ? `Foreman: ${text}. Show the line.` : 'Foreman. Show the line.' },
   h('span', { className: 'fm-chip-dot', 'aria-hidden': true }),
@@ -856,6 +878,10 @@ const CSS = `
 .fm-run-time{flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--ui-text-tertiary)}
 .fm-run-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-tertiary)}
 .fm-run-show{flex-shrink:0;margin-left:auto;padding:1px 8px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;background:none;font:inherit;font-size:11px;color:var(--ui-text-primary);cursor:pointer}
+.fm-run-text+.fm-run-show{margin-left:0}
+.fm-run-close{border-color:transparent;color:var(--ui-text-tertiary)}
+.fm-run[data-read=true]{opacity:.72}
+.fm-run-output{max-height:320px;overflow:auto;margin:6px 0 0;padding:8px 10px;border:1px solid var(--ui-stroke-tertiary);border-radius:6px;background:var(--ui-bg-quinary);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ui-text-secondary)}
 .fm-run-show:hover{background:var(--ui-control-hover-background)}
 .fm-run-show:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 @keyframes fm-enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
@@ -932,5 +958,15 @@ export default {
 
     const run = safe(() => startData(ctx, store), null)
     if (typeof run === 'function') refreshNow = run
+
+    // The first time the panel is on, it comes forward once: turning it on is asking to see it. After that the person's
+    // layout is theirs.
+    safe(() => {
+      if (ctx.storage.get('shown', false) === true || typeof host.revealPane !== 'function') return
+      ctx.setTimeout(() => {
+        ctx.storage.set('shown', true)
+        safe(() => host.revealPane(PANE_KEY), null)
+      }, 400)
+    }, null)
   }
 }

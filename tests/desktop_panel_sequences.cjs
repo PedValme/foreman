@@ -269,11 +269,20 @@ async function stripShowsTheChatsCommand() {
   m.env.emit('plugin.foreman.pipeline.updated')
   await sleep(80)
   check('strip: the result', els[0].textContent.includes('finished1:15Foreman review: NOTES <b>'), els[0].textContent)
+  check('strip: the chip counts it', m.chipEl.textContent.includes('1 to read'), m.chipEl.textContent)
   let sent = null
   host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
   els[0].querySelector('button').click()
   await sleep(30)
   check('strip: asks in its own chat', JSON.stringify(sent) === '["chat-1","/foreman result abcdef012345"]', JSON.stringify(sent))
+  commands = [Object.assign({}, commands[0], { output: 'line one\n  <i>two</i>', cut: true })]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  m.buttons('Show')[0].click()
+  await sleep(50)
+  check('pane: the whole result, as text', m.text().includes('line one\n  <i>two</i>') && m.text().includes('Cut here'), m.text().slice(0, 300))
+  check('pane: opened there, it leaves the strip', els[0].textContent === '', els[0].textContent)
+  check('pane: and stays in the pane', m.text().includes('/foreman review 7') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
   const SDK = M['@hermes/plugin-sdk']
   const hook = SDK.useComposerSession
   delete SDK.useComposerSession
@@ -290,9 +299,28 @@ async function stripShowsTheChatsCommand() {
   m.unmount()
 }
 
+// The panel comes forward by itself once, the first time it is on, and never again.
+async function comesForwardOnce() {
+  reset()
+  let revealed = 0
+  host.revealPane = () => { revealed += 1 }
+  const m = mount(() => Promise.resolve(snap([])))
+  await sleep(500)
+  check('first time: comes forward', revealed === 1, String(revealed))
+  const store = m.env.ctx.storage
+  m.unmount()
+  const env = S.createContext(() => Promise.resolve(snap([])))
+  env.ctx.storage = store
+  plugin.register(env.ctx)
+  await sleep(500)
+  check('next time: the layout is the person\'s', revealed === 1, String(revealed))
+  env.dispose()
+  reset()
+}
+
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce]) {
     try {
       await run()
     } catch (err) {

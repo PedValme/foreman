@@ -6,7 +6,7 @@ ran twice while the person saw nothing, and then an error, although both runs ha
 
 - The command runs in its own thread, with the session's context, and its record (``running/<id>.json`` in Foreman's
   data directory) is written before it starts: Desktop's strip and pane show it at once, with the time it has taken.
-- A command that ends within ``grace`` answers in the chat as always. One that does not is acknowledged there, well
+- A command that ends within ``grace`` answers in the chat as always, and the pane keeps it for the day. One that does not is acknowledged there, well
   before the 30 seconds, and goes on; its result waits in the record, a notice says it is ready, and
   ``/foreman result`` prints it.
 - The same command sent again by the same chat while it runs joins the run in progress.
@@ -191,7 +191,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
             _save(job.record)
         job.done.set()
     if not late:
-        return  # the call is still waiting: it answers in the chat and removes the record
+        return  # the call is still waiting: it answers in the chat and saves the record
     _changed()
     post = getattr(ctx, "post_message", None)
     if callable(post):
@@ -217,11 +217,28 @@ def _took(seconds: float) -> str:
     return "%d s" % seconds if seconds < 60 else "%d min %d s" % divmod(seconds, 60)
 
 
+PANEL_OFF = ("Foreman's panel is off in this Desktop. Keep it on to see what every command is doing, and its result, while "
+             "you work on something else: Capabilities → Plugins → Foreman → Desktop.")
+
+
+def panel_on() -> bool:
+    """Whether some Desktop window has Foreman's panel on: it asks for its data every few seconds, and the route it
+    asks leaves a mark (``panel_api.mark_seen``)."""
+    from . import panel_api
+    try:
+        return time.time() - os.stat(os.path.join(_dir(), panel_api.SEEN_FILE)).st_mtime < panel_api.SEEN_SECONDS
+    except OSError:
+        return False
+
+
 def _acknowledge(record: dict) -> str:
     age = time.time() - record["started"]
     since = "started" if age < SLOW_GRACE_SECONDS + 1 else "still running, %s so far" % _took(age)
-    return ("Foreman: `%s` %s. You can keep working: its progress is above the chat box and in Foreman's pane, a "
-            "notice says when it is ready, and `/foreman result` prints it here." % (record["command"], since))
+    if panel_on():
+        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay above the chat box and in "
+                "Foreman's pane. `/foreman result` prints it here." % (record["command"], since))
+    return ("Foreman: `%s` %s. You can keep working: a notice says when it is ready, and `/foreman result` prints it "
+            "here.\n%s" % (record["command"], since, PANEL_OFF))
 
 
 def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
@@ -259,11 +276,8 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
         if not job.done.is_set():
             job.acknowledged = True
             return _acknowledge(job.record)
-        if job.acknowledged:  # a repeat that was waiting when it ended: the chat has it now
-            job.record["delivered"] = True
-            _save(job.record)
-        else:
-            _drop(job.record["id"])
+        job.record["delivered"] = True  # the chat has it; the pane keeps it with the day's others
+        _save(job.record)
     _changed()
     return job.text
 

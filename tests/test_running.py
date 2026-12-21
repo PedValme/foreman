@@ -73,11 +73,13 @@ class RunningCase(unittest.TestCase):
 
     # ─── one run ─────────────────────────────────────────────────────────────
 
-    def test_a_quick_command_answers_in_the_chat_and_leaves_nothing(self):
+    def test_a_quick_command_answers_in_the_chat_and_stays_in_the_pane(self):
         ctx = Window("desktop")
         out = running.run(lambda: "Foreman: CLEAN", "status", "/foreman status", ["key"], ctx, grace=WAIT)
         self.assertEqual(out, "Foreman: CLEAN")
-        self.assertEqual((self.shown(), ctx.posted), ([], []))
+        [kept] = self.shown()
+        self.assertEqual((kept["state"], kept["read"], kept["output"]), ("done", True, "Foreman: CLEAN"))
+        self.assertEqual(ctx.posted, [])
 
     def test_a_slow_one_is_acknowledged_shown_and_its_result_kept(self):
         ctx = Window("desktop")
@@ -90,12 +92,13 @@ class RunningCase(unittest.TestCase):
         self.release.set()
         self.settle()
         [ended] = self.shown()
-        self.assertEqual((ended["state"], ended["headline"]), ("done", "Foreman: done."))
+        self.assertEqual((ended["state"], ended["headline"], ended["read"]), ("done", "Foreman: done.", False))
+        self.assertEqual(ended["output"], "Foreman: done.\nmore")
         self.assertEqual(len(ctx.posted), 1)
         self.assertIn("finished: Foreman: done.", ctx.posted[0])
         self.assertEqual(running.cmd_result("", ("other",)).count("no command"), 1)  # another chat's stays its own
         self.assertIn("Foreman: done.\nmore", running.cmd_result("", ("key",)))
-        self.assertEqual(self.shown(), [])  # read: it leaves the strip
+        self.assertTrue(self.shown()[0]["read"])  # it leaves the strip; the pane keeps it
         self.assertIn("Foreman: done.\nmore", running.cmd_result("", ("key",)))  # and can be read again
 
     def test_the_same_command_sent_again_joins_the_run(self):
@@ -150,6 +153,19 @@ class RunningCase(unittest.TestCase):
         chat.set("this one")
         self.assertEqual(running.run(chat.get, "status", "/foreman", ["key"], None, grace=WAIT), "this one")
 
+    def test_with_the_panel_off_it_is_suggested(self):
+        where = running._dir()
+        self.assertIn(running.PANEL_OFF, self.run_slow())
+        panel_api.mark_seen(where)
+        out = self.run_slow(command="/foreman review 8")
+        self.assertNotIn(running.PANEL_OFF, out)
+        self.assertIn("above the chat box", out)
+        old = time.time() - 2 * panel_api.SEEN_SECONDS
+        os.utime(os.path.join(where, panel_api.SEEN_FILE), (old, old))
+        self.assertFalse(running.panel_on())
+        panel_api.mark_seen(where)  # an old mark is renewed
+        self.assertTrue(running.panel_on())
+
     # ─── a death is never silent ─────────────────────────────────────────────
 
     def test_an_exception_is_a_visible_failure(self):
@@ -173,7 +189,7 @@ class RunningCase(unittest.TestCase):
         out = running.cmd_result("", ("key",))
         self.assertIn("was interrupted", out)
         self.assertIn("look at the pull request first", out)
-        self.assertEqual(self.shown(), [])
+        self.assertTrue(self.shown()[0]["read"])
 
     def test_the_beat_never_writes_over_the_result(self):
         with mock.patch.object(running, "BEAT_SECONDS", 0.001):
@@ -269,7 +285,8 @@ class RunningCase(unittest.TestCase):
         [seen] = self.shown()
         self.assertEqual(seen["id"], "b" * 12)
         self.assertEqual(seen["sessions"], ["k"])
-        for value in (seen["command"], seen["headline"]):
+        self.assertEqual(seen["output"].splitlines()[-1], "second")
+        for value in (seen["command"], seen["headline"], seen["output"].replace("\n", "")):
             self.assertNotRegex(value, "[\x00-\x1f\u202e]")
         self.assertEqual(panel_api.read_commands(os.path.join(self.tmp, "none")), [])
 

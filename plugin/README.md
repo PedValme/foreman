@@ -90,8 +90,10 @@ board shows local branches only.
 - **Turning it off** (Capabilities → Plugins, or `hermes plugins disable foreman`) takes effect at once: Foreman
   reads the switch on every command it watches and then blocks nothing and runs no review. A running Hermes gateway
   keeps a turned-off plugin's `/foreman` command listed until it restarts; meanwhile it answers that Foreman is off.
-- **Desktop panel (optional).** In Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
-  **Desktop** column (a plugin's Desktop half ships switched off; click **Rescan** if the row does not show it). The
+- **Desktop panel: keep it on.** It is where you see what every command is doing, and its result, while you work on
+  something else. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
+  terminal it is off, and a plugin cannot turn on its own panel: in Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
+  **Desktop** column (click **Rescan** if the row does not show it). The
   **Foreman** pane joins the right side as a tab; click the status-bar chip **Foreman · …** (or **Ctrl/⌘ K → Foreman:
   show the line**) to bring it forward. If the pane does not appear, reload the app and switch the **Desktop** column
   off and on again.
@@ -319,8 +321,9 @@ hermes config set platforms.telegram.extra.command_menu.priority '["foreman"]'
 Hermes Desktop draws nothing between Enter and a slash command's reply, and after 30 seconds it sends the command
 again. So in a chat open in Desktop, a `/foreman` command runs in the background of that chat:
 
-- With the panel's Desktop half on, a strip above the chat box (and the pane) shows the command from the start, with
-  the time it has taken, and then its result or its failure.
+- With the panel on, a strip above the chat box shows the command from the start, with the time it has taken, and then
+  its result or its failure until you read or dismiss it. The pane keeps the day's commands, each with its result, and
+  the status-bar chip counts the ones working and the ones to read. With the panel off, Foreman suggests turning it on.
 - One that ends within 10 seconds answers in the chat as always. A review or a merge is acknowledged after 2, another
   slow command after 10; it goes on, a notice says when it is ready, and `/foreman result` prints it.
 - The same command sent again while it runs joins the one in progress: a review is not paid for twice.
@@ -481,8 +484,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   contents), `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands that
-  went on in the background, as typed, with their output; at most 30, for a day), `foreman-notify.json` (the last 30 sends, with
+  finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands,
+  as typed, with their output; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
