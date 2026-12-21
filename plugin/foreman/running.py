@@ -131,7 +131,8 @@ def state_of(record: dict, now: Optional[float] = None) -> str:
 
 
 def records() -> list:
-    """Every readable record, the newest first; old ones and any past ``MAX_RECORDS`` are deleted."""
+    """Every readable record, the newest first. Old ones are deleted, and any past ``MAX_RECORDS``: what the chat
+    already has goes first, never a result still to be read while there is one that was."""
     out = []
     try:
         where = _dir()
@@ -149,12 +150,13 @@ def records() -> list:
     out.sort(key=lambda r: r["started"], reverse=True)
     now = time.time()
     kept = []
-    for record in out:
+    for record in sorted(out, key=lambda r: bool(r.get("delivered"))):  # stable: each half stays newest first
         over = len(kept) >= MAX_RECORDS or now - record["started"] > KEEP_SECONDS
         if over and state_of(record, now) != "running":
             _drop(record["id"])
         else:
             kept.append(record)
+    kept.sort(key=lambda r: r["started"], reverse=True)
     return kept
 
 
@@ -165,7 +167,7 @@ class _Job:
         self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
         now = time.time()
         self.record = {"id": uuid.uuid4().hex[:12], "command": command, "sessions": sessions, "state": "running",
-                       "started": now, "beat": now, "finished": None, "text": "", "delivered": False}
+                       "started": now, "beat": now, "finished": None, "text": "", "background": False, "delivered": False}
 
 
 def _beat(job: _Job) -> None:
@@ -235,8 +237,8 @@ def _acknowledge(record: dict) -> str:
     age = time.time() - record["started"]
     since = "started" if age < SLOW_GRACE_SECONDS + 1 else "still running, %s so far" % _took(age)
     if panel_on():
-        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay above the chat box and in "
-                "Foreman's pane. `/foreman result` prints it here." % (record["command"], since))
+        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay in Foreman's pane until you "
+                "read them. `/foreman result` prints it here." % (record["command"], since))
     return ("Foreman: `%s` %s. You can keep working: a notice says when it is ready, and `/foreman result` prints it "
             "here.\n%s" % (record["command"], since, PANEL_OFF))
 
@@ -274,7 +276,8 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
     job.done.wait(grace)
     with _lock:
         if not job.done.is_set():
-            job.acknowledged = True
+            job.acknowledged = job.record["background"] = True
+            _save(job.record)
             return _acknowledge(job.record)
         job.record["delivered"] = True  # the chat has it; the pane keeps it with the day's others
         _save(job.record)
@@ -288,8 +291,11 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     wanted = (args or "").strip().lower()
     if wanted and not _ID.fullmatch(wanted):
         return "Usage: /foreman result   (the last command of this chat that went on in the background)"
-    found = [r for r in records()
-             if (r["id"] == wanted if wanted else any(k in (r.get("sessions") or []) for k in keys))]
+    if wanted:
+        found = [r for r in records() if r["id"] == wanted]
+    else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
+        found = [r for r in records() if r.get("background") and any(k in (r.get("sessions") or []) for k in keys)]
+        found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
     if not found:
         return "Foreman: no command of this chat went on in the background in the last 24 hours."
     record = found[0]

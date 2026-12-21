@@ -920,6 +920,12 @@ export default {
       ctx.onDispose(() => style.remove())
     }, null)
 
+    safe(() => { // what was read or dismissed stays so after a reload
+      const kept = ctx.storage.get('seen', [])
+      $seen.set(Array.isArray(kept) ? kept.filter(id => RUN_ID.test(str(id))) : [])
+      ctx.onDispose($seen.listen(ids => safe(() => ctx.storage.set('seen', ids), null)))
+    }, null)
+
     const store = atom({ phase: 'loading', snapshot: null, error: null })
     let refreshNow = () => Promise.resolve()
     const refresh = () => refreshNow()

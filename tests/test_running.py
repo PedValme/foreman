@@ -153,13 +153,41 @@ class RunningCase(unittest.TestCase):
         chat.set("this one")
         self.assertEqual(running.run(chat.get, "status", "/foreman", ["key"], None, grace=WAIT), "this one")
 
+    def quick(self, n, session="key"):
+        self.assertEqual(running.run(lambda: "quick", "status", "/foreman status %d" % n, [session], None, grace=WAIT), "quick")
+
+    def test_result_is_the_one_that_went_on_not_what_the_chat_already_showed(self):
+        self.quick(0)
+        self.assertIn("no command", running.cmd_result("", ("key",)))
+        self.run_slow()
+        self.quick(1)
+        self.assertIn("`/foreman review 7` is still running", running.cmd_result("", ("key",)))
+        self.release.set()
+        self.settle()
+        self.quick(2)
+        self.assertIn("Foreman: done.\nmore", running.cmd_result("", ("key",)))
+        self.release.clear()
+        self.run_slow(command="/foreman review 8")
+        self.assertIn("review 8` is still running", running.cmd_result("", ("key",)))  # before one already read
+
+    def test_quick_commands_never_push_out_a_result_to_read(self):
+        self.run_slow()
+        self.release.set()
+        self.settle()
+        for n in range(running.MAX_RECORDS + 3):
+            self.quick(n, "other")
+        shown = self.shown()
+        self.assertEqual(len(shown), panel_api.MAX_COMMANDS)
+        self.assertEqual([r["command"] for r in shown if not r["read"]], ["/foreman review 7"])
+        self.assertIn("Foreman: done.\nmore", running.cmd_result("", ("key",)))
+
     def test_with_the_panel_off_it_is_suggested(self):
         where = running._dir()
         self.assertIn(running.PANEL_OFF, self.run_slow())
         panel_api.mark_seen(where)
         out = self.run_slow(command="/foreman review 8")
         self.assertNotIn(running.PANEL_OFF, out)
-        self.assertIn("above the chat box", out)
+        self.assertIn("in Foreman's pane", out)
         old = time.time() - 2 * panel_api.SEEN_SECONDS
         os.utime(os.path.join(where, panel_api.SEEN_FILE), (old, old))
         self.assertFalse(running.panel_on())
@@ -182,7 +210,8 @@ class RunningCase(unittest.TestCase):
 
     def test_a_run_whose_process_is_gone_reads_as_interrupted(self):
         record = {"id": "a" * 12, "command": "/foreman merge 7", "sessions": ["key"], "state": "running",
-                  "started": time.time() - 90, "beat": time.time() - 60, "finished": None, "text": "", "delivered": False}
+                  "started": time.time() - 90, "beat": time.time() - 60, "finished": None, "text": "", "background": True,
+                  "delivered": False}
         running._save(record)
         [seen] = self.shown()
         self.assertEqual((seen["state"], seen["elapsed"]), ("interrupted", 30))
@@ -210,9 +239,9 @@ class RunningCase(unittest.TestCase):
         running._save({"id": "f" * 12, "command": "x", "sessions": ["k"], "state": "running",
                        "started": now - 2 * running.KEEP_SECONDS, "beat": now, "finished": None, "text": ""})
         ids = [r["id"] for r in running.records()]
-        self.assertEqual(len(ids), running.MAX_RECORDS + 1)
+        self.assertEqual(len(ids), running.MAX_RECORDS)
         self.assertIn("f" * 12, ids)
-        self.assertEqual(len(os.listdir(running._dir())), running.MAX_RECORDS + 1)
+        self.assertEqual(len(os.listdir(running._dir())), running.MAX_RECORDS)
 
     # ─── /foreman, by surface ────────────────────────────────────────────────
 

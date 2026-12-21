@@ -135,8 +135,8 @@ def read_commands(directory: Optional[str] = None, now: Optional[float] = None) 
             continue
         if command is not None:
             out.append(command)
-    out.sort(key=lambda c: c[0], reverse=True)
-    return [c[1] for c in out[:MAX_COMMANDS]]
+    out.sort(key=lambda c: (c[1]["read"], -c[0]))  # what is running or unread is never crowded out
+    return [c[1] for c in sorted(out[:MAX_COMMANDS], key=lambda c: c[0], reverse=True)]
 
 
 def mark_seen(directory: Optional[str] = None) -> None:

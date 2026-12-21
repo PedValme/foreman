@@ -283,6 +283,7 @@ async function stripShowsTheChatsCommand() {
   check('pane: the whole result, as text', m.text().includes('line one\n  <i>two</i>') && m.text().includes('Cut here'), m.text().slice(0, 300))
   check('pane: opened there, it leaves the strip', els[0].textContent === '', els[0].textContent)
   check('pane: and stays in the pane', m.text().includes('/foreman review 7') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  check('pane: what was read is remembered', JSON.stringify(m.env.ctx.storage.get('seen', [])) === '["abcdef012345"]')
   const SDK = M['@hermes/plugin-sdk']
   const hook = SDK.useComposerSession
   delete SDK.useComposerSession
