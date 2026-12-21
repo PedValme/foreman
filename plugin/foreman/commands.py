@@ -281,12 +281,15 @@ from . import notify as _notify  # noqa: E402
 
 SUBCOMMANDS.update(_notify.SUBCOMMANDS)
 
+from . import running  # noqa: E402
+
+SUBCOMMANDS.update(running.SUBCOMMANDS)
+_AT_ONCE = ("help", "result")  # nothing to wait for: they never go through ``running``
+
 
 def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
     if gate.turned_off():
         return "Foreman: " + gate.TURNED_OFF
-    if (raw_args or "").split()[:2] != ["notify", "off"]:  # turning them off must not send the queue first
-        _flush()  # outside any hook: send what hooks queued
     try:
         parts = (raw_args or "").strip().split(None, 1)
         name = parts[0].lower() if parts else "board"
@@ -297,7 +300,19 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
         fn: Callable[..., str] = entry[0]
         keys = tuple(k for k in (session_key, session_id) if isinstance(k, str) and k)
         platform = kwargs.get("platform")
-        return fn(rest, keys, platform if isinstance(platform, str) else None)
+        platform = platform if isinstance(platform, str) else None
+
+        def work() -> str:
+            if (raw_args or "").split()[:2] != ["notify", "off"]:  # turning them off must not send the queue first
+                _flush()  # outside any hook: send what hooks queued
+            return fn(rest, keys, platform)
+
+        ctx = _board._CTX
+        if name in _AT_ONCE or not running.in_window(ctx):
+            return work()
+        chat = getattr(kwargs.get("source"), "chat_id", None)  # a local chat's own id, the one its window knows
+        sessions = list(dict.fromkeys(keys + ((chat,) if isinstance(chat, str) and chat else ())))
+        return running.run(work, name, ("/foreman " + (raw_args or "").strip()).strip(), sessions, ctx)
     except Exception as e:
         logger.warning("foreman: /foreman failed", exc_info=True)
         return "Foreman failed: %s: %s" % (type(e).__name__, _one(e, 300))

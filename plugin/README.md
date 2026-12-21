@@ -197,6 +197,7 @@ which only you can type.
 | `/foreman merge <pr> [--merge\|--rebase] [--yes]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
 | `/foreman allow [id]` | list or allow findings the agent marked |
+| `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
 
@@ -312,6 +313,22 @@ the menu but still works when typed. To pin it, then restart the gateway:
 ```
 hermes config set platforms.telegram.extra.command_menu.priority '["foreman"]'
 ```
+
+## Slow commands in Desktop
+
+Hermes Desktop draws nothing between Enter and a slash command's reply, and after 30 seconds it sends the command
+again. So in a chat open in Desktop, a `/foreman` command runs in the background of that chat:
+
+- With the panel's Desktop half on, a strip above the chat box (and the pane) shows the command from the start, with
+  the time it has taken, and then its result or its failure.
+- One that ends within 10 seconds answers in the chat as always. A review or a merge is acknowledged after 2, another
+  slow command after 10; it goes on, a notice says when it is ready, and `/foreman result` prints it.
+- The same command sent again while it runs joins the one in progress: a review is not paid for twice.
+- If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
+- Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
+  it would do and the command to type to confirm it.
+
+In a terminal and in messaging chats a command runs and asks as before.
 
 ## Desktop panel
 
@@ -460,7 +477,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   contents), `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `foreman-notify.json` (the last 30 sends, with
+  finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands that
+  went on in the background, as typed, with their output; at most 30, for a day), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
@@ -665,6 +683,13 @@ followed by the same line in another test of that file is covered by it.
 
 **The review** can miss things, and an exact quote can still back a wrong conclusion: read the findings. The
 same-model warning compares with the main model in your config, not one you switched to inside a session.
+
+## What changed in 0.2.3
+
+- **A slow command in Hermes Desktop no longer runs twice or leaves you in front of an empty chat.** Desktop gives a
+  slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
+  timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
+  `/foreman result` prints what it answered. See "Slow commands in Desktop".
 
 ## What changed in 0.2.2
 

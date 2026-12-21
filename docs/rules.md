@@ -99,6 +99,9 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     its own. A harness is named only after its own test in a real session. The check in CI never loads the
     detector from the repository it checks (a pull request could bring its own), and in the action a marked
     finding fails unless the user turns that off.
+28. **A command is never silent.** Where the host sends a slash command with a deadline (Hermes Desktop), a
+    `/foreman` command shows that it was received and is working, and then its result or its failure; it runs once
+    however often the host sends it, and one that died says so.
 
 ## Not covered
 Publishing GitHub checks from the agent, and rework metrics. Buttons on the pushed notification itself and Hermes's
