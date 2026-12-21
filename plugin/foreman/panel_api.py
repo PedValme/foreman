@@ -19,6 +19,7 @@ import json
 import os
 import re
 import stat
+import time
 from typing import Any, Optional
 
 PIPELINE_FILE = "pipeline.json"
@@ -39,6 +40,18 @@ STATION_STATUS = {
     "owner": ("pending", "approved", "rejected", "skipped"),
     "merge": ("pending", "done", "refused", "skipped"),
 }
+
+# The records of running commands (running.py): the same folder and the same silence that means "its process is gone".
+RUNNING_DIR = "running"
+STALE_SECONDS = 25.0
+SHOWN_SECONDS = 24 * 3600   # the pane keeps the day's commands
+SEEN_FILE = "panel-seen"    # touched when a window asks for the data: how a command knows the panel is on
+SEEN_SECONDS = 60.0         # the panel asks at least every 15 s
+MAX_OUTPUT = 4000
+MAX_RUN_FILES = 200
+MAX_RUN_BYTES = 512 * 1024
+MAX_COMMANDS = 10
+_RUN_FILE = re.compile(r"[0-9a-f]{12}\.json")
 
 # Tests point this at a file of their own.
 PATH_OVERRIDE: Optional[str] = None
@@ -97,6 +110,86 @@ def read_snapshot(path: Optional[str] = None) -> dict:
     except (ValueError, RecursionError):
         return empty("unreadable")
     return normalize(data)
+
+
+def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:
+    """The day's ``/foreman`` commands (``running.py`` writes one record each), the newest first: ``{"id", "command",
+    "sessions", "state", "elapsed", "headline", "output", "cut", "read"}``; ``read`` when the chat has the result. ``elapsed`` is in seconds,
+    counted here: the window may be on another machine, with another clock. Never raises."""
+    directory = directory or os.path.join(data_dir(), RUNNING_DIR)
+    now = time.time() if now is None else now
+    try:
+        names = [n for n in os.listdir(directory) if _RUN_FILE.fullmatch(n)]
+    except OSError:
+        return []
+    out = []
+    for name in names[:MAX_RUN_FILES]:
+        path = os.path.join(directory, name)
+        try:
+            st = os.stat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_RUN_BYTES:
+                continue
+            with open(path, "r", encoding="utf-8") as fh:
+                command = normalize_command(json.load(fh), name[:-5], now)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if command is not None:
+            out.append(command)
+    out.sort(key=lambda c: (c[1]["read"], -c[0]))  # what is running or unread is never crowded out
+    return [c[1] for c in sorted(out[:MAX_COMMANDS], key=lambda c: c[0], reverse=True)]
+
+
+def mark_seen(directory: Optional[str] = None) -> None:
+    """Leave the mark that a window has the panel on, at most every few seconds. Never raises."""
+    path = os.path.join(directory or os.path.join(data_dir(), RUNNING_DIR), SEEN_FILE)
+    try:
+        if time.time() - os.stat(path).st_mtime < SEEN_SECONDS / 6:
+            return
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8"):
+            pass
+    except OSError:
+        pass
+
+
+def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
+    """(when it started, the record in the shape above), or None for one that is not to be shown."""
+    if not isinstance(raw, dict) or raw.get("id") != run_id:
+        return None
+    started, beat, finished = (_moment(raw.get(k)) for k in ("started", "beat", "finished"))
+    command = text(raw.get("command"), MAX_SHORT)
+    if started is None or not command:
+        return None
+    state = raw.get("state")
+    if state == "running" and (beat is None or now - beat >= STALE_SECONDS):
+        state, finished = "interrupted", beat or started
+    if state not in ("running", "done", "failed", "interrupted"):
+        return None
+    if state != "running" and (finished is None or now - finished > SHOWN_SECONDS):
+        return None
+    lines = raw["text"].splitlines() if isinstance(raw.get("text"), str) else []
+    output = "\n".join(_UNSAFE_CHARS.sub("", line.replace("\t", "    ")).rstrip() for line in lines).strip("\n")
+    sessions = raw.get("sessions") if isinstance(raw.get("sessions"), list) else []
+    return started, {
+        "id": run_id,
+        "command": command,
+        "sessions": [s for s in sessions if isinstance(s, str) and len(s) <= MAX_TEXT][:4],
+        "state": state,
+        "elapsed": max(0, int((now if state == "running" else finished) - started)),
+        "headline": text(next((line for line in lines if line.strip()), ""), MAX_SHORT) or "",
+        "output": output[:MAX_OUTPUT],
+        "cut": len(output) > MAX_OUTPUT,
+        "read": raw.get("delivered") is True,
+    }
+
+
+def _moment(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1e11:
+        return None
+    return float(value)
 
 
 def normalize(data: Any) -> dict:

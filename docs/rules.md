@@ -26,7 +26,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
    (`/review`, `/branch`, `/diff`, `/status`, `/approve`…) are never shadowed.
 6. **UX in the chat, any surface.** `/foreman` finds the repository, shows the branch against the base, the open
    pull requests and the issue each one closes, and gives each a verdict (mergeable or blocked) with the reasons and
-   the exact line. It works the same in the terminal, Desktop and messaging. A Desktop panel is optional.
+   the exact line. It works the same in the terminal, Desktop and messaging. In Desktop
+   the panel is the permanent view of what Foreman is doing (rule 28), on whenever Hermes lets it be; nothing needs it.
 7. **Merge and reject with reasons.** A merge runs through Hermes's terminal tool after the person confirms (rule
    14; Hermes itself shows no approval prompt for it, checked in v0.23.0); a rejection leaves its reasons as a
    comment on the pull request. Never an automatic merge.
@@ -99,6 +100,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     its own. A harness is named only after its own test in a real session. The check in CI never loads the
     detector from the repository it checks (a pull request could bring its own), and in the action a marked
     finding fails unless the user turns that off.
+28. **A command is never silent.** Where the host sends a slash command with a deadline (Hermes Desktop), a
+    `/foreman` command shows that it was received and is working, and then its result or its failure; it runs once
+    however often the host sends it, and one that died says so. In Desktop the panel keeps it in view until it is
+    read, and Foreman suggests the panel where it is off.
 
 ## Not covered
 Publishing GitHub checks from the agent, and rework metrics. Buttons on the pushed notification itself and Hermes's

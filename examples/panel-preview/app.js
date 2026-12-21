@@ -57,6 +57,8 @@
   var chip = env.contributions.find(function (c) { return c.area === 'statusBar.right' })
   createRoot(document.getElementById('pane')).render(pane.render())
   createRoot(document.getElementById('chip')).render(chip.render())
+  var strip = env.contributions.find(function (c) { return c.area === 'composer.top' })
+  createRoot(document.getElementById('strip')).render(strip.render())
 
   // The chat stand-in and toasts.
   function Chat () {
@@ -125,6 +127,10 @@
   // For a mid-animation screenshot: #...&go=<step>&delay=<ms> switches to that step after the delay.
   if (params.get('go') != null) {
     setTimeout(function () { state.step = parseInt(params.get('go'), 10) || 0; show() }, parseInt(params.get('delay') || '1500', 10))
+  }
+  // #...&show=1 opens the first command's result in the pane.
+  if (params.get('show') === '1') {
+    setTimeout(function () { document.querySelector('#pane .fm-run-show').click() }, 600)
   }
   // #...&probe=1 records the first token's x position every 100 ms into <body data-probe>, to check the motion
   // with `--dump-dom` (no screenshot needed).

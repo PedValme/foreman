@@ -624,6 +624,14 @@ def candidates(keys: tuple = (), platform: Optional[str] = None) -> list:
     return out[:15]
 
 
+def _asker():
+    """Hermes's documented ``ctx.ask_choice``, or None where nobody could answer it: an older Hermes, or a command
+    that a Desktop window is waiting for (``running.may_ask``)."""
+    from . import running
+    ask = getattr(_CTX, "ask_choice", None)
+    return ask if callable(ask) and running.may_ask() else None
+
+
 def cmd_use(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
     arg = args.strip().strip('"').strip("'")
     if arg and not (arg.isdigit() and not os.path.exists(arg)):
@@ -648,7 +656,7 @@ def cmd_use(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
             return "Foreman: there is no repository number %d. Run `/foreman use` to list them." % n
         pin(options[n - 1][0], keys)
         return _pinned_message(options[n - 1][0])
-    ask = getattr(_CTX, "ask_choice", None)
+    ask = _asker()
     picked = None
     pinned_at = _same_place(current) if current else None
     if callable(ask):
@@ -1355,8 +1363,8 @@ def _prepare_pr(args: str, keys: tuple, platform: Optional[str], verb: str) -> t
 def _confirm(question: str, options: list) -> Optional[str]:
     """The value the person picked with Hermes's documented ``ctx.ask_choice``, or None when nothing can ask here
     (an older Hermes, a cron job, a chat that cannot ask) or nobody answered."""
-    ask = getattr(_CTX, "ask_choice", None)
-    if not callable(ask):
+    ask = _asker()
+    if ask is None:
         return None
     try:
         # No description: Telegram prints "<n>. <label> — <description>" above bare numbered buttons, so the

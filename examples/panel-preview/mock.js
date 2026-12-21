@@ -116,19 +116,37 @@
     return snap([failed, several().items[1], several().items[3]])
   }
 
+  // ── (7) commands: one working, one to read, the day's others (chat-1 is the preview's chat) ──────────────────────
+  function commands(step) {
+    function run(id, command, state, elapsed, output, read) {
+      return { id: id + id + id, command: command, sessions: ['chat-1'], state: state, elapsed: elapsed, read: !!read, cut: false,
+        headline: output.split('\n')[0], output: output }
+    }
+    var review = ['Foreman review of PR #12: NOTES (openrouter/qwen3-coder)',
+      '  MEDIUM src/schedule.py:41 — The DST gap is tested only for Europe', '  LOW src/schedule.py:12 — Unused import'].join('\n')
+    var list = [
+      step === 0 ? run('a1b2', '/foreman review 12', 'running', 42, '') : run('a1b2', '/foreman review 12', 'done', 68, review),
+      run('c3d4', '/foreman merge 9 --repo acme/app', 'failed', 4, 'Foreman failed: TimeoutError: gh did not answer.', step > 1),
+      run('e5f6', '/foreman', 'done', 3, 'acme/app · main\n1 pull request waiting for you', true)
+    ]
+    return Object.assign(several(), { commands: list })
+  }
+
   window.__PREVIEW_SCENARIOS__ = [
     { id: 1, name: 'Empty', steps: [snap([], 'missing')] },
     { id: 2, name: 'Blocked at the gate', steps: [blocked()] },
     { id: 3, name: 'Gate → review → bounce → owner → merged', steps: [0, 1, 2, 3, 4, 5].map(story) },
     { id: 4, name: 'Several changes', steps: [several()] },
     { id: 5, name: 'Long text, corrupt file, backend off', steps: [0, 1, 2].map(edges) },
-    { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) }
+    { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) },
+    { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) }
   ]
   // Rebuilt on demand so relative times stay fresh.
   window.__PREVIEW_STEP__ = function (scenario, step) {
     if (scenario === 3) return story(step)
     if (scenario === 5) return edges(step)
     if (scenario === 6) return realApp(step)
+    if (scenario === 7) return commands(step)
     return window.__PREVIEW_SCENARIOS__[scenario - 1].steps[step]
   }
 })()

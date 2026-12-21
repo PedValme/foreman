@@ -241,9 +241,87 @@ async function failedReviewWithoutBounce() {
   real.unmount()
 }
 
+// A slow /foreman command: the strip of its own chat shows it from the start, no other chat's does, and its result is
+// asked for in the chat it belongs to.
+async function stripShowsTheChatsCommand() {
+  reset()
+  const run = { id: 'abcdef012345', command: '/foreman review 7', sessions: ['key', 'chat-1'], state: 'running', elapsed: 61, headline: '' }
+  let commands = []
+  const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands })))
+  const React = M.react
+  const strip = m.env.contributions.find(c => c.area === 'composer.top')
+  const els = ['chat-1', 'chat-2'].map(sessionId => {
+    const el = w.document.createElement('div')
+    w.document.body.append(el)
+    createRoot(el, { onUncaughtError: e => uncaught.push(String(e && e.message)) }).render(
+      React.createElement(S.ComposerSession.Provider, { value: { sessionId, storedSessionId: null } }, strip.render()))
+    return el
+  })
+  await sleep(80)
+  check('strip: nothing to show, nothing drawn', els.every(el => el.textContent === ''))
+  commands = [run]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  check('strip: running with its time', /\/foreman review 7working…1:0[1-3]/.test(els[0].textContent), els[0].textContent)
+  check('strip: only in its own chat', els[1].textContent === '', els[1].textContent)
+  check('strip: the pane shows it too', m.text().includes('/foreman review 7'), m.text().slice(0, 200))
+  commands = [Object.assign({}, run, { state: 'done', elapsed: 75, headline: 'Foreman review: NOTES <b>' })]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  check('strip: the result', els[0].textContent.includes('finished1:15Foreman review: NOTES <b>'), els[0].textContent)
+  check('strip: the chip counts it', m.chipEl.textContent.includes('1 to read'), m.chipEl.textContent)
+  let sent = null
+  host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
+  els[0].querySelector('button').click()
+  await sleep(30)
+  check('strip: asks in its own chat', JSON.stringify(sent) === '["chat-1","/foreman result abcdef012345"]', JSON.stringify(sent))
+  commands = [Object.assign({}, commands[0], { output: 'line one\n  <i>two</i>', cut: true })]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  m.buttons('Show')[0].click()
+  await sleep(50)
+  check('pane: the whole result, as text', m.text().includes('line one\n  <i>two</i>') && m.text().includes('Cut here'), m.text().slice(0, 300))
+  check('pane: opened there, it leaves the strip', els[0].textContent === '', els[0].textContent)
+  check('pane: and stays in the pane', m.text().includes('/foreman review 7') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  check('pane: what was read is remembered', JSON.stringify(m.env.ctx.storage.get('seen', [])) === '["abcdef012345"]')
+  const SDK = M['@hermes/plugin-sdk']
+  const hook = SDK.useComposerSession
+  delete SDK.useComposerSession
+  const older = mount(() => Promise.resolve(Object.assign(snap([item(6)]), { commands })))
+  await sleep(80)
+  check('strip: an older desktop keeps the pane, without the strip', older.text().includes('Change 6') &&
+    !older.env.contributions.some(c => c.area === 'composer.top'), older.text().slice(0, 200))
+  older.unmount()
+  SDK.useComposerSession = hook
+  commands = [{ id: '"><script>', command: '/x', state: 'running' }, null, { id: run.id, state: 'done' }]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  check('strip: a malformed record draws nothing', els[0].textContent === '', els[0].textContent)
+  m.unmount()
+}
+
+// The panel comes forward by itself once, the first time it is on, and never again.
+async function comesForwardOnce() {
+  reset()
+  let revealed = 0
+  host.revealPane = () => { revealed += 1 }
+  const m = mount(() => Promise.resolve(snap([])))
+  await sleep(500)
+  check('first time: comes forward', revealed === 1, String(revealed))
+  const store = m.env.ctx.storage
+  m.unmount()
+  const env = S.createContext(() => Promise.resolve(snap([])))
+  env.ctx.storage = store
+  plugin.register(env.ctx)
+  await sleep(500)
+  check('next time: the layout is the person\'s', revealed === 1, String(revealed))
+  env.dispose()
+  reset()
+}
+
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce]) {
     try {
       await run()
     } catch (err) {

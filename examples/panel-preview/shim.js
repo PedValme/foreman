@@ -63,11 +63,16 @@
     undismissPane: function (id) { preview.undismissed.push(id) }
   }
 
+  // The chat a composer.top contribution sits above; the real one answers for its own chat.
+  var ComposerSession = React.createContext({ sessionId: 'chat-1', storedSessionId: 'chat-1' })
+
   M['@hermes/plugin-sdk'] = {
     atom: atom,
     useValue: useValue,
     Button: Button,
     host: host,
+    COMPOSER_AREAS: { top: 'composer.top' },
+    useComposerSession: function () { return React.useContext(ComposerSession) },
     PANES_AREA: 'panes',
     PALETTE_AREA: 'palette',
     STATUSBAR_AREAS: { left: 'statusBar.left', right: 'statusBar.right' }
@@ -115,5 +120,5 @@
     }
   }
 
-  window.__PREVIEW_SDK__ = { preview: preview, createContext: createContext, useValue: useValue, atom: atom }
+  window.__PREVIEW_SDK__ = { preview: preview, createContext: createContext, ComposerSession: ComposerSession, useValue: useValue, atom: atom }
 })()

@@ -2540,7 +2540,7 @@ def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optiona
 STORE_FILES = (grants.GRANTS_FILE, "foreman-board.json", "foreman-notify.json")
 # Store entries whose names are common elsewhere (a CI "pipeline.json"): guarded only inside Foreman's data directory,
 # so the agent cannot write fake "waiting for you" cards, and a repository's own pipeline.json stays usable.
-STORE_DIRS = ("outbox", "reviews", "notify", "pipeline.json", "pipeline-meta.json")
+STORE_DIRS = ("outbox", "reviews", "notify", "running", "pipeline.json", "pipeline-meta.json")
 _STORE_DIR_TEXT = re.compile(r"(?:plugin-data/foreman|\.foreman)/(?:%s)(?:/|$|[\s\"'])"
                              % "|".join(re.escape(d) for d in STORE_DIRS))
 # Foreman's own commands that name the store (/foreman reject's `gh pr comment --body-file <outbox file>`, a

@@ -21,6 +21,12 @@ class DesktopPanelFileCase(unittest.TestCase):
         self.assertTrue(modules)
         self.assertLessEqual(set(modules), {"@hermes/plugin-sdk", "react", "react/jsx-runtime"})
 
+    def test_what_an_older_desktop_lacks_is_not_imported_by_name(self):
+        """A named import the host does not export is a syntax error: the pane and the chip would go with it."""
+        named = re.search(r"^import \{([^}]*)\} from '@hermes/plugin-sdk'", source(), re.MULTILINE).group(1)
+        self.assertEqual({n.strip() for n in named.split(",")}, {"atom", "Button", "host", "PALETTE_AREA", "PANES_AREA",
+                                                                 "STATUSBAR_AREAS", "useValue"})
+
     def test_no_html_injection_network_or_dynamic_code(self):
         text = source()
         for pattern in (r"dangerouslySetInnerHTML", r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML",

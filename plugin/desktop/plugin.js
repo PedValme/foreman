@@ -1,5 +1,6 @@
 // Foreman: the Desktop half. A pane that shows each change on Foreman's line, Gate -> Review -> Owner -> Merge, with
-// a token at the station where the change is now, plus a status-bar chip ("Foreman · 2 waiting for you").
+// a token at the station where the change is now, plus a status-bar chip ("Foreman · 2 waiting for you") and a strip
+// above the chat box that shows the /foreman command this chat is waiting for, from Enter to its result.
 //
 // Disk plugin, loaded uncompiled: only @hermes/plugin-sdk, react and react/jsx-runtime resolve, so there is no JSX
 // and no build step; this file is the source.
@@ -18,6 +19,8 @@
 // contributions render inside their own error boundary (a bad snapshot shows a small "reload" card, never a throw into
 // the app), a failing REST call keeps the last answer on screen ("reconnecting…"), and nothing writes after dispose.
 import { atom, Button, host, PALETTE_AREA, PANES_AREA, STATUSBAR_AREAS, useValue } from '@hermes/plugin-sdk'
+// What an older Desktop may lack is read from here: importing a name it does not export would lose the whole panel.
+import * as sdk from '@hermes/plugin-sdk'
 import { Component, useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -237,10 +240,35 @@ function notify(message) {
   safe(() => host.notify({ kind: 'info', title: 'Foreman', message }), null)
 }
 
+// ─── commands under way: what a chat is waiting for ───────────────────────────────────────────────────────────────
+
+const RUN_ID = /^[0-9a-f]{12}$/
+const RUN_WORDS = { done: 'finished', failed: 'failed', interrupted: 'interrupted' }
+
+// The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
+// opened or dismissed it in this window; until then it stays above the chat box.
+const $seen = atom([])
+const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
+
+function runsOf(state, seen = []) {
+  const list = state.snapshot && Array.isArray(state.snapshot.commands) ? state.snapshot.commands : []
+  return list
+    .filter(r => r && typeof r === 'object' && RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
+    .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
+      read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
+      elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
+      sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
+}
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
 // Put the command where the person can send it, and never move them anywhere: host.composer answers only for a chat
 // box that is on screen (it never navigates), so when none is (a page such as Capabilities fills the main area) a
 // command that runs goes to the clipboard with a toast; a command to finish by hand goes into the chat box draft.
-async function sendCommand(ctx, action) {
+async function sendCommand(ctx, action, sessionId = null) {
   const composer = safe(() => host.composer, null)
   const call = async (name, ...args) => {
     try {
@@ -254,7 +282,7 @@ async function sendCommand(ctx, action) {
   if (now - (recentClicks.get(action.command) || 0) < REPEAT_MS) return
   recentClicks.set(action.command, now)
   if (action.mode === 'submit') {
-    if ((await call('submit', null, action.command)) === true) return
+    if ((await call('submit', sessionId, action.command)) === true) return
     // No chat box on screen. The draft door could land in a chat kept hidden behind the page, so the clipboard.
   } else {
     const draft = await call('getDraft', null)
@@ -312,13 +340,13 @@ function startData(ctx, store) {
         const key = JSON.stringify(snapshot)
         if (key !== last || store.get().phase !== 'ready' || store.get().error) {
           last = key
-          put({ phase: 'ready', snapshot: snapshot && Array.isArray(snapshot.items) ? snapshot : { items: [] }, error: null })
+          put({ phase: 'ready', snapshot: snapshot && Array.isArray(snapshot.items) ? snapshot : { items: [] }, error: null, at: Date.now() })
         }
       } catch (err) {
         // A profile or connection switch, a gateway restart, a 401 while a grant is re-minted: keep the last answer
         // on screen ("reconnecting…") and let the next poll recover.
         const prev = store.get()
-        put({ phase: prev.snapshot ? 'ready' : 'error', snapshot: prev.snapshot, error: describeError(err) })
+        put({ phase: prev.snapshot ? 'ready' : 'error', snapshot: prev.snapshot, error: describeError(err), at: prev.at })
       } finally {
         inflight = null
       }
@@ -625,6 +653,9 @@ function Panel({ ctx, store, refresh }) {
     body = h('div', { className: 'fm-list' }, children)
   }
   const ready = state.phase === 'ready'
+  const seen = useValue($seen)
+  const all = runsOf(state, seen)
+  const runs = [...all.filter(r => !r.read), ...all.filter(r => r.read)]
   const tally = [['owner', 'waiting for you'], ['blocked', 'blocked'], ['moving', 'on the line'], ['done', 'done']]
     .filter(([k]) => counts[k]).map(([k, word]) => ({ k, text: `${counts[k]} ${word}` }))
   return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
@@ -635,7 +666,50 @@ function Panel({ ctx, store, refresh }) {
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null),
       h('ul', { className: 'fm-counts', 'aria-live': 'polite', 'aria-label': ready ? summaryText(counts) || 'Nothing on the line' : 'Loading' },
         ready ? tally.map(t => h('li', { key: t.k, className: 'fm-count', 'data-tone': t.k === 'done' ? 'merged' : t.k }, t.text)) : null)),
-    h('div', { className: 'fm-scroll' }, body))
+    h('div', { className: 'fm-scroll' },
+      runs.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
+        h('h2', { className: 'fm-group-label' }, 'Commands'),
+        runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null,
+      body))
+}
+
+// One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
+// may not be this machine's); between two answers this one only adds the time since the last.
+function Run({ ctx, run, at, sessionId, pane }) {
+  const [open, setOpen] = useState(false)
+  const now = useNow(1000)
+  const running = run.state === 'running'
+  const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))
+  const read = { command: `/foreman result ${run.id}`, mode: 'submit' }
+  const row = h('div', { className: 'fm-run', 'data-state': run.state, 'data-read': run.read ? 'true' : 'false' },
+    h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
+    h('span', { className: 'fm-run-command', title: run.command }, run.command),
+    h('span', { className: 'fm-run-word', role: 'status' }, running ? 'working…' : RUN_WORDS[run.state]),
+    h('span', { className: 'fm-run-time' }, time),
+    running ? null : h('span', { className: 'fm-run-text', title: run.headline }, run.headline),
+    running ? null : pane
+      ? h('button', { type: 'button', className: 'fm-run-show', 'aria-expanded': open,
+        onClick: () => { setOpen(!open); markSeen(run.id) } }, open ? 'Hide' : 'Show')
+      : h('button', { type: 'button', className: 'fm-run-show', title: read.command,
+        onClick: () => void sendCommand(ctx, read, sessionId) }, 'Show in chat'),
+    running || pane ? null : h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: 'Dismiss (the pane keeps it)',
+      'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×'))
+  if (!pane || running || !open) return row
+  return h('div', { className: 'fm-run-item' }, row,
+    h('pre', { className: 'fm-run-output', tabIndex: 0 }, run.output || 'No output: the command did not finish.'),
+    run.cut ? h('p', { className: 'fm-note' }, `Cut here; ${read.command} prints all of it in a chat.`) : null)
+}
+
+// Above a chat box (composer.top), for that chat only: tiled chats each get their own.
+function Strip({ ctx, store }) {
+  const state = useValue(store)
+  const session = sdk.useComposerSession() || {}
+  const ids = [session.sessionId, session.storedSessionId].filter(id => typeof id === 'string' && id)
+  const seen = useValue($seen)
+  const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => ids.includes(s))).slice(0, 3)
+  if (!runs.length) return null
+  return h('div', { className: 'fm-strip', role: 'group', 'aria-label': 'Foreman' },
+    runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: session.sessionId || session.storedSessionId })))
 }
 
 function Chip({ ctx, store }) {
@@ -643,7 +717,11 @@ function Chip({ ctx, store }) {
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
   const c = countsOf(items)
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
-  const text = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const runs = runsOf(state, useValue($seen))
+  const working = runs.filter(r => r.state === 'running').length
+  const unread = runs.filter(r => r.state !== 'running' && !r.read).length
+  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const text = [working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
     title: text ? `Foreman: ${text}` : 'Foreman: nothing on the line', 'aria-label': text ? `Foreman: ${text}. Show the line.` : 'Foreman. Show the line.' },
   h('span', { className: 'fm-chip-dot', 'aria-hidden': true }),
@@ -669,6 +747,7 @@ class Guard extends Component {
 
   render() {
     if (!this.state.failed) return this.props.children
+    if (this.props.quiet) return null // the strip: nothing above the chat box rather than a card in its way
     const reload = () => this.setState({ failed: false })
     if (this.props.chip) {
       return h('button', { type: 'button', className: 'fm-chip', 'data-tone': 'idle', onClick: reload,
@@ -686,7 +765,7 @@ class Guard extends Component {
 // ─── styles: theme variables only, so every theme and both modes repaint it ───────────────────────────────────────
 
 const CSS = `
-.fm,.fm-chip{--fm-ok:var(--ui-green);--fm-bad:var(--ui-red);--fm-warn:var(--ui-yellow);--fm-err:var(--ui-orange);--fm-act:var(--ui-accent)}
+.fm,.fm-chip,.fm-strip{--fm-ok:var(--ui-green);--fm-bad:var(--ui-red);--fm-warn:var(--ui-yellow);--fm-err:var(--ui-orange);--fm-act:var(--ui-accent)}
 .fm{container-type:inline-size;display:flex;flex-direction:column;height:100%;min-height:0;color:var(--ui-text-secondary);font-size:12px;line-height:1.45}
 .fm *{box-sizing:border-box}
 .fm [data-tone=owner],.fm-chip[data-tone=owner],.fm [data-tone=moving],.fm-chip[data-tone=moving]{--fm-tone:var(--fm-act)}
@@ -786,6 +865,25 @@ const CSS = `
 .fm-chip-dot{width:6px;height:6px;border-radius:50%;background:var(--fm-tone,var(--ui-text-quaternary))}
 .fm-chip[data-tone=owner] .fm-chip-text{color:var(--ui-text-secondary)}
 .fm-chip[data-tone=owner] .fm-chip-dot{animation:fm-blink 2.2s ease-in-out infinite}
+.fm-strip{display:flex;flex-direction:column;gap:4px;padding:4px 10px;font-size:12px;line-height:1.45;color:var(--ui-text-secondary)}
+.fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
+.fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
+.fm-run[data-state=done]{--fm-c:var(--fm-ok)}
+.fm-run[data-state=failed]{--fm-c:var(--fm-bad)}
+.fm-run[data-state=interrupted]{--fm-c:var(--fm-warn)}
+.fm-run-dot{flex-shrink:0;width:7px;height:7px;border-radius:50%;background:var(--fm-c)}
+.fm-run[data-state=running] .fm-run-dot{animation:fm-blink 1.4s ease-in-out infinite}
+.fm-run-command{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;color:var(--ui-text-primary)}
+.fm-run-word{flex-shrink:0}
+.fm-run-time{flex-shrink:0;font-variant-numeric:tabular-nums;color:var(--ui-text-tertiary)}
+.fm-run-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text-tertiary)}
+.fm-run-show{flex-shrink:0;margin-left:auto;padding:1px 8px;border:1px solid var(--ui-stroke-secondary);border-radius:6px;background:none;font:inherit;font-size:11px;color:var(--ui-text-primary);cursor:pointer}
+.fm-run-text+.fm-run-show{margin-left:0}
+.fm-run-close{border-color:transparent;color:var(--ui-text-tertiary)}
+.fm-run[data-read=true]{opacity:.72}
+.fm-run-output{max-height:320px;overflow:auto;margin:6px 0 0;padding:8px 10px;border:1px solid var(--ui-stroke-tertiary);border-radius:6px;background:var(--ui-bg-quinary);font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ui-text-secondary)}
+.fm-run-show:hover{background:var(--ui-control-hover-background)}
+.fm-run-show:focus-visible{outline:2px solid var(--ui-accent);outline-offset:2px}
 @keyframes fm-enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes fm-pop{0%{transform:scale(.92);opacity:.4}60%{transform:scale(1.04);opacity:1}100%{transform:none}}
 @keyframes fm-pulse{0%{transform:scale(.82);opacity:.6}100%{transform:scale(1.32);opacity:0}}
@@ -798,7 +896,7 @@ const CSS = `
   .fm-line{width:min(100%,620px);margin-left:auto;margin-right:auto}
 }
 .fm[data-motion=reduce] *,.fm[data-motion=reduce] *::after{animation:none!important;transition:none!important}
-@media (prefers-reduced-motion: reduce){.fm *,.fm *::after,.fm-chip *{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion: reduce){.fm *,.fm *::after,.fm-chip *,.fm-strip *{animation:none!important;transition:none!important}}
 `
 
 // ─── registration ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -822,6 +920,12 @@ export default {
       ctx.onDispose(() => style.remove())
     }, null)
 
+    safe(() => { // what was read or dismissed stays so after a reload
+      const kept = ctx.storage.get('seen', [])
+      $seen.set(Array.isArray(kept) ? kept.filter(id => RUN_ID.test(str(id))) : [])
+      ctx.onDispose($seen.listen(ids => safe(() => ctx.storage.set('seen', ids), null)))
+    }, null)
+
     const store = atom({ phase: 'loading', snapshot: null, error: null })
     let refreshNow = () => Promise.resolve()
     const refresh = () => refreshNow()
@@ -834,6 +938,11 @@ export default {
         data: { placement: 'right', width: '380px' },
         render: () => jsx(Guard, { children: jsx(Panel, { ctx, store, refresh }) })
       },
+      ...(sdk.COMPOSER_AREAS && sdk.COMPOSER_AREAS.top && typeof sdk.useComposerSession === 'function' ? [{
+        id: 'strip',
+        area: sdk.COMPOSER_AREAS.top,
+        render: () => jsx(Guard, { quiet: true, children: jsx(Strip, { ctx, store }) })
+      }] : []),
       {
         id: 'chip',
         area: STATUSBAR_AREAS.right,
@@ -855,5 +964,15 @@ export default {
 
     const run = safe(() => startData(ctx, store), null)
     if (typeof run === 'function') refreshNow = run
+
+    // The first time the panel is on, it comes forward once: turning it on is asking to see it. After that the person's
+    // layout is theirs.
+    safe(() => {
+      if (ctx.storage.get('shown', false) === true || typeof host.revealPane !== 'function') return
+      ctx.setTimeout(() => {
+        ctx.storage.set('shown', true)
+        safe(() => host.revealPane(PANE_KEY), null)
+      }, 400)
+    }, null)
   }
 }

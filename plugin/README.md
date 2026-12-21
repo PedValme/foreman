@@ -90,8 +90,10 @@ board shows local branches only.
 - **Turning it off** (Capabilities → Plugins, or `hermes plugins disable foreman`) takes effect at once: Foreman
   reads the switch on every command it watches and then blocks nothing and runs no review. A running Hermes gateway
   keeps a turned-off plugin's `/foreman` command listed until it restarts; meanwhile it answers that Foreman is off.
-- **Desktop panel (optional).** In Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
-  **Desktop** column (a plugin's Desktop half ships switched off; click **Rescan** if the row does not show it). The
+- **Desktop panel: keep it on.** It is where you see what every command is doing, and its result, while you work on
+  something else. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
+  terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
+  **Desktop** column (click **Rescan** if the row does not show it). The
   **Foreman** pane joins the right side as a tab; click the status-bar chip **Foreman · …** (or **Ctrl/⌘ K → Foreman:
   show the line**) to bring it forward. If the pane does not appear, reload the app and switch the **Desktop** column
   off and on again.
@@ -197,6 +199,7 @@ which only you can type.
 | `/foreman merge <pr> [--merge\|--rebase] [--yes]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
 | `/foreman allow [id]` | list or allow findings the agent marked |
+| `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
 
@@ -312,6 +315,27 @@ the menu but still works when typed. To pin it, then restart the gateway:
 ```
 hermes config set platforms.telegram.extra.command_menu.priority '["foreman"]'
 ```
+
+## Slow commands in Desktop
+
+Hermes Desktop draws nothing between Enter and a slash command's reply, and after 30 seconds it sends the command
+again. So in a chat open in Desktop, a `/foreman` command runs in the background of that chat:
+
+- With the panel on, a strip above the chat box shows the command from the start, with the time it has taken, and then
+  its result or its failure until you read or dismiss it. The pane keeps the day's commands, each with its result, and
+  the status-bar chip counts the ones working and the ones to read. With the panel off, Foreman suggests turning it on.
+- One that ends within 10 seconds answers in the chat as always. A review or a merge is acknowledged after 2, another
+  slow command after 10; it goes on, a notice says when it is ready, and `/foreman result` prints it.
+- The same command sent again while it runs joins the one in progress: a review is not paid for twice.
+- If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
+- Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
+  it would do and the command to type to confirm it.
+
+In a terminal and in messaging chats a command runs and asks as before, a messaging chat you also have open in
+Desktop included. A terminal session that is open in Desktop at the same time follows the rules above. With Hermes's
+`plugins.isolation: host`, a command that went on in the background loses its chat once it was acknowledged: its
+result is kept for `/foreman result`, but the notice may not arrive and a merge or a comment may be refused. The strip
+needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 ## Desktop panel
 
@@ -460,7 +484,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   contents), `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `foreman-notify.json` (the last 30 sends, with
+  finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands,
+  as typed, with their output; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
@@ -665,6 +690,13 @@ followed by the same line in another test of that file is covered by it.
 
 **The review** can miss things, and an exact quote can still back a wrong conclusion: read the findings. The
 same-model warning compares with the main model in your config, not one you switched to inside a session.
+
+## What changed in 0.2.3
+
+- **A slow command in Hermes Desktop no longer runs twice or leaves you in front of an empty chat.** Desktop gives a
+  slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
+  timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
+  `/foreman result` prints what it answered. See "Slow commands in Desktop".
 
 ## What changed in 0.2.2
 

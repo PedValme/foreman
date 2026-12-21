@@ -1,0 +1,316 @@
+"""A ``/foreman`` command typed in Hermes Desktop, from Enter to its result.
+
+Desktop draws nothing between Enter and a slash command's reply, gives the call 30 seconds, and then sends the same
+command a second time through another method (seen on Hermes v1.0.8). A review or a merge takes longer than that: it
+ran twice while the person saw nothing, and then an error, although both runs had finished. So there:
+
+- The command runs in its own thread, with the session's context, and its record (``running/<id>.json`` in Foreman's
+  data directory) is written before it starts: Desktop's strip and pane show it at once, with the time it has taken.
+- A command that ends within ``grace`` answers in the chat as always, and the pane keeps it for the day. One that does not is acknowledged there, well
+  before the 30 seconds, and goes on; its result waits in the record, a notice says it is ready, and
+  ``/foreman result`` prints it.
+- The same command sent again by the same chat while it runs joins the run in progress.
+- A command that dies says so: an exception is a failure with its text, and a run whose process stopped beating
+  (a restart, a crash) reads as interrupted.
+
+A question (``ctx.ask_choice``) cannot be answered inside a Desktop command, so none is asked there (``may_ask``) and
+the command says what to type instead. Terminals and messaging chats have no such deadline: a command there runs as
+it always did, in the call itself.
+"""
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
+import uuid
+from typing import Any, Callable, Optional
+
+from . import detector, grants
+
+logger = logging.getLogger(__name__)
+
+RUNNING_DIR = "running"
+GRACE_SECONDS = 10.0        # a command that reads git or GitHub usually answers in the chat within this
+SLOW_GRACE_SECONDS = 2.0    # one that asks a model never does: acknowledged at once
+SLOW = ("review", "merge")
+BEAT_SECONDS = 5.0
+STALE_SECONDS = 25.0        # no beat for this long: the process that ran it is gone (panel_api says the same)
+KEEP_SECONDS = 24 * 3600
+MAX_RECORDS = 30
+MAX_RESULT = 40000
+# The clients that send a slash command with a deadline (gateway/session_client.py CLIENT_KINDS, minus the terminal).
+WINDOW_KINDS = ("desktop", "webapp", "mobile")
+_ID = re.compile(r"[0-9a-f]{12}")
+
+_lock = threading.Lock()
+_jobs: dict = {}
+_ASKING: contextvars.ContextVar = contextvars.ContextVar("foreman_may_ask", default=True)
+
+
+def may_ask() -> bool:
+    """Whether the person can answer a question asked from inside the running command."""
+    return bool(_ASKING.get())
+
+
+def in_window(ctx: Any, platform: Optional[str]) -> bool:
+    """Whether a window with a deadline (Desktop) is attached to the calling chat. False when Hermes cannot say, and
+    in a messaging chat, also one that is open in Desktop too: Hermes says who is attached, not who typed, and there
+    the person may be on the phone, with buttons to answer and no strip to look at."""
+    if platform != "local":
+        return False
+    viewers = getattr(ctx, "session_viewers", None)
+    if not callable(viewers):
+        return False
+    try:
+        return any(isinstance(v, dict) and v.get("kind") in WINDOW_KINDS for v in viewers() or [])
+    except Exception:
+        logger.debug("foreman: cannot read the session's viewers", exc_info=True)
+        return False
+
+
+# ─── Records ─────────────────────────────────────────────────────────────────
+
+def _dir() -> str:
+    path = os.path.join(grants.store_dir(), RUNNING_DIR)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _patiently(step: Callable[[], None]) -> None:
+    """Windows refuses to replace or delete a file while the panel reads it: a moment later it does not."""
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.4):
+        try:
+            return step()
+        except PermissionError:
+            time.sleep(wait)
+    step()
+
+
+def _save(record: dict) -> None:
+    """Never raises: a record that cannot be kept must not stop the command it is about."""
+    try:
+        where = _dir()
+        fd, tmp = tempfile.mkstemp(prefix=".run-", dir=where)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(record, fh)
+            _patiently(lambda: os.replace(tmp, os.path.join(where, record["id"] + ".json")))
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    except Exception:
+        logger.warning("foreman: cannot record a running command", exc_info=True)
+
+
+def _drop(run_id: str) -> None:
+    try:
+        path = os.path.join(_dir(), run_id + ".json")
+        _patiently(lambda: os.unlink(path))
+    except OSError:
+        pass
+
+
+def _changed() -> None:
+    from . import panel_api
+    panel_api.notify_changed()
+
+
+def state_of(record: dict, now: Optional[float] = None) -> str:
+    """running, done, failed or interrupted."""
+    state = record.get("state")
+    if state != "running":
+        return state if state in ("done", "failed") else "interrupted"
+    beat = record.get("beat")
+    fresh = isinstance(beat, (int, float)) and (time.time() if now is None else now) - beat < STALE_SECONDS
+    return "running" if fresh else "interrupted"
+
+
+def records() -> list:
+    """Every readable record, the newest first. Old ones are deleted, and any past ``MAX_RECORDS``: what the chat
+    already has goes first, never a result still to be read while there is one that was."""
+    out = []
+    try:
+        where = _dir()
+        names = [n for n in os.listdir(where) if n.endswith(".json") and _ID.fullmatch(n[:-5])]
+    except OSError:
+        return out
+    for name in names:
+        try:
+            with open(os.path.join(where, name), "r", encoding="utf-8") as fh:
+                record = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("id") == name[:-5] and isinstance(record.get("started"), (int, float)):
+            out.append(record)
+    out.sort(key=lambda r: r["started"], reverse=True)
+    now = time.time()
+    kept = []
+    for record in sorted(out, key=lambda r: bool(r.get("delivered"))):  # stable: each half stays newest first
+        over = len(kept) >= MAX_RECORDS or now - record["started"] > KEEP_SECONDS
+        if over and state_of(record, now) != "running":
+            _drop(record["id"])
+        else:
+            kept.append(record)
+    kept.sort(key=lambda r: r["started"], reverse=True)
+    return kept
+
+
+# ─── One run ─────────────────────────────────────────────────────────────────
+
+class _Job:
+    def __init__(self, key: Optional[tuple], command: str, sessions: list):
+        self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
+        now = time.time()
+        self.record = {"id": uuid.uuid4().hex[:12], "command": command, "sessions": sessions, "state": "running",
+                       "started": now, "beat": now, "finished": None, "text": "", "background": False, "delivered": False}
+
+
+def _beat(job: _Job) -> None:
+    while not job.done.wait(BEAT_SECONDS):
+        with _lock:  # never after the end: a late beat must not write "running" over the result
+            if not job.done.is_set():
+                job.record["beat"] = time.time()
+                _save(job.record)
+
+
+def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
+    _ASKING.set(False)  # this thread's own copy of the context
+    try:
+        text, state = work(), "done"
+    except BaseException as e:  # the thread's last word: nothing else would ever tell the person
+        logger.warning("foreman: /foreman failed", exc_info=True)
+        text, state = "Foreman failed: %s: %s" % (type(e).__name__, detector.one_line(e, 300)), "failed"
+    with _lock:
+        job.text = text
+        job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
+        late = job.acknowledged
+        if late:
+            _save(job.record)
+        job.done.set()
+    if not late:
+        return  # the call is still waiting: it answers in the chat and saves the record
+    _changed()
+    post = getattr(ctx, "post_message", None)
+    if callable(post):
+        try:
+            sent = post("Foreman: `%s` %s: %s `/foreman result` prints it in the chat." % (
+                job.record["command"], "finished" if state == "done" else "failed", headline(text)))
+            if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
+                logger.warning("foreman: the notice that a command finished was refused: %s",
+                               detector.one_line(getattr(sent, "error", ""), 200))
+        except Exception:
+            logger.warning("foreman: cannot say that a command finished", exc_info=True)
+
+
+def headline(text: str) -> str:
+    """The first line that says something, as one line that ends like a sentence."""
+    first = next((line for line in (text or "").splitlines() if line.strip()), "no output")
+    first = detector.one_line(first, 160)
+    return first if first[-1:] in ".!?" else first + "."
+
+
+def _took(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return "%d s" % seconds if seconds < 60 else "%d min %d s" % divmod(seconds, 60)
+
+
+PANEL_OFF = ("Foreman's panel is off in this Desktop. Keep it on to see what every command is doing, and its result, while "
+             "you work on something else: Capabilities → Plugins → Foreman → Desktop.")
+
+
+def panel_on() -> bool:
+    """Whether some Desktop window has Foreman's panel on: it asks for its data every few seconds, and the route it
+    asks leaves a mark (``panel_api.mark_seen``)."""
+    from . import panel_api
+    try:
+        return time.time() - os.stat(os.path.join(_dir(), panel_api.SEEN_FILE)).st_mtime < panel_api.SEEN_SECONDS
+    except OSError:
+        return False
+
+
+def _acknowledge(record: dict) -> str:
+    age = time.time() - record["started"]
+    since = "started" if age < SLOW_GRACE_SECONDS + 1 else "still running, %s so far" % _took(age)
+    if panel_on():
+        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay in Foreman's pane until you "
+                "read them. `/foreman result` prints it here." % (record["command"], since))
+    return ("Foreman: `%s` %s. You can keep working: a notice says when it is ready, and `/foreman result` prints it "
+            "here.\n%s" % (record["command"], since, PANEL_OFF))
+
+
+def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
+        grace: Optional[float] = None) -> str:
+    """Run ``work`` as described above and return what the chat shows now: its text, or the acknowledgement."""
+    if grace is None:
+        grace = SLOW_GRACE_SECONDS if name in SLOW else GRACE_SECONDS
+    shown = detector.one_line(command, 160)
+    key = (sessions[0], " ".join(command.split())) if sessions else None  # no session, nothing to join on
+    earlier = records()
+    with _lock:
+        for k in [k for k, j in _jobs.items() if j.done.is_set()]:
+            del _jobs[k]
+        job = _jobs.get(key) if key else None
+        if job is None:
+            # A run this module does not hold: the plugin was reloaded while its thread went on.
+            other = next((r for r in earlier if key and r.get("sessions") and r["sessions"][0] == key[0]
+                          and r.get("command") == shown and state_of(r) == "running"), None)
+            if other is not None:
+                return _acknowledge(other)
+            job = _Job(key, shown, sessions)
+            _jobs[key or job.record["id"]] = job
+            _save(job.record)
+            fresh = True
+        else:
+            fresh = False
+    if fresh:
+        _changed()
+        threading.Thread(target=contextvars.copy_context().run, args=(_work, job, work, ctx),
+                         name="foreman-" + name, daemon=True).start()
+        # Its own copy too: Hermes keeps the profile, and so the folder of the record, in the context.
+        threading.Thread(target=contextvars.copy_context().run, args=(_beat, job), name="foreman-beat", daemon=True).start()
+    job.done.wait(grace)
+    with _lock:
+        if not job.done.is_set():
+            job.acknowledged = job.record["background"] = True
+            _save(job.record)
+            return _acknowledge(job.record)
+        job.record["delivered"] = True  # the chat has it; the pane keeps it with the day's others
+        _save(job.record)
+    _changed()
+    return job.text
+
+
+# ─── /foreman result ─────────────────────────────────────────────────────────
+
+def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
+    wanted = (args or "").strip().lower()
+    if wanted and not _ID.fullmatch(wanted):
+        return "Usage: /foreman result   (the last command of this chat that went on in the background)"
+    if wanted:
+        found = [r for r in records() if r["id"] == wanted]
+    else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
+        found = [r for r in records() if r.get("background") and any(k in (r.get("sessions") or []) for k in keys)]
+        found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
+    if not found:
+        return "Foreman: no command of this chat went on in the background in the last 24 hours."
+    record = found[0]
+    state, command = state_of(record), detector.one_line(record.get("command"), 160)
+    if state == "running":
+        return "Foreman: `%s` is still running, %s so far." % (command, _took(time.time() - record["started"]))
+    if not record.get("delivered"):
+        record["delivered"] = True
+        _save(record)
+        _changed()
+    if state == "interrupted":
+        return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "
+                "If it writes to GitHub (merge, reject), look at the pull request first; then type it again." % command)
+    return "Result of `%s` (%s):\n%s" % (command, _took((record.get("finished") or record["started"]) - record["started"]),
+                                         str(record.get("text") or ""))
+
+
+SUBCOMMANDS = {"result": (cmd_result, "the result of this chat's last command that went on in the background")}
