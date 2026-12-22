@@ -333,7 +333,7 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
 
         ctx = _board._CTX
         if name in _AT_ONCE or not running.in_window(ctx, platform):
-            out = work()
+            out = running.in_place(work, ("/foreman " + (raw_args or "").strip()).strip(), list(keys), ctx, platform)
             if isinstance(out, running.Choice):
                 running.keep_choice(out, list(keys))
             return out

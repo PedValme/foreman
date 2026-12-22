@@ -44,8 +44,10 @@ KEEP_SECONDS = 24 * 3600
 CHOICE_SECONDS = 30 * 60    # a question about the repository can be answered this long (panel_api says the same)
 MAX_RECORDS = 30
 MAX_RESULT = 40000
-# The clients that send a slash command with a deadline (gateway/session_client.py CLIENT_KINDS, minus the terminal).
-WINDOW_KINDS = ("desktop", "webapp", "mobile")
+# The clients that send a slash command with a deadline (of gateway/session_client.py CLIENT_KINDS). Not the terminal,
+# nor Hermes Mobile: seen on its 1.0 for iOS, a command of 70 seconds ran once and its question was answered, while a
+# question asked after the command had returned was closed at once. There a command asks in the call itself.
+WINDOW_KINDS = ("desktop", "webapp")
 _ID = re.compile(r"[0-9a-f]{12}")
 
 _lock = threading.Lock()
@@ -188,6 +190,97 @@ def in_window(ctx: Any, platform: Optional[str]) -> bool:
     except Exception:
         logger.debug("foreman: cannot read the session's viewers", exc_info=True)
         return False
+
+
+# ─── On the phone ────────────────────────────────────────────────────────────
+
+PHONE_SECONDS = 3.0  # a command there that takes longer says that it is working: the app shows nothing meanwhile
+_NOTICE: contextvars.ContextVar = contextvars.ContextVar("foreman_notice", default=None)
+
+
+def _on_phone(ctx: Any, platform: Optional[str]) -> bool:
+    if platform != "local" or not callable(getattr(ctx, "session_viewers", None)):
+        return False
+    try:
+        return any(isinstance(v, dict) and v.get("kind") == "mobile" for v in ctx.session_viewers() or [])
+    except Exception:
+        logger.debug("foreman: cannot read the session's viewers", exc_info=True)
+        return False
+
+
+class _Notice:
+    """One notice of one command: that it is working, then how it ended."""
+
+    def __init__(self, post: Callable, command: str):
+        self.post, self.command = post, command
+        self.lock, self.timer, self.sent, self.over = threading.Lock(), None, None, False
+
+    def wait(self) -> None:
+        """Say that it is working, unless something is said within ``PHONE_SECONDS``."""
+        self.timer = threading.Timer(PHONE_SECONDS, contextvars.copy_context().run, args=(self._working,))
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _working(self) -> None:
+        with self.lock:
+            if self.over or self.sent is not None:
+                return
+            try:
+                self.sent = self.post("Foreman: `%s` is working. A review can take a minute or two; its question or its "
+                                      "answer comes here." % self.command)
+            except Exception:
+                logger.warning("foreman: cannot say that a command is working", exc_info=True)
+
+    def end(self, text: str) -> None:
+        self.timer.cancel()
+        with self.lock:  # a notice on its way is out before it is changed
+            self.over = True
+            edit = getattr(self.sent, "edit", None)
+        if callable(edit):
+            try:
+                edit("Foreman: `%s` ended: %s" % (self.command, headline(text)))
+            except Exception:
+                logger.warning("foreman: cannot change the notice of a command", exc_info=True)
+
+
+def in_place(work: Callable[[], str], command: str, sessions: list, ctx: Any, platform: Optional[str]) -> str:
+    """``work`` in the call itself. On the phone, one that takes a while says so, and its result is kept for
+    ``/foreman result``: a phone that lost its connection meanwhile never gets the reply."""
+    post = getattr(ctx, "post_message", None)
+    if not callable(post) or not _on_phone(ctx, platform):
+        return work()
+    job = _Job(None, detector.one_line(command, 160), sessions)
+    notice = _Notice(post, job.record["command"])
+    token = _NOTICE.set(notice)
+    notice.wait()
+    text, state = "Foreman failed.", "failed"
+    try:
+        text, state = work(), "done"
+        return text
+    except Exception as e:
+        text = "Foreman failed: %s: %s" % (type(e).__name__, detector.one_line(e, 300))
+        raise
+    finally:
+        _NOTICE.reset(token)
+        notice.end(text)
+        if time.time() - job.record["started"] >= PHONE_SECONDS:
+            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True)
+            _save(job.record)
+
+
+def asker(ask: Callable) -> Callable:
+    """``ask``, without a notice while the person decides: the question is the news. After it the wait starts again."""
+    notice = _NOTICE.get()
+    if notice is None:
+        return ask
+
+    def asked(question: str, choices: list) -> Optional[str]:
+        notice.timer.cancel()
+        try:
+            return ask(question, choices)
+        finally:
+            notice.wait()
+    return asked
 
 
 # ─── Records ─────────────────────────────────────────────────────────────────
