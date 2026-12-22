@@ -1017,7 +1017,7 @@ function askRead(key, sid, params, fresh) {
     const last = ($reads.get()[key] || {}).data || null
     const ok = answer && typeof answer === 'object' && !answer.off && !answer.refused
     const next = !ok ? { data: last, pending: false, failed: true, why: (answer && str(answer.refused)) || '' }
-      : answer.pending ? { data: last || (answer.last && typeof answer.last === 'object' ? answer.last : null), pending: true, failed: false }
+      : answer.pending ? { data: last, pending: true, failed: false }
         : { data: answer, pending: false, failed: false }
     const all = { ...$reads.get() }
     delete all[key] // the newest goes last, so what is cut is what nobody asked for in a while
@@ -1199,7 +1199,8 @@ function ChangeView({ ctx, sid, open, scope }) {
   const what = !repo && str(d.path) !== scope ? null : whole(d.number) ? { number: d.number } : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
   const where = repo ? ` --repo ${repo}` : ''
   const waits = listOf(d.waits).filter(x => x.kind !== 'verdict') // the gate above says that one
-  const mergeable = live && whole(d.number) && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING'
+  // Not where the pull request lacks what is here: the verdict above is not about what a merge would take.
+  const mergeable = live && whole(d.number) && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !waits.some(x => x.kind === 'unpushed' || x.kind === 'review')
   const reviewed = review && review.stale === false
   return h('div', { className: 'fm-view' }, head,
     h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),

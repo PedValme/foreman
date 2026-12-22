@@ -523,7 +523,8 @@ async function readsAndWalks() {
   await sleep(30)
   const did = JSON.parse(kinds('did')[0] || '{}')
   check('change: merge is the same action', did.action === 'merge' && did.number === 7 && did.repo === 'acme/app', JSON.stringify(did))
-  for (const [name, no] of [['blocked', { verdict: 'BLOCKED' }], ['a draft', { draft: true }], ['conflicts', { mergeable: 'CONFLICTING' }], ['merged', { state: 'MERGED' }], ['no verdict', { verdict: null, problem: 'gh did not answer' }]]) {
+  for (const [name, no] of [['blocked', { verdict: 'BLOCKED' }], ['a draft', { draft: true }], ['conflicts', { mergeable: 'CONFLICTING' }], ['merged', { state: 'MERGED' }],
+    ['not pushed', { waits: [{ kind: 'unpushed', text: 'x' }] }], ['the review blocks', { waits: [{ kind: 'review', text: 'x' }] }],['no verdict', { verdict: null, problem: 'gh did not answer' }]]) {
     answers.change = Object.assign({}, change, no)
     await again()
     check(`change: no merge when ${name}`, m.buttons('Merge #7').length === 0, m.text())
