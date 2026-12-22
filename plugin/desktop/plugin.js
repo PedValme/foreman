@@ -457,6 +457,8 @@ const WHERE = 'Open the right side (Ctrl+J, ⌘J on a Mac) and pick the Foreman 
   'rail. No tab? Hermes Market → Installed, Foreman: turn its switch off and on (in the classic layout, Capabilities → Plugins, its Desktop switch).'
 
 function reveal(ctx) {
+  const wide = paneAtom(WIDE_KEY)
+  if (wide && $wideOpen.get() && paneOnScreen(wide)) return // it is in front already, at full width
   const visible = paneAtom()
   if (visible && paneOnScreen(visible)) return
   const revealed = safe(() => {
@@ -1352,14 +1354,17 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
 }
 
 const MAX_NOTE = 4000 // what Foreman takes
-const $notes = atom({}) // what is being written, by change: another tab, or a rejection that did not go out, loses nothing
+// What is being written, by change ({ note, closing, seen }): another tab, the other view, or a rejection that did not go
+// out, loses nothing.
+const $drafts = atom({})
 
 // A rejection posts in public, so its comment is read before it is sent, and it is held to the commit it was read for.
 function RejectForm({ ctx, open, at, sid, number, repo, slug, close, already }) {
   const read = useRead(sid, { what: 'rejection', number, repo })
-  const notes = useValue($notes)
-  const [closing, setClosing] = useState(false)
-  const [seen, setSeen] = useState('')
+  const key = `${repo}#${number}`
+  const { note = '', closing = false, seen = '' } = useValue($drafts)[key] || {}
+  const keep = part => $drafts.set({ ...$drafts.get(), [key]: { ...$drafts.get()[key], ...part } })
+  const leave = () => { keep({ closing: false, seen: '' }); close() } // the note stays: what was sent may still fail
   const [sending, setSending] = useState(false)
   const box = useRef(null)
   const d = read.data
@@ -1367,10 +1372,8 @@ function RejectForm({ ctx, open, at, sid, number, repo, slug, close, already }) 
   const digest = d ? str(d.digest) : ''
   const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
-  useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
+  useEffect(() => { if (shown && !seen) keep({ seen: shown }) }, [shown])
   useEffect(() => { if (head) focusHere(box.current, open, at) }, [Boolean(head)])
-  const key = `${repo}#${number}`
-  const note = notes[key] || ''
   const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
   if (!head) {
     return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` }, h(Note, { read, what: 'the comment' }),
@@ -1382,22 +1385,22 @@ function RejectForm({ ctx, open, at, sid, number, repo, slug, close, already }) 
     setSending(true)
     const started = await perform(ctx, { form: true, command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head, digest } }, sid)
     setSending(false)
-    if (started) close()
+    if (started) leave()
   }
   return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` },
     h('span', { className: 'fm-box-title' }, `Reject #${number}`),
     already ? h('p', { className: 'fm-reason-why', role: 'note' }, h('b', null, 'You already posted a rejection for this commit. '), 'This posts another comment. To only close the pull request, open it in GitHub.') : null,
     h('label', { className: 'fm-reason-why fm-label' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):',
     h('textarea', { ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
-      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) })),
+      onChange: e => keep({ note: e.target.value }) })),
     h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
     h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
-    h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
+    h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => keep({ closing: e.target.checked }) }), 'Also close the pull request'),
     moved ? h('p', { className: 'fm-reason-why', role: 'status' }, 'The comment changed while you were here: another commit, or a new review. Read it again. ',
-      h('button', { type: 'button', className: 'fm-run-show', onClick: () => setSeen(shown) }, 'I have read it')) : null,
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => keep({ seen: shown }) }, 'I have read it')) : null,
     h('div', { className: 'fm-actions' },
       h(Button, { size: 'sm', disabled: moved || missing || sending, onClick: () => void post() }, closing ? 'Post and close' : 'Post the comment'),
-      h(Button, { size: 'sm', variant: 'outline', onClick: close }, 'Cancel')))
+      h(Button, { size: 'sm', variant: 'outline', onClick: leave }, 'Cancel')))
 }
 
 // ── what waits for the person: the findings the agent marked, and the changes of other repositories ──
