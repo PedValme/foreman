@@ -332,6 +332,13 @@ terminal and in messaging chats, Hermes's own question. `/foreman use <number>` 
 for 30 minutes or until you type another `/foreman` command there. A `reject` is not posted by the answer: Foreman
 remembers the repository and prints the command to type again. A `--yes` typed before the repository was known does not count: a merge asks again, naming it.
 
+When a reply is about another repository than the one the chat is in, or the chat shows no folder (a phone), its first
+line says so, unless the reply already names the repository or you typed `--repo`:
+
+```
+Foreman acts on widgets, branch main (the repository pinned with /foreman use). This chat is in website.
+```
+
 ## Slow commands in Desktop
 
 Hermes Desktop draws nothing between Enter and a slash command's reply, and after 30 seconds it sends the command
@@ -518,8 +525,10 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Other parts of Hermes it imports**, each guarded, beyond the ones named here: `gateway.session_context` (which
   chat a command comes from), `hermes_constants` (Hermes's own folders, to keep them out of what it offers), `plugins.plugin_storage` (its data directory) and `hermes_cli.plugin_events` (tells the
   Desktop panel that its data changed).
-- **Writes Hermes's config only for `/foreman notify`**: `/foreman notify on|to|off` saves the `notify` and
-  `notify_to` settings under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
+- **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
+  and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
+  (`merge`, `finish`, `off`), `max_bounces` (1 to 10) and `notify` (`on` only with a destination already set), and no
+  other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
   `config.yaml`). No other command changes your config.
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
   temporary copy of a SARIF report (below):
@@ -548,7 +557,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `finish`, the agent's tool makes at most `max_bounces + 1` reviews per change until you merge, reject or
   review it yourself. A review whose provider answers "overloaded" or "rate limited" (HTTP 429, 500, 502, 503 or
   529) is tried up to two more times, 4 s and 12 s later, before it is reported as not run.
-- **Notifications**, only after `/foreman notify on`: one `hermes send --to <target> --file <message>` per
+- **Notifications**, only after you turn them on (`/foreman notify on`) or ask for a test: one `hermes send --to <target> --file <message>` per
   pull request event, through Hermes's terminal tool, waiting at most 60 s, never retried, and never from inside a
   hook (an event that happens there is queued and sent by your next `/foreman` command or Foreman tool call). Your
   Hermes and your own bot deliver it; what Hermes answered (e.g. the chat id) is shown by `/foreman notify`.
@@ -557,12 +566,14 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
   Neither of these calls the network. `plugin.foreman.read`, read-only too, answers what the pane asks about: your
-  repositories, one repository, one change, the comment a rejection would post, and what waits for you. For a repository,
+  repositories, one repository, one change, the comment a rejection would post, what waits for you, and Foreman's
+  settings as they count now (with who would review, and the destination and the last notice as `/foreman notify` shows
+  them). For a repository,
   a change or a rejection it runs your own `gh` (its open pull requests and issues, or one pull request), about once a
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
   and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
   review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
-  repository) exactly as its command does; Hermes opens it only to a window that may control that chat, and the agent has
+  repository) exactly as its command does. The method also takes the three settings above and a test notice, which no button uses yet. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
   telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
@@ -766,6 +777,7 @@ same-model warning compares with the main model in your config, not one you swit
   correct it when it is not the chat's. The pane lists that repository first.
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the
   repository was often among the recent ones. See "Which repository".
+- **A reply says which repository it is about** when that is not the one the chat is in, or the chat shows none.
 
 ## What changed in 0.2.2
 
