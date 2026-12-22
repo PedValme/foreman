@@ -178,6 +178,15 @@ def pending() -> list:
     return sorted(items, key=lambda v: v.get("created", 0))
 
 
+def pending_ids(repo: str) -> dict:
+    """fingerprint -> the id to show, of what waits in ``repo``."""
+    with _lock:
+        data = _load()
+        _prune(data, time.time())
+    tag = repo_tag(repo)
+    return {k.partition(":")[0]: shown for k, shown in _shown_ids(data["pending"]).items() if k.partition(":")[2] == tag}
+
+
 def grant(short_id: str) -> tuple:
     """(True, entry) when ``short_id`` names one pending finding, else (False, reason). ``<id>:<tag>`` picks the
     repository when the same finding waits in several."""

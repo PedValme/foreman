@@ -34,9 +34,10 @@ def _dedupe(findings: list) -> list:
     return out
 
 
-def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = None) -> dict:
+def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = None, record: bool = True) -> dict:
     """The verdict for the repository that contains ``path`` (default: the session's directory): the branch against
-    its base plus the uncommitted changes. ``chosen_from`` says how the repository was found."""
+    its base plus the uncommitted changes. ``chosen_from`` says how the repository was found. Without ``record`` the
+    marked findings are not noted as waiting for the person: nothing is written."""
     if path and os.path.isabs(os.path.expanduser(path)):
         where, how = os.path.expanduser(path), "given"
     else:
@@ -71,7 +72,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
     # one result, so it is shown once, as the blocker (found in a real session with a hermes-security export).
     found = {(f.rule, f.file, f.line) for f in findings}
     notes = [n for n in _dedupe(branch.notes + worktree.notes) if (n.rule, n.file, n.line) not in found]
-    if marked:
+    if marked and record:
         try:
             grants.record_pending(marked, root)
         except Exception:

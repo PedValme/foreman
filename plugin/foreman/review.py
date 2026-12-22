@@ -662,6 +662,13 @@ def _label(provider: Optional[str], model: Optional[str]) -> str:
     return "%s / %s" % (provider, model) if provider else str(model)
 
 
+def reviewer_of(m: dict) -> str:
+    """Who reviewed, from a record's ``model``, claiming no more than Foreman knows."""
+    return (_label(m.get("provider") or None, m.get("model")) if m and m.get("model") else
+            "%s, routed by Hermes" % m["ran"] if m.get("ran") and m.get("same_as_author") is None else
+            "the host's default model")
+
+
 def _is_trust_error(e: BaseException) -> bool:
     text = str(e)
     return isinstance(e, PermissionError) or "TrustError" in type(e).__name__ or "plugins.entries." in text

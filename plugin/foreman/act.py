@@ -16,6 +16,7 @@ asks which one, as it does when typed.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from typing import Any, Callable, Optional
 
@@ -109,6 +110,16 @@ def _point(params: dict, keys: tuple) -> tuple:
     return work, "use"
 
 
+def _use(params: dict, keys: tuple) -> tuple:
+    """Foreman acts in this chat on the repository around a path the person picked or typed, as ``/foreman use <path>``."""
+    path = params.get("path")
+    path = path.strip() if isinstance(path, str) else ""
+    if not 0 < len(path) <= 4096 or detector.printable(path) != path or not os.path.isabs(os.path.expanduser(path)):
+        raise Refused("Foreman: give a whole path, from / or ~.")
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    return (lambda: board.cmd_use(path, keys, "local")), "use " + path
+
+
 def _choose(params: dict, keys: tuple) -> tuple:
     """The answer to "which repository?", and the command that was waiting for it goes on."""
     from . import commands
@@ -140,6 +151,8 @@ def act(params: Any, sid: str) -> dict:
     keys = where.keys_of(sid)
     if action == "point":
         work, typed = _point(params, keys)
+    elif action == "use":
+        work, typed = _use(params, keys)
     elif action == "choose":
         work, typed = _choose(params, keys)
     elif isinstance(action, str) and action in ACTIONS:

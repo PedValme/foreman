@@ -47,8 +47,8 @@ PINNED = "pinned"
 gate.HOW.setdefault(PINNED, "the repository pinned with /foreman use")
 
 USE_HINT = "Pick a repository with `/foreman use` (or `/foreman use <path>`)."
-PR_FIELDS = "number,title,headRefName,isDraft,author,url,closingIssuesReferences,statusCheckRollup,mergeable,updatedAt"
-ISSUE_FIELDS = "number,title,labels,updatedAt"
+PR_FIELDS = "number,title,headRefName,isDraft,author,url,closingIssuesReferences,statusCheckRollup,mergeable,updatedAt,headRefOid"
+ISSUE_FIELDS = "number,title,url,labels,updatedAt"
 VIEW_FIELDS = ("number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,closingIssuesReferences,"
                "statusCheckRollup,mergeable,commits,files")
 
@@ -85,6 +85,9 @@ def host_label() -> str:
 
 # Tests replace this with a fake: fn(args: list, cwd: str, timeout: float) -> (returncode, stdout, stderr).
 GH_RUNNER: Optional[Callable] = None
+# What gh said for one question of the pane (``read``): a dict it fills, so its answer can be worked out again without
+# asking GitHub again. Unset for a command, which always asks.
+REPLIES: contextvars.ContextVar = contextvars.ContextVar("foreman_gh_replies", default=None)
 
 
 class GhError(Exception):
@@ -121,6 +124,21 @@ def _classify(message: str, args: list) -> GhError:
 
 
 def gh(args: list, cwd: str, timeout: float = GH_TIMEOUT) -> str:
+    replies, key = REPLIES.get(), tuple(args)
+    if replies is None:
+        return _ask_gh(args, cwd, timeout)
+    if key not in replies:
+        try:
+            replies[key] = _ask_gh(args, cwd, timeout)
+        except GhError as e:
+            replies[key] = e
+    said = replies[key]
+    if isinstance(said, GhError):
+        raise GhError(said.reason, said.missing)
+    return said
+
+
+def _ask_gh(args: list, cwd: str, timeout: float) -> str:
     runner = GH_RUNNER or _default_runner
     try:
         rc, out, err = runner(list(args), cwd, timeout)
@@ -790,7 +808,7 @@ def snapshot(root: str) -> dict:
     }
     results, errors = {}, []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {name: pool.submit(gh_json, args, root) for name, args in calls.items()}
+        futures = {name: pool.submit(contextvars.copy_context().run, gh_json, args, root) for name, args in calls.items()}
         for name, fut in futures.items():
             try:
                 results[name] = fut.result()
@@ -813,13 +831,14 @@ def _local_has_github(root: str) -> Optional[str]:
 
 # ─── Verdicts ────────────────────────────────────────────────────────────────
 
-def _split(findings: list, repo_root: str) -> tuple:
-    """(blockers, marked and waiting for a person, allowed by the person) as dicts; waiting ones are recorded."""
+def _split(findings: list, repo_root: str, record: bool = True) -> tuple:
+    """(blockers, marked and waiting for a person, allowed by the person) as dicts; waiting ones are recorded, unless
+    ``record`` is False (what the pane reads writes nothing)."""
     findings = gate._dedupe(findings)
     blockers = [f for f in findings if not f.allowed]
     marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, repo_root)]
     granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, repo_root)]
-    if marked:
+    if marked and record:
         try:
             grants.record_pending(marked, repo_root)
         except Exception:
@@ -838,7 +857,7 @@ def _base_rev(repo: Repo, base_name: str) -> tuple:
     return None, None
 
 
-def pr_verdict(root: str, number: int) -> dict:
+def pr_verdict(root: str, number: int, record: bool = True) -> dict:
     """Foreman's verdict for pull request ``number``: from the local commits when the clone has its head (the full
     check, history included), else from GitHub's diff without touching the working tree."""
     v = {"kind": "pr", "number": number, "verdict": "UNKNOWN", "notes": [], "blockers": [], "marked": [],
@@ -878,7 +897,7 @@ def pr_verdict(root: str, number: int) -> dict:
                 report = detector.scan_range(repo, merge_base, oid, scope="pull request", base_label=base_label,
                                              sarif_at_head=True)
                 v["how"], v["merge_base"] = "local", merge_base
-                v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root)
+                v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record)
                 v["check"] = report.check
                 v["errors"] = list(dict.fromkeys(report.errors))
                 v["sarif_notes"] = [n.to_dict() for n in report.notes]
@@ -939,7 +958,7 @@ def pr_verdict(root: str, number: int) -> dict:
     except GitError as e:
         v["error"] = str(e)
         return v
-    v["blockers"], v["marked"], v["allowed_by_user"] = _split(findings, root)
+    v["blockers"], v["marked"], v["allowed_by_user"] = _split(findings, root, record)
     v["verdict"] = verdict_of(v["blockers"], v.get("errors"), v["marked"])
     return v
 
@@ -955,14 +974,15 @@ def pr_diff(root: str, v: dict) -> str:
     raise GhError("the pull request's diff was not read")
 
 
-def branch_verdict(root: str, branch: str, keys: tuple = ()) -> dict:
+def branch_verdict(root: str, branch: str, keys: tuple = (), record: bool = True) -> dict:
     """Foreman's verdict for a local branch (the current one includes the uncommitted changes)."""
     from . import commands
     repo = Repo(root, budget=BOARD_BUDGET_SECONDS)
     current = repo.branch()
     if not branch or branch == current:
-        v = commands.verdict(root, *keys)
-        v.update(kind="branch", name_branch=current, current=True)
+        v = commands.verdict(root, *keys, record=record)
+        v.update(kind="branch", name_branch=current, current=True,
+                 head_oid=repo.try_git("rev-parse", "--verify", "-q", "HEAD^{commit}") or "")
         return v
     v = {"kind": "branch", "name_branch": branch, "repo": root, "current": False, "notes": [], "blockers": [],
          "marked": [], "allowed_by_user": [], "verdict": "UNKNOWN"}
@@ -985,8 +1005,9 @@ def branch_verdict(root: str, branch: str, keys: tuple = ()) -> dict:
         v["error"] = str(e)
         return v
     count = repo.try_git("rev-list", "--count", "%s..%s" % (base, rev))
-    v.update(base=label, commits_ahead=int(count) if count and count.isdigit() else None, check=report.check)
-    v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root)
+    v.update(base=label, commits_ahead=int(count) if count and count.isdigit() else None, check=report.check,
+             head_oid=repo.try_git("rev-parse", "--verify", "-q", rev + "^{commit}") or "")
+    v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record)
     v["errors"] = list(dict.fromkeys(report.errors))
     v["sarif_notes"] = [n.to_dict() for n in report.notes]
     v["verdict"] = verdict_of(v["blockers"], v["errors"], v["marked"])
@@ -1093,14 +1114,20 @@ def format_pr_verdict(v: dict) -> str:
 def not_ready(v: dict) -> list:
     """Why GitHub cannot merge the pull request now, with what to do; [] when it can. Foreman's own CLEAN or
     BLOCKED is separate: this is the pull request's state on GitHub."""
+    return [text for _kind, text in holds(v)]
+
+
+def holds(v: dict) -> list:
+    """``not_ready`` as (draft, conflicts or github; its text)."""
     out = []
     base = v.get("base") or "the base branch"
     if v.get("draft"):
-        out.append("it is a draft: mark it ready for review (`gh pr ready %d`)." % v["number"])
+        out.append(("draft", "it is a draft: mark it ready for review (`gh pr ready %d`)." % v["number"]))
     if v.get("mergeable") == "CONFLICTING":
-        out.append("it conflicts with %s: update the branch (merge or rebase %s into it, resolve, push)." % (base, base))
+        out.append(("conflicts", "it conflicts with %s: update the branch (merge or rebase %s into it, resolve, push)."
+                    % (base, base)))
     elif v.get("mergeable") not in ("MERGEABLE",):
-        out.append("GitHub is still working out whether it can be merged: try again in a moment.")
+        out.append(("github", "GitHub is still working out whether it can be merged: try again in a moment."))
     return out
 
 
@@ -1323,6 +1350,19 @@ def _pr_number(token: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def open_pr_of(root: str, branch: str) -> tuple:
+    """(the branch's open pull request or None, what to say when there is none)."""
+    reason = _local_has_github(root)
+    if reason:
+        return None, "GitHub: %s." % reason
+    try:
+        found = gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS + ",baseRefName,isCrossRepository"], root)
+    except GhError as e:
+        return None, "GitHub: %s." % e.reason
+    pr = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else None
+    return pr, "" if pr else "No open pull request for this branch."
+
+
 def cmd_verdict(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
     words, repo_arg, problem = take_repo_option(args)
     if problem:
@@ -1349,17 +1389,7 @@ def cmd_verdict(args: str = "", keys: tuple = (), platform: Optional[str] = None
     pr, note = None, ""
     branch = v.get("name_branch")
     if branch and not v.get("error") and v.get("verdict") not in ("ERROR", "NO_REPOSITORY"):
-        reason = _local_has_github(root)
-        if reason:
-            note = "GitHub: %s." % reason
-        else:
-            try:
-                found = gh_json(["pr", "list", "--head", branch, "--state", "open", "--json",
-                                 "number,closingIssuesReferences,statusCheckRollup"], root)
-                pr = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else None
-                note = "" if pr else "No open pull request for this branch."
-            except GhError as e:
-                note = "GitHub: %s." % e.reason
+        pr, note = open_pr_of(root, branch)
     return format_branch_verdict(v, pr, note)
 
 
@@ -1606,6 +1636,13 @@ def _other_base(ref, held: dict, now: Optional[str], was: Optional[str]) -> str:
                                                               detector.one_line(was, 60), held["number"], held["where"]))
 
 
+# Why a verdict that is not CLEAN stops a merge; --yes never overrides it.
+NOT_CLEAN = {BLOCKED: "it is BLOCKED.",
+             INCOMPLETE: "its verdict is INCOMPLETE: Foreman could not inspect everything it was told to.",
+             NEEDS_OK: "it NEEDS YOUR OK: the agent marked findings that wait for `/foreman allow <id>`."}
+REVIEW_BLOCKS = "the review found blocking problems"
+
+
 def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
     root, number, method = held["root"], held["number"], held["method"]
     v = pr_verdict(root, number)
@@ -1617,15 +1654,12 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     if v.get("state") and v["state"] != "OPEN":
         return "Foreman: PR #%d is %s; there is nothing to merge." % (number, trim(v["state"], 20).lower())
     if v["verdict"] != CLEAN:  # --yes never overrides the verdict
-        why = {BLOCKED: "it is BLOCKED.",
-               INCOMPLETE: "its verdict is INCOMPLETE: Foreman could not inspect everything it was told to.",
-               NEEDS_OK: "it NEEDS YOUR OK: the agent marked findings that wait for `/foreman allow <id>`."}
         nxt = {BLOCKED: "Next: `/foreman reject %d [note]` posts these reasons on the pull request." % number,
                INCOMPLETE: "Next: fix what could not be inspected, then `/foreman merge %d` again." % number,
                NEEDS_OK: "Next: `/foreman allow <id>` for each one you agree with, then `/foreman merge %d` again."
                          % number}
         _pipeline_refused(ref, "the verdict is %s" % v["verdict"])
-        return "\n".join([wrap("Foreman will not merge PR #%d: %s" % (number, why.get(v["verdict"], v["verdict"])))]
+        return "\n".join([wrap("Foreman will not merge PR #%d: %s" % (number, NOT_CLEAN.get(v["verdict"], v["verdict"])))]
                          + _reasons(v) + [wrap(nxt.get(v["verdict"], ""))])
     if held["head"] and not (v.get("head_oid") or "").startswith(held["head"]):
         _pipeline_refused(ref, "another commit was pushed before the confirmation")
@@ -1774,9 +1808,7 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         out["pre"] += said
     else:
         m = rec.get("model") or {}
-        who = (review._label(m.get("provider") or None, m.get("model")) if m and m.get("model") else
-               "%s, routed by Hermes" % m["ran"] if m.get("ran") and m.get("same_as_author") is None else
-               "the host's default model")
+        who = review.reviewer_of(m)
         if rec.get("cached"):
             out["pre"].append(wrap("Second-model review of %s: %s (stored review of this exact diff, %s; the model "
                                    "was not called again)." % (v["head_oid"][:7], verdict,
@@ -1805,7 +1837,7 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
                       for d in (rec.get("deterministic") or {}).get("findings") or []]
         lines.append(wrap("Next: `/foreman reject %d [note]` posts these reasons on the pull request; the agent "
                           "fixes them and you merge again." % number))
-        out["refuse"], out["refuse_detail"] = lines, "the review found blocking problems"
+        out["refuse"], out["refuse_detail"] = lines, REVIEW_BLOCKS
         return out
     notes = [_review_line(f) for f in (rec.get("findings") or [])[:4]]
     if len(rec.get("findings") or []) > 4:
@@ -1859,22 +1891,26 @@ def _pipeline_refused(ref, detail: str) -> None:
 MAX_REVIEW_FINDINGS = 20
 
 
+def stored_review(name_with_owner: str, number: int, head_oid: str = "", head_branch: str = "",
+                  root: str = "") -> Optional[dict]:
+    """The last ``/foreman review`` of this pull request, or of its head branch (``review.load``), of exactly the commit
+    ``head_oid``. A review of another commit (or one that does not say which commit it read) is stale: None."""
+    from . import review
+    if "/" not in (name_with_owner or "") or not _OID.fullmatch(head_oid or ""):
+        return None
+    wanted = [("pr", str(number), "")] + ([("branch", head_branch, root)] if head_branch else [])
+    for kind, ref, where in wanted:
+        found = review.load(name_with_owner, kind, ref, where, head=head_oid)
+        if isinstance(found, dict) and found.get("head") == head_oid:
+            return found
+    return None
+
+
 def saved_review(name_with_owner: str, number: int, head_oid: str = "", head_branch: str = "",
                  root: str = "") -> list:
-    """Findings of the last ``/foreman review`` of this pull request, or of its head branch (``review.load``), as
-    Markdown bullet texts; [] when there is none. A review of another commit than ``head_oid`` (or one that does not
-    say which commit it read) is stale and is not used."""
-    if "/" not in (name_with_owner or "") or not _OID.fullmatch(head_oid or ""):
-        return []
-    data = None
+    """The findings of ``stored_review`` as Markdown bullet texts; [] when there is none."""
     try:
-        from . import review
-        wanted = [("pr", str(number), "")] + ([("branch", head_branch, root)] if head_branch else [])
-        for kind, ref, where in wanted:
-            found = review.load(name_with_owner, kind, ref, where, head=head_oid)
-            if isinstance(found, dict) and found.get("head") == head_oid:
-                data = found
-                break
+        data = stored_review(name_with_owner, number, head_oid, head_branch, root)
     except Exception:
         logger.warning("foreman: cannot read the saved review", exc_info=True)
         return []

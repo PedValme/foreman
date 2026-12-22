@@ -41,7 +41,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 12. **Catalog rules are product rules.** Public surfaces only, credentials only through Hermes, approvals never
     bypassed, clean failure when unattended, every risky behaviour disclosed in the README, declared capabilities
     equal to registered ones. No telemetry. The gate itself makes no network call; three things reach the network,
-    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject), the review's model call
+    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, and what the open panel
+    shows of a repository or a change), the review's model call
     (rule 16's levels), and the notices of rule 19.
 13. **Clean is not ready.** Foreman says CLEAN or BLOCKED about rigging; whether a pull request can merge
     (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides.
@@ -63,8 +64,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 20. **The panel decides nothing.** The Desktop panel reads Foreman's own state, and a button asks Foreman for one
     action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
-    may control that chat; no tool and no REST route leads to it. The panel never calls `gh`, git or the network, and
-    what is confirmed is confirmed on a card that names it exactly ([0013](decisions/0013.md)).
+    may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
+    Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
+    panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card that names it
+    exactly ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.

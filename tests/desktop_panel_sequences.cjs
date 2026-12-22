@@ -468,6 +468,168 @@ async function saysWhereForemanActs() {
   m.unmount()
 }
 
+// The three views, the repository's menu and one change, on what `plugin.foreman.read` answers.
+async function readsAndWalks() {
+  reset()
+  await sleep(1600) // past the repeat window
+  const here = { path: '/w/app', name: 'app', repository: '/w/app' }
+  let target = { path: '/w/app', name: 'app', branch: 'feat/x', why: 'this session', pinned: false }
+  S.preview.where = () => ({ here, target, differs: false, ids: [], allow: 0 })
+  const evil = '<img src=x onerror=boom>'
+  const change = { what: 'change', problem: null, age: 0, number: 7, branch: 'feat/7', title: evil, url: 'https://github.com/acme/app/pull/7', base: 'main', head: 'a'.repeat(40), state: 'OPEN',
+    draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#3'], verdict: 'CLEAN', reasons: [], more: 0, waits: [], slug: 'acme/app', path: '/w/app', read_at: new Date().toISOString(),
+    review: { verdict: 'PASS WITH NOTES', model: 'acme / big', same_model: false, at: new Date().toISOString(), stale: false, error: null, more: 0, findings: [{ severity: 'LOW', file: 'a.py', line: 2, title: 'Unused', why: 'w', fix: 'f' }] },
+    line: { stage: 'ready', text: '', stale: false, bounces: 0, max_bounces: 3, stages: [station('gate', 'pass'), station('review', 'pass')], events: [{ at: new Date().toISOString(), text: 'Review passed' }] } }
+  const answers = {
+    waiting: { what: 'waiting', problem: null, changes: [], more: 0, allows: [{ id: 'bf281514', rule: 'test-skipped', label: 'test skipped', file: 'tests/t.py', line: 2, message: 'm', marked_line: '@skip ' + evil, covers: 'It covers that line only.', repository: 'app', path: '/w/app', current: true },
+      { id: 'x; rm', rule: 'r', label: 'odd id', file: 'b', line: null, covers: '', repository: 'app', path: '/w/app' }] },
+    repositories: { what: 'repositories', problem: null, repositories: [{ path: '/w/app', name: 'app', why: 'w', current: true, waiting: 0 }, { path: '/w/shop', name: 'shop', why: 'w', current: false, waiting: 2 }] },
+    repository: { what: 'repository', problem: null, name: 'app', slug: 'acme/app', path: '/w/app', github: null, read_at: new Date().toISOString(),
+      branch: { name: 'feat/x', base: 'origin/main', commits: 2, uncommitted: 1, verdict: 'BLOCKED', more: 0, problem: null, reasons: [{ rule: 'test-deleted', label: 'test file deleted', file: 'tests/a.py', line: null, message: 'gone ' + evil, fix: 'Restore it', marked: false, id: null }] },
+      prs: [{ number: 7, title: evil, branch: 'feat/7', url: null, draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#3'], line: { stage: 'ready', text: '', stale: false } },
+        { number: 9, title: 'Never seen', branch: 'b', url: null, draft: false, mergeable: 'UNKNOWN', ci: 'no CI checks', closes: [], line: null }],
+      issues: [{ number: 12, title: 'An issue', url: 'https://github.com/acme/app/issues/12' }] },
+    change
+  }
+  const asked = []
+  let slow = {}
+  S.preview.read = p => { asked.push(p); return slow[p.what] || answers[p.what] }
+  let commands = []
+  const m = mount(() => Promise.resolve(Object.assign(snap([item(6, { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass')] })]), { commands })))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
+  const tab = async name => { [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click(); await sleep(100) }
+  await sleep(150)
+  check('views: an allow with its line, as text', m.text().includes('Asks for your OK') && m.text().includes('@skip ' + evil) && m.text().includes('It lasts 24 hours'), m.text().slice(0, 500))
+  check('views: no button for an id that is not one', m.buttons('Allow…').length === 1, String(m.buttons('Allow…').length))
+  m.buttons('Allow…')[0].click()
+  await sleep(30)
+  check('views: allow is left for the person to send', kinds('draft').join() === '/foreman allow bf281514' && kinds('did').length === 0, JSON.stringify(S.preview.chat.get()))
+  await tab('Repository')
+  check('repository: the branch and why', m.text().includes('feat/xBlocked2 commits over origin/main · 1 uncommitted file') && m.text().includes('Gone ' + evil) && m.text().includes('Fix: Restore it'), m.text().slice(0, 600))
+  check('repository: the lists', m.text().includes('Pull requests · 2') && m.text().includes('Ready for you') && m.text().includes('Not checked yet') && m.text().includes('#12An issue'), m.text())
+  slow = { change: { pending: true } }
+  m.buttons('Never seen')[0].click()
+  await sleep(100)
+  check('change: says that it reads', m.text().includes('Reading #9'), m.text())
+  const last = asked[asked.length - 1]
+  check('change: asked by number and repository', last.what === 'change' && last.number === 9 && last.repo === '/w/app' && last.session_id === 'chat-1' && last.cwd === '/home/dev/app', JSON.stringify(last))
+  check('change: nothing to press before it is known', m.buttons('Merge').length === 0)
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  slow = {}
+  m.buttons(evil)[0].click()
+  await sleep(100)
+  check('change: open, as text', m.text().includes(evil) && m.text().includes('PASS WITH NOTES') && m.text().includes('a.py:2') && m.paneEl.querySelectorAll('img').length === 0, m.text())
+  m.buttons('Merge #7')[0].click()
+  await sleep(30)
+  const did = JSON.parse(kinds('did')[0] || '{}')
+  check('change: merge is the same action', did.action === 'merge' && did.number === 7 && did.repo === 'acme/app', JSON.stringify(did))
+  for (const [name, no] of [['blocked', { verdict: 'BLOCKED' }], ['a draft', { draft: true }], ['conflicts', { mergeable: 'CONFLICTING' }], ['merged', { state: 'MERGED' }],
+    ['not pushed', { waits: [{ kind: 'unpushed', text: 'x' }] }], ['the review blocks', { waits: [{ kind: 'review', text: 'x' }] }],['no verdict', { verdict: null, problem: 'gh did not answer' }]]) {
+    answers.change = Object.assign({}, change, no)
+    await again()
+    check(`change: no merge when ${name}`, m.buttons('Merge #7').length === 0, m.text())
+  }
+  const lastDid = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  answers.change = Object.assign({}, change, { waits: [{ kind: 'unpushed', text: 'x' }], review: null })
+  await again()
+  m.buttons('Review')[0].click()
+  await sleep(30)
+  check('change: what is reviewed is what is shown, not the pull request without it', lastDid().branch === 'feat/7' && !('number' in lastDid()), JSON.stringify(lastDid()))
+  answers.change = Object.assign({}, change, { branch: 'feat/x', waits: [{ kind: 'unpushed', text: 'x' }], review: null })
+  await again()
+  await sleep(1600)
+  m.buttons('Review')[0].click()
+  await sleep(30)
+  check('change: the chat\'s own branch is reviewed with what is uncommitted', lastDid().action === 'review' && !('branch' in lastDid()) && !('number' in lastDid()), JSON.stringify(lastDid()))
+  answers.change = Object.assign({}, change, { state: 'CLOSED' })
+  await again()
+  check('change: nothing to do with a closed one', m.buttons('Review').length === 0 && m.buttons('Reject').length === 0, m.text())
+  answers.change = Object.assign({}, change, { number: null, path: '/w/clone2' })
+  await again()
+  check('change: a branch of another clone is not this chat\'s to act on', m.buttons('Review').length === 0 && m.buttons('Merge').length === 0, m.text())
+  answers.change = Object.assign({}, change, { review: Object.assign({}, change.review, { stale: null }) })
+  await again()
+  check('change: not known is not earlier', m.text().includes('Not known if current') && !m.text().includes('Of an earlier version'), m.text())
+  const card = { number: 7, repo: 'acme/app', title: 'x', head: 'c'.repeat(40), base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: [], unreviewed: '' }
+  commands = [{ id: 'abcdef012388', command: '/foreman merge 7', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 4, headline: '', read: false, card }]
+  await again()
+  check('change: the card to confirm is where it was asked for', m.buttons('Confirm merge #7').length === 1 && m.text().includes('PASS WITH NOTES') === false && m.text().includes('Before it can merge') === false, m.text())
+  commands = []
+  await again()
+  S.preview.paneVisible.set(false)
+  asked.length = 0
+  await again()
+  check('hidden: a pane nobody sees asks nothing', asked.length === 0, JSON.stringify(asked))
+  S.preview.paneVisible.set(true)
+  await sleep(100)
+  check('hidden: it asks when it is back', asked.some(p => p.what === 'change'), JSON.stringify(asked))
+  host.state.focusedSessionId.set('chat-2')
+  await sleep(100)
+  check('another chat: the change was the other one\'s', m.buttons('Back').length === 0, m.text().slice(0, 200))
+  const box = w.document.createElement('textarea')
+  w.document.body.append(box)
+  box.focus()
+  host.state.focusedSessionId.set('chat-1')
+  await sleep(100)
+  check('focus: never taken from where the person types', m.buttons('Back').length === 1 && w.document.activeElement === box, w.document.activeElement.outerHTML.slice(0, 80))
+  box.remove()
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  m.buttons(evil)[0].click()
+  await sleep(100)
+  check('focus: goes to the way back', w.document.activeElement === m.buttons('Back')[0])
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  check('focus: and back to the view', w.document.activeElement.getAttribute('role') === 'tab', w.document.activeElement.outerHTML.slice(0, 80))
+  answers.repository = Object.assign({}, answers.repository, { branch: Object.assign({}, answers.repository.branch, { commits: null }), prs: [
+    { number: 1, title: 'a', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'gate', stale: false, bounces: 0, max_bounces: 3, stages: [station('gate', 'fail')] } },
+    { number: 2, title: 'b', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'review', stale: false, bounces: 0, max_bounces: 3, stages: [station('gate', 'pass'), station('review', 'fail')] } },
+    { number: 3, title: 'c', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'bounced', stale: false, bounces: 2, max_bounces: 3, stages: [station('gate', 'pass')] } },
+    { number: 4, title: 'd', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'ready', stale: true, bounces: 0, max_bounces: 3, stages: [] } }] })
+  await again()
+  check('repository: each row says how it stands', ['#1aBlocked at the gate', '#2bReview failed', '#3cBounced back · 2/3', '#4dNew commits'].every(t => m.text().includes(t)), m.text())
+  check('repository: commits that are not known are not said', !m.text().includes('No commits of its own'))
+  answers.repository.prs = [{ number: 7, title: evil, ci: '', closes: [], mergeable: 'MERGEABLE', line: null }]
+  await again()
+  m.buttons(evil)[0].click()
+  answers.change = Object.assign({}, change, { review: Object.assign({}, change.review, { stale: true }) })
+  await again()
+  check('change: a review of something else is not this one\'s', m.text().includes('Of an earlier version') && m.buttons('Review again').length === 0, m.text())
+  S.preview.read = () => { throw new Error('gone') }
+  await again()
+  check('change: what was read stays, and says so', m.text().includes('Showing the last answer') && m.text().includes('Of an earlier version'), m.text().slice(-200))
+  S.preview.read = p => { asked.push(p); return answers[p.what] }
+  await tab('For you')
+  m.buttons('Another repository')[0].click()
+  await sleep(100)
+  check('menu: the known ones', m.text().includes('shop2 waiting/w/shop') && m.text().includes('appThis one'), m.text().slice(0, 600))
+  m.buttons('/w/shop')[0].click()
+  await sleep(50)
+  const used = lastDid()
+  check('menu: picks by its path', used.action === 'use' && used.path === '/w/shop', JSON.stringify(used))
+  check('menu: closes, and the focus stays on it', m.buttons('/w/shop').length === 0 && w.document.activeElement === m.buttons('Another repository')[0])
+  const pick = headline => [{ id: 'abcdefabcdef', command: '/foreman use /w/shop', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: false }]
+  commands = pick('Foreman: /w/shop is not inside a git repository.')
+  await again()
+  check('menu: one that went wrong says so', m.text().includes('/w/shop is not inside a git repository'), m.text().slice(0, 500))
+  commands = pick('Foreman: pinned /w/shop for this session.')
+  await again()
+  check('menu: one that went well is not news', !m.text().includes('Foreman: pinned') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  commands = []
+  target = { path: '/w/shop', name: 'shop', branch: 'main', why: 'pinned', pinned: true }
+  asked.length = 0
+  await again()
+  await tab('Repository')
+  check('another repository is another question', asked.some(p => p.what === 'repository' && p.repo === '/w/shop') && !asked.some(p => p.repo === '/w/app'), JSON.stringify(asked))
+  await tab('Activity')
+  check('activity: says what it is for', m.text().includes('stays in this list with its result'), m.text())
+  await tab('For you')
+  delete S.preview.read
+  delete S.preview.where
+  m.unmount()
+}
+
 // The panel comes forward by itself once, the first time it is on, and never again.
 async function comesForwardOnce() {
   reset()
@@ -489,7 +651,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks]) {
     try {
       await run()
     } catch (err) {

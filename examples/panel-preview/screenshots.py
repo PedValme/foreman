@@ -53,6 +53,12 @@ SHOTS = [
     ("10-where-none-light", "s=9&step=2&theme=light&w=400", 1000, 700),
     ("11-confirm-dark", "s=10&step=0&theme=dark&w=400", 1000, 800),
     ("11-confirm-unreviewed-light", "s=10&step=1&theme=light&w=400", 1000, 800),
+    ("12-for-you-light", "s=11&theme=light&w=380", 1000, 1000),
+    ("12-repository-light", "s=11&theme=light&w=380&click=Repository", 1000, 900),
+    ("12-repository-dark", "s=11&theme=dark&w=380&click=Repository", 1000, 900),
+    ("12-change-dark", "s=11&theme=dark&w=380&click=Repository|Store%20every", 1000, 900),
+    ("12-change-blocked-light", "s=11&theme=light&w=380&click=Repository|Clean%20up", 1000, 900),
+    ("12-menu-light", "s=11&theme=light&w=380&click=Another", 1000, 700),
     # Mid-animation: the snapshot changes at 1.5 s and the shot is taken about 0.3 s later.
     ("06-motion-bounce-midway-light", "s=3&step=1&go=2&delay=1500&theme=light&w=400", 1000, 700, 1850),
     ("06-motion-to-owner-midway-dark", "s=3&step=3&go=4&delay=1500&theme=dark&w=400", 1000, 700, 1800),

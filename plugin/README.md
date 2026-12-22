@@ -368,12 +368,24 @@ needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 *Browser preview with scripted data: several changes at once.*
 
-One card per pull request or branch on the line **Gate → Review → Owner → Merge**, with the bounces, each station's
-detail and the latest events; changes waiting for you come first. A status-bar chip says `Foreman · 2 waiting for
-you`. Its buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
+The pane has three views:
+
+- **For you**: this chat's repository, with a menu to choose another one (search it, or paste its path); the commands
+  working and to read; what the agent marked and asks you to allow, with its line; and one card per pull request or
+  branch on the line **Gate → Review → Owner → Merge**, with the bounces, each station's detail and the latest events,
+  the ones waiting for you first.
+- **Repository**: your branch with its verdict and the reasons, the open pull requests, and the issues that none of them
+  closes.
+- **Activity**: what you asked Foreman today, each with its result.
+
+A change opens inside the pane: its place on the line, the gate's reasons with file, line and fix, the stored review
+with its findings, what GitHub says and what is missing before it can merge. Nothing there claims that a merge will go
+through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
+
+A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
 `/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
-spends model tokens) run theirs, and the result opens in the pane. **Reject…** still puts its command in the chat box
-for you to finish, never over text you are typing. An action belongs to the chat you are in, on screen or not; where
+spends model tokens) run theirs, and the result opens in the pane. **Reject…** and **Allow…** still put their command in
+the chat box for you to finish, never over text you are typing. An action belongs to the chat you are in, on screen or not; where
 there is none, the button copies the command instead and says so. The buttons never switch views, and a repeated click
 within a moment does nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
 remembered close of its pane (left, for example, by a layout the app assembled), so the pane comes back as a tab. If the gateway stops answering, the cards stay with a
@@ -535,7 +547,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
-  Neither of these calls the network. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
+  Neither of these calls the network. `plugin.foreman.read`, read-only too, answers what the pane asks about: your
+  repositories, one repository, one change, and what waits for you. For a repository or a change it runs your own `gh`
+  (its open pull requests and issues, or one pull request), about once a minute at most for each while the pane shows it,
+  and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
+  and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
   review, merge, confirm or cancel a merge, choose a repository) exactly as its command does; Hermes opens it only to a
   window that may control that chat, and the agent has no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
@@ -728,6 +744,8 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **The pane has three views**, For you, Repository and Activity, a menu to choose the repository, and opens each change
+  with its reasons, its review and what is missing before it can merge.
 - **The buttons of the pane act by themselves.** They used to put a command in the chat box, so they needed a chat on
   screen and filled it; now they do the same work, with the same checks, and the result opens in the pane.
 - **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to
