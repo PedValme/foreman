@@ -223,8 +223,8 @@ function actionsOf(item, st, group, oneRepo) {
   if (arg && group === 'owner' && isPr) {
     out.push({ id: 'merge', label: `Merge ${refOf(item)}`, command: `/foreman merge ${arg}${where}`, act: { action: 'merge', ...change, repo }, primary: true,
       hint: 'Foreman checks it and reviews it first; then you confirm the exact commit.' })
-    out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft',
-      hint: 'Puts the command in the chat box: add a note and press Enter.' })
+    out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft', form: true,
+      hint: 'Shows the comment first: add a note, and close the pull request or not.' })
   } else if (arg && group !== 'done') {
     out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, act: { action: 'verdict', ...change, repo },
       hint: 'Read-only: CLEAN or BLOCKED, with the reasons and the exact line.' })
@@ -355,6 +355,7 @@ async function perform(ctx, action, sessionId = null) {
   if (!RUN_ID.test(id)) return notify((answer && str(answer.refused)) || `Foreman did not start ${action.command}.`)
   if (action.quiet) $quiet.set([...$quiet.get(), id].slice(-20))
   $started.set([...$started.get(), id].slice(-50))
+  return true
 }
 
 const REPEAT_MS = 1500
@@ -599,8 +600,9 @@ function Actions({ ctx, item, st, group, oneRepo }) {
       actions.map(a => h(Button, {
         key: a.id, size: 'sm', variant: a.primary ? 'default' : 'outline',
         title: `${a.command} (${item.repo || 'this repository'}): ${a.hint}`,
-        'aria-label': a.act ? `${a.label}, ${item.repo || 'this repository'}` : `${a.label}: puts ${a.command} in the chat box`,
-        onClick: () => void (a.act ? perform(ctx, a) : sendCommand(ctx, a))
+        'aria-label': a.act || a.form ? `${a.label}, ${item.repo || 'this repository'}` : `${a.label}: puts ${a.command} in the chat box`,
+        onClick: () => void (a.act ? perform(ctx, a)
+          : a.form && canRead() ? openChange(item.target.number, '', repoOf(item.repo, item.root), true) : sendCommand(ctx, a))
       }, a.label)),
       url ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
         onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'Open ↗') : null),
@@ -743,7 +745,7 @@ function Panel({ ctx, store, refresh }) {
   let shown
   // What this chat asked shows where it was asked: a merge's card, a result to read.
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
-  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }))
+  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }))
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
@@ -1070,9 +1072,10 @@ const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
 
 const VIEWS = [['you', 'For you'], ['repository', 'Repository'], ['activity', 'Activity']]
 const $view = atom('you')
-// The change open inside the pane, or null: { number | branch, repo }.
+// The change open inside the pane, or null: { number | branch, repo, reject: its form is open too }.
 const $open = atom(null)
-const openChange = (number, branch, repo) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }) })
+const openChange = (number, branch, repo, reject = false) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }), ...(reject ? { reject } : {}) })
+const canRead = () => typeof host.request === 'function' && Boolean(str(hostState('focusedSessionId').get()))
 
 const tabs = {} // their elements, to give the focus back
 
@@ -1111,25 +1114,36 @@ function Note({ read, what }) {
 }
 
 // One reason, or one finding of the review: where, what, and how to fix it.
-function Reason({ ctx, tone, label, place, message, why, fix, allow }) {
+function Reason({ tone, label, place, message, why, fix, children }) {
   return h('li', { className: 'fm-reason' },
     h('div', { className: 'fm-meta' }, h('span', { className: 'fm-repo', title: place }, place), h(Pill, { tone }, label)),
     message && message !== label ? h('p', { className: 'fm-reason-what' }, message) : null,
     why ? h('p', { className: 'fm-reason-why' }, why) : null,
     fix ? h('p', { className: 'fm-reason-why' }, h('b', null, 'Fix: '), fix) : null,
-    allow ? h('button', { type: 'button', className: 'fm-run-show', title: 'Puts the command in the chat box: read it and press Enter.',
-      onClick: () => void sendCommand(ctx, { command: `/foreman allow ${allow}`, mode: 'draft' }) }, 'Allow…') : null)
+    children)
 }
 
 const SAFE_ID = /^[0-9a-f]{8}(:[0-9a-f]{1,20})?$/
-const allowId = id => (SAFE_ID.test(str(id)) ? id : null)
 
-function Reasons({ ctx, reasons, more }) {
+// The person's yes or no to one finding the agent marked: what a yes covers is said where it is given. ``path``: the
+// repository it waits in, since the same finding can wait in two.
+function Decide({ ctx, id, path, covers, place }) {
+  if (!SAFE_ID.test(str(id)) || !str(path)) return null
+  const say = (action, option) => () => void perform(ctx, { command: `/foreman allow ${option}${id}`, act: { action, id, path } })
+  return [
+    h('p', { key: 'covers', className: 'fm-reason-why' }, `Your OK lasts 24 hours. ${str(covers)}`),
+    h('div', { key: 'actions', className: 'fm-actions' },
+      h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Allow for 24 hours, ${place}`, onClick: say('allow', '') }, 'Allow for 24 hours'),
+      h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Do not allow, ${place}`, title: 'The agent is told to fix it, and you are not asked again while the line stays the same.',
+        onClick: say('deny', '--deny ') }, 'Do not allow'))]
+}
+
+function Reasons({ ctx, reasons, more, path }) {
   const list = listOf(reasons)
   if (!list.length) return null
   return h('ul', { className: 'fm-reasons' },
-    list.map((r, i) => h(Reason, { key: String(i), ctx, tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
-      fix: str(r.fix), allow: r.marked ? allowId(r.id) : null })),
+    list.map((r, i) => h(Reason, { key: String(i), tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
+      fix: str(r.fix) }, r.marked ? h(Decide, { ctx, id: r.id, path, covers: r.covers, place: placeOf(r) }) : null)),
     whole(more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${more} more`) : null)
 }
 
@@ -1162,7 +1176,7 @@ function RepositoryView({ ctx, sid, scope }) {
       h('p', { className: 'fm-reason-why' }, [commits ? plural(commits, 'commit', 'commits') + (branch.base ? ` over ${str(branch.base)}` : '') : branch.commits === 0 ? 'No commits of its own' : '',
         files ? plural(files, 'uncommitted file', 'uncommitted files') : ''].filter(Boolean).join(' · ')),
       branch.verdict ? null : h('p', { className: 'fm-reason-why' }, str(branch.problem) || 'No verdict.'),
-      h(Reasons, { ctx, reasons: branch.reasons, more: branch.more }),
+      h(Reasons, { ctx, reasons: branch.reasons, more: branch.more, path: d.path }),
       h('div', { className: 'fm-actions' },
         h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads this branch; it spends model tokens.',
           onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review', repo: slugOf(d.slug) } }, sid) }, 'Review'),
@@ -1233,6 +1247,7 @@ function ChangeView({ ctx, sid, open, scope, current }) {
   // Not where the pull request lacks what is here: the verdict above is not about what a merge would take.
   const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed && !waits.some(x => x.kind === 'review')
   const reviewed = review && review.stale === false
+  const rejecting = open.reject === true
   return h('div', { className: 'fm-view' }, head,
     h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),
     h('p', { className: 'fm-this-path' }, `${str(d.branch)}${d.base ? ` → ${str(d.base)}` : ''}`),
@@ -1243,13 +1258,13 @@ function ChangeView({ ctx, sid, open, scope, current }) {
         d.verdict ? h(Pill, { tone: VERDICT_TONE[d.verdict] || 'rejected' }, VERDICT_WORD[d.verdict] || str(d.verdict)) : h(Pill, { tone: 'rejected' }, 'No verdict')),
       d.verdict === 'CLEAN' ? h('p', { className: 'fm-reason-why' }, 'No skipped, deleted or moved tests, no change to the check, no secrets.') : null,
       d.verdict ? null : h('p', { className: 'fm-reason-why' }, str(d.problem) || 'Foreman could not compute one.'),
-      h(Reasons, { ctx, reasons: d.reasons, more: d.more })),
+      h(Reasons, { ctx, reasons: d.reasons, more: d.more, path: d.path })),
     h('section', { className: 'fm-part', 'aria-label': 'Review' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
         h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
           !review ? 'Not reviewed' : review.stale ? 'Of an earlier version' : review.stale !== false ? 'Not known if current' : review.error ? 'Could not run' : str(review.verdict))),
       review ? h('p', { className: 'fm-reason-why' }, [str(review.model), ago(review.at, now), review.same_model === true ? 'the same model that wrote it' : '', str(review.error)].filter(Boolean).join(' · ')) : null,
-      findings.length ? h('ul', { className: 'fm-reasons' }, findings.map((f, i) => h(Reason, { key: String(i), ctx, tone: str(f.severity) === 'BLOCKING' ? 'blocked' : 'rejected', label: str(f.severity),
+      findings.length ? h('ul', { className: 'fm-reasons' }, findings.map((f, i) => h(Reason, { key: String(i), tone: str(f.severity) === 'BLOCKING' ? 'blocked' : 'rejected', label: str(f.severity),
         place: placeOf(f), message: str(f.title), why: str(f.why), fix: str(f.fix) })), whole(review.more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${review.more} more`) : null) : null),
     whole(d.number) ? h('section', { className: 'fm-part', 'aria-label': 'GitHub' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'GitHub'),
@@ -1261,12 +1276,59 @@ function ChangeView({ ctx, sid, open, scope, current }) {
     live && (asPr || toReview) ? h('div', { className: 'fm-actions' },
       mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it and reviews it first; then you confirm the exact commit.',
         onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo } }, sid) }, `Merge #${d.number}`) : null,
-      asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: add a note and press Enter.',
-        onClick: () => void sendCommand(ctx, { command: `/foreman reject ${d.number}${where}`, mode: 'draft' }) }, 'Reject…') : null,
+      asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.', 'aria-expanded': rejecting,
+        onClick: () => $open.set({ ...open, reject: !rejecting }) }, 'Reject…') : null,
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
+    live && asPr && rejecting ? h(RejectForm, { ctx, sid, number: d.number, repo: repo || str(d.path), slug: repo, close: () => $open.set({ ...open, reject: false }) }) : null,
     h(Refresh, { read, at: d.read_at }))
+}
+
+const MAX_NOTE = 4000 // what Foreman takes
+const $notes = atom({}) // what is being written, by change: another tab, or a rejection that did not go out, loses nothing
+
+// A rejection posts in public, so its comment is read before it is sent, and it is held to the commit it was read for.
+function RejectForm({ ctx, sid, number, repo, slug, close }) {
+  const read = useRead(sid, { what: 'rejection', number, repo })
+  const notes = useValue($notes)
+  const [closing, setClosing] = useState(false)
+  const [seen, setSeen] = useState('')
+  const [sending, setSending] = useState(false)
+  const box = useRef(null)
+  const d = read.data
+  const head = d ? str(d.head) : ''
+  useEffect(() => { read.again() }, []) // not what was read a minute ago
+  useEffect(() => { if (head && !seen) setSeen(head) }, [head])
+  useEffect(() => { if (head) safe(() => box.current.focus(), undefined) }, [Boolean(head)])
+  const key = `${repo}#${number}`
+  const note = notes[key] || ''
+  const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
+  if (!head) {
+    return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` }, h(Note, { read, what: 'the comment' }),
+      read.failed ? h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', onClick: () => void sendCommand(ctx, { command, mode: 'draft' }) }, 'Type it in the chat')) : null)
+  }
+  const moved = Boolean(seen) && head !== seen
+  const missing = d.needs_note === true && !note.trim()
+  const post = async () => {
+    setSending(true)
+    const started = await perform(ctx, { command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head } }, sid)
+    setSending(false)
+    if (started) close()
+  }
+  return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` },
+    h('span', { className: 'fm-box-title' }, `Reject #${number}`),
+    h('label', { className: 'fm-reason-why', htmlFor: 'fm-note-text' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):'),
+    h('textarea', { id: 'fm-note-text', ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
+      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) }),
+    h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
+    h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
+    h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
+    moved ? h('p', { className: 'fm-reason-why', role: 'status' }, 'Someone pushed another commit while you were here. The comment above is about the new one: read it again. ',
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => setSeen(head) }, 'I have read it')) : null,
+    h('div', { className: 'fm-actions' },
+      h(Button, { size: 'sm', disabled: moved || missing || sending, onClick: () => void post() }, closing ? 'Post and close' : 'Post the comment'),
+      h(Button, { size: 'sm', variant: 'outline', onClick: close }, 'Cancel')))
 }
 
 // ── what waits for the person: the findings the agent marked, and the changes of other repositories ──
@@ -1277,9 +1339,7 @@ function Allows({ ctx, list, now }) {
     h('p', { className: 'fm-name' }, capital(str(a.label))),
     h('p', { className: 'fm-this-path' }, placeOf(a)),
     a.marked_line ? h('pre', { className: 'fm-run-output' }, str(a.marked_line)) : null,
-    h('p', { className: 'fm-reason-why' }, `${str(a.covers)} It lasts 24 hours.`),
-    allowId(a.id) ? h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: read it and press Enter.',
-      onClick: () => void sendCommand(ctx, { command: `/foreman allow ${a.id}`, mode: 'draft' }) }, 'Allow…')) : null))
+    h(Decide, { ctx, id: a.id, path: a.path, covers: a.covers, place: placeOf(a) })))
 }
 
 // ── the repository's menu ──
@@ -1539,6 +1599,9 @@ const CSS = `
 .fm-menu .fm-note{margin:4px}
 .fm-row[aria-current=true]{background:color-mix(in srgb,var(--fm-act) 10%,transparent)}
 .fm-input{width:100%;height:28px;padding:0 8px;border:1px solid var(--ui-stroke-secondary);border-radius:4px;background:var(--ui-bg-editor);font:inherit;color:var(--ui-text-primary)}
+.fm-textarea{height:auto;min-height:72px;padding:6px 8px;line-height:1.4;resize:vertical}
+.fm-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ui-text-primary)}
+.fm-part .fm-run-output{margin:0}
 .fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}

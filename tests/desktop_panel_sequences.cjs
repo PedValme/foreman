@@ -474,8 +474,9 @@ async function readsAndWalks() {
   await sleep(1600) // past the repeat window
   const here = { path: '/w/app', name: 'app', repository: '/w/app' }
   let target = { path: '/w/app', name: 'app', branch: 'feat/x', why: 'this session', pinned: false }
-  S.preview.where = () => ({ here, target, differs: false, ids: [], allow: 0 })
-  const evil = '<img src=x onerror=boom>'
+  let ids = []
+  S.preview.where = () => ({ here, target, differs: false, ids, allow: 0 })
+  const evil ='<img src=x onerror=boom>'
   const change = { what: 'change', problem: null, age: 0, number: 7, branch: 'feat/7', title: evil, url: 'https://github.com/acme/app/pull/7', base: 'main', head: 'a'.repeat(40), state: 'OPEN',
     draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#3'], verdict: 'CLEAN', reasons: [], more: 0, waits: [], slug: 'acme/app', path: '/w/app', read_at: new Date().toISOString(),
     review: { verdict: 'PASS WITH NOTES', model: 'acme / big', same_model: false, at: new Date().toISOString(), stale: false, error: null, more: 0, findings: [{ severity: 'LOW', file: 'a.py', line: 2, title: 'Unused', why: 'w', fix: 'f' }] },
@@ -499,11 +500,75 @@ async function readsAndWalks() {
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   const tab = async name => { [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click(); await sleep(100) }
   await sleep(150)
-  check('views: an allow with its line, as text', m.text().includes('Asks for your OK') && m.text().includes('@skip ' + evil) && m.text().includes('It lasts 24 hours'), m.text().slice(0, 500))
-  check('views: no button for an id that is not one', m.buttons('Allow…').length === 1, String(m.buttons('Allow…').length))
-  m.buttons('Allow…')[0].click()
+  check('views: an allow with its line, as text', m.text().includes('Asks for your OK') && m.text().includes('@skip ' + evil) && m.text().includes('Your OK lasts 24 hours. It covers that line only.'), m.text().slice(0, 500))
+  check('views: no button for an id that is not one', m.buttons('Allow for').length === 1 && m.buttons('Do not allow').length === 1, String(m.buttons('Allow for').length))
+  m.buttons('Allow for')[0].click()
+  m.buttons('Do not allow')[0].click()
+  await sleep(50)
+  const said = kinds('did').map(JSON.parse)
+  check('views: yes and no name the finding and its repository', said.length === 2 && said[0].action === 'allow' && said[1].action === 'deny' &&
+    said.every(p => p.id === 'bf281514' && p.path === '/w/app'), JSON.stringify(said))
+  S.preview.chat.set([])
+  // A rejection: its card opens the form, which shows the comment and is held to its commit.
+  const rejection = { what: 'rejection', problem: null, age: 0, number: 6, title: 't', url: null, head: 'a'.repeat(40), state: 'OPEN', verdict: 'CLEAN', needs_note: true,
+    before: '### Changes requested ' + evil, note_heading: '\n\n#### Note\n\n', after: '\n\nPosted with Foreman', slug: 'acme/app', path: '/w/app', read_at: new Date().toISOString() }
+  answers.rejection = rejection
+  answers.change = Object.assign({}, change, { number: 6 })
+  const type = async text => {
+    const box = m.paneEl.querySelector('textarea')
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(box, text)
+    box.dispatchEvent(new w.Event('input', { bubbles: true }))
+    await sleep(30)
+  }
+  const rejected = () => kinds('did').map(JSON.parse).filter(p => p.action === 'reject')
+  ids = ['acme/app#pr:6']
+  await again()
+  m.buttons('Reject…')[0].click()
+  await sleep(150)
+  check('reject: asks for what it would post, now', asked.some(p => p.what === 'rejection' && p.number === 6 && p.fresh === true), JSON.stringify(asked))
+  check('reject: the comment as text, and where the person types', m.text().includes('### Changes requested ' + evil) && m.paneEl.querySelectorAll('img').length === 0 && w.document.activeElement === m.paneEl.querySelector('textarea'), m.text())
+  check('reject: a note is needed', m.buttons('Post the comment')[0].disabled === true && m.text().includes('Say why you reject it'), m.text())
+  await type('one\n--close @x')
+  check('reject: the note is in the comment shown', m.paneEl.querySelector('pre[aria-label="The comment"]').textContent.endsWith('#### Note\n\none\n--close @x\n\nPosted with Foreman'), m.text())
+  answers.rejection = Object.assign({}, rejection, { head: 'b'.repeat(40) })
+  await again()
+  check('reject: another commit has to be read first', m.text().includes('Someone pushed another commit') && m.buttons('Post the comment')[0].disabled === true, m.text())
+  m.buttons('I have read it')[0].click()
   await sleep(30)
-  check('views: allow is left for the person to send', kinds('draft').join() === '/foreman allow bf281514' && kinds('did').length === 0, JSON.stringify(S.preview.chat.get()))
+  m.paneEl.querySelector('input[type=checkbox]').click()
+  await sleep(30)
+  S.preview.act = () => ({ refused: 'Foreman is off.' })
+  m.buttons('Post and close')[0].click()
+  await sleep(50)
+  check('reject: one that did not start keeps the form and the note', toasts().includes('Foreman is off.') && m.paneEl.querySelector('textarea').value === 'one\n--close @x', toasts())
+  delete S.preview.act
+  await sleep(1600)
+  m.buttons('Post and close')[0].click()
+  await sleep(50)
+  const sent = rejected().slice(-1)[0] || {}
+  check('reject: posts what was shown', sent.number === 6 && sent.repo === 'acme/app' && sent.note === 'one\n--close @x' && sent.close === true && sent.head === 'b'.repeat(40), JSON.stringify(sent))
+  check('reject: the form closes', !m.paneEl.querySelector('textarea') && m.buttons('Reject…').length === 1, m.text())
+  S.preview.read = p => { if (p.what === 'rejection') throw new Error('gone'); asked.push(p); return slow[p.what] || answers[p.what] }
+  answers.change = Object.assign({}, change, { number: 8 })
+  await again()
+  m.buttons('Reject…')[0].click()
+  await sleep(150)
+  m.buttons('Type it in the chat')[0].click()
+  await sleep(30)
+  check('reject: without the comment, the command is left to type', kinds('draft').join() === '/foreman reject 8 --repo acme/app', JSON.stringify(S.preview.chat.get()))
+  S.preview.read = p => { asked.push(p); return slow[p.what] || answers[p.what] }
+  answers.change = Object.assign({}, change, { verdict: 'NEEDS YOUR OK', reasons: [{ rule: 'test-skipped', label: 'test skipped', file: 'tests/t.py', line: 2, message: 'm', fix: '', marked: true, id: 'bf281514:d8233e', covers: 'It covers that line only.' }] })
+  await again()
+  check('change: a marked reason is decided there', m.buttons('Do not allow').length === 1 && m.text().includes('It covers that line only.'), m.text())
+  m.buttons('Do not allow')[0].click()
+  await sleep(30)
+  const no = JSON.parse(kinds('did').slice(-1)[0])
+  check('change: by the id that names its repository', no.action === 'deny' && no.id === 'bf281514:d8233e' && no.path === '/w/app', JSON.stringify(no))
+  answers.change = change
+  ids = []
+  S.preview.chat.set([])
+  m.buttons('Back')[0].click()
+  await sleep(30)
   await tab('Repository')
   check('repository: the branch and why', m.text().includes('feat/xBlocked2 commits over origin/main · 1 uncommitted file') && m.text().includes('Gone ' + evil) && m.text().includes('Fix: Restore it'), m.text().slice(0, 600))
   check('repository: the lists', m.text().includes('Pull requests · 2') && m.text().includes('Ready for you') && m.text().includes('Not checked yet') && m.text().includes('#12An issue'), m.text())

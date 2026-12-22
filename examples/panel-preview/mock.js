@@ -184,6 +184,10 @@
         { number: 15, title: 'Free shipping over 50, with a title long enough that it does not fit in one line of the pane', branch: 'feat/ship', url: 'https://github.com/acme/app/pull/15', draft: false, mergeable: 'UNKNOWN', ci: 'CI running', closes: ['#4', '#5'], line: null }],
       issues: [{ number: 21, title: 'An expired coupon gives no notice', url: 'https://github.com/acme/app/issues/21' }, { number: 24, title: 'Rounding in soles', url: 'https://github.com/acme/app/issues/24' }] }
     var blocked = asked.number === 9
+    if (asked.what === 'rejection') return { what: 'rejection', problem: null, age: 0, number: asked.number, title: '', url: null, head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', state: 'OPEN',
+      verdict: blocked ? 'BLOCKED' : 'CLEAN', needs_note: !blocked, slug: 'acme/app', path: '/home/dev/app', read_at: now,
+      before: '### Foreman: changes requested' + (blocked ? '\n\nForeman\'s deterministic check found 2 blocker(s) at `a1b2c3d`:\n\n- **test file deleted** `tests/test_checkout.py`\n- **check entry point changed** `package.json:12`' : ''),
+      note_heading: '\n\n#### Note from the reviewer\n\n', after: '\n\n<sub>Posted with `/foreman reject` from Hermes Agent.</sub>' }
     return { what: 'change', problem: null, age: 0, number: asked.number || 12, branch: blocked ? 'chore/checkout' : 'feat/tz', title: blocked ? 'Clean up the checkout' : 'Store every schedule in UTC',
       url: 'https://github.com/acme/app/pull/' + (asked.number || 12), base: 'main', head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', state: 'OPEN', draft: false, mergeable: 'MERGEABLE',
       ci: blocked ? 'CI failing (1 of 3)' : 'CI passing', closes: blocked ? [] : ['#8'], verdict: blocked ? 'BLOCKED' : 'CLEAN', reasons: blocked ? [deleted, check] : [], more: 0, slug: 'acme/app', path: '/home/dev/app', read_at: now,

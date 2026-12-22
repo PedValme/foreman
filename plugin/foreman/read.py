@@ -103,10 +103,11 @@ def _reasons(v: dict, root: str) -> tuple:
     ids = grants.pending_ids(root) if marked else {}
     rows = [{"rule": _said(d.get("rule")), "label": _label(d.get("rule")), "file": _said(d.get("file"), panel_api.MAX_TEXT),
              "line": _number(d.get("line")), "message": _said(d.get("message"), MAX_WORDS), "fix": _said(d.get("fix"), MAX_WORDS),
-             "marked": waits, "id": ids.get(d.get("fingerprint")) if waits else None}
+             "marked": waits, "id": ids.get(d.get("fingerprint")) if waits else None,
+             "covers": commands._covers(str(d.get("rule") or "")) if waits else None}
             for waits, found in ((False, v.get("blockers") or []), (True, marked)) for d in found]
     rows += [{"rule": None, "label": "could not inspect", "file": None, "line": None, "message": _said(e, MAX_WORDS),
-              "fix": None, "marked": False, "id": None} for e in v.get("errors") or []]
+              "fix": None, "marked": False, "id": None, "covers": None} for e in v.get("errors") or []]
     return rows[:MAX_ROWS], max(0, len(rows) - MAX_ROWS)
 
 
