@@ -103,10 +103,11 @@ def _reasons(v: dict, root: str) -> tuple:
     ids = grants.pending_ids(root) if marked else {}
     rows = [{"rule": _said(d.get("rule")), "label": _label(d.get("rule")), "file": _said(d.get("file"), panel_api.MAX_TEXT),
              "line": _number(d.get("line")), "message": _said(d.get("message"), MAX_WORDS), "fix": _said(d.get("fix"), MAX_WORDS),
-             "marked": waits, "id": ids.get(d.get("fingerprint")) if waits else None}
+             "marked": waits, "id": ids.get(d.get("fingerprint")) if waits else None,
+             "covers": commands._covers(str(d.get("rule") or "")) if waits else None}
             for waits, found in ((False, v.get("blockers") or []), (True, marked)) for d in found]
     rows += [{"rule": None, "label": "could not inspect", "file": None, "line": None, "message": _said(e, MAX_WORDS),
-              "fix": None, "marked": False, "id": None} for e in v.get("errors") or []]
+              "fix": None, "marked": False, "id": None, "covers": None} for e in v.get("errors") or []]
     return rows[:MAX_ROWS], max(0, len(rows) - MAX_ROWS)
 
 
@@ -292,6 +293,11 @@ def _waits(v: dict, blocks: bool, note: str, unpushed: str) -> list:
     return [{"kind": kind, "text": _said(text, panel_api.MAX_TEXT)} for kind, text in out]
 
 
+def _ask_again(github: _Replies, v: dict) -> None:
+    if v.get("error") and v.get("head_oid") and not any(isinstance(r, board.GhError) for r in github.said.values()):
+        github.said.clear()  # it moved while it was read: the next look asks again
+
+
 def _change(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
     root, note, unpushed, own = _root(repo), "", "", None
     github = _github(root, ("change", change), fresh)
@@ -302,8 +308,7 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool
         slug, branch, title, url = v.get("name") or _slug(root), v.get("head") or "", v.get("title"), v.get("url")
         facts = {"draft": v["draft"], "mergeable": _mergeable(v["mergeable"]), "ci": v["ci"], "closes": _closes(v["closes"])} \
             if "ci" in v else None
-        if v.get("error") and v.get("head_oid") and not any(isinstance(r, board.GhError) for r in github.said.values()):
-            github.said.clear()  # it moved while it was read: the next look asks again
+        _ask_again(github, v)
         ref = pipeline.Ref(slug, root, "pr", number, branch=branch)
     else:
         v = _branch_verdict(root, change or "", keys)
@@ -337,13 +342,55 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool
                 **(facts or {"draft": None, "mergeable": None, "ci": None, "closes": []}), **_verdict(v, root))
 
 
+# ─── rejection ───────────────────────────────────────────────────────────────
+
+MAX_COMMENT = 65536  # GitHub takes no longer one
+
+
+def _rejection(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
+    """The comment a rejection would post: ``before`` + ``after``, or ``before`` + ``note_heading`` + the note +
+    ``after``. These three keep their line breaks; their outside words were cleaned as the comment's are."""
+    root, number = _root(repo), int(change)
+    reason = board._local_has_github(root)
+    if reason:
+        raise Unanswered("GitHub is not available here: %s." % reason)
+    github = _github(root, ("rejection", change), fresh)
+    v = board.pr_verdict(root, number, record=False)
+    _ask_again(github, v)
+    head = v.get("head_oid") or ""
+    if not board._OID.fullmatch(head):  # a rejection is held to the commit the person saw
+        raise Unanswered("Foreman cannot read PR #%d: %s." % (number, str(v.get("error") or "no head commit").rstrip(".")))
+    parts = before, heading, after = board.reject_parts(v, board.review_to_post(v, root))
+    if len(before) + len(after) > MAX_COMMENT:
+        raise Unanswered("The reasons are longer than a comment on GitHub can be.")
+    return {"number": number, "title": _said(v.get("title"), panel_api.MAX_TITLE), "url": panel_api.https_url(v.get("url")),
+            "head": head, "state": _said(v.get("state")) or None, "verdict": None if v.get("error") else _said(v["verdict"]),
+            "needs_note": bool(board.needs_note(v)), "before": before, "note_heading": heading, "after": after,
+            "digest": board.digest_of(parts),
+            "slug": _said(v.get("name") or _slug(root)), "path": _said(root, 4096), "read_at": github.at}
+
+
 # ─── waiting ─────────────────────────────────────────────────────────────────
+
+LINE_RULES = ("test-skipped", "check-weakened")
+
+
+def _placed(entry: dict) -> tuple:
+    """(path, line or None) of a finding that waits."""
+    location = str(entry.get("location") or "")
+    m = re.fullmatch(r"(.*):(\d{1,9})", location)
+    return (m.group(1), int(m.group(2))) if m else (location, None)
+
+
+def marked_line(root: str, entry: dict) -> Optional[str]:
+    return _marked_line(root, entry, *_placed(entry))
+
 
 def _marked_line(root: str, entry: dict, path: str, number: Optional[int]) -> Optional[str]:
     """The line a marked finding is about, read from the working tree, only when it is the very line the grant would
     bind (its fingerprint says so) and carries no secret. None for a finding about a whole file."""
     rule = entry.get("rule")
-    if rule not in ("test-skipped", "check-weakened") or number is None or os.path.isabs(path) or ".." in path.split("/"):
+    if rule not in LINE_RULES or number is None or os.path.isabs(path) or ".." in path.split("/"):
         return None
     full = os.path.join(root, *path.split("/"))
     try:
@@ -401,13 +448,11 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
                                        for i in items])[:MAX_ROWS]]
     allows = []
     for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending])[:MAX_ROWS]:
-        root, location = str(e.get("repo") or ""), str(e.get("location") or "")
-        m = re.fullmatch(r"(.*):(\d{1,9})", location)
-        path, number = (m.group(1), int(m.group(2))) if m else (location, None)
+        root, (path, number) = str(e.get("repo") or ""), _placed(e)
         allows.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
                             "file": _said(path, panel_api.MAX_TEXT), "line": number,
                             "message": _said(e.get("message"), MAX_WORDS),
-                            "marked_line": _marked_line(root, e, path, number) if root in slugs else None,
+                            "marked_line": marked_line(root, e) if root in slugs else None,
                             "covers": commands._covers(str(e.get("rule") or ""))}, **placed))
     return {"changes": changes, "allows": allows,
             "more": max(0, len(items) - MAX_ROWS) + max(0, len(pending) - MAX_ROWS)}
@@ -415,7 +460,8 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
 
 # ─── The call ────────────────────────────────────────────────────────────────
 
-WHAT: dict = {"repositories": _repositories, "repository": _repository, "change": _change, "waiting": _waiting}
+WHAT: dict = {"repositories": _repositories, "repository": _repository, "change": _change, "rejection": _rejection,
+              "waiting": _waiting}
 
 
 def _root(repo: Optional[str]) -> str:
@@ -510,12 +556,14 @@ def read(params: Any, sid: str) -> dict:
     if not isinstance(what, str) or what not in WHAT:
         raise act.Refused("Foreman does not know that question. Update Foreman.")
     cwd = cwd if isinstance(cwd, str) and len(cwd) <= 4096 else None
-    if what in ("repository", "change"):
+    if what in ("repository", "change", "rejection"):
         repo = params.get("repo")
         if repo is not None and not (isinstance(repo, str) and 0 < len(repo) <= 4096):
             raise act.Refused("Foreman: that is not a repository's name.")
     if what == "change":
         change = act._change(params).strip()
+    elif what == "rejection":
+        change = str(act._number(params))
     fn, fresh = WHAT[what], params.get("fresh") is True
     # Without ``repo`` the key does not say which repository it is about, and the chat may move to another one.
     keep = LOCAL_SECONDS if repo is not None or what in ("repositories", "waiting") else 0.0

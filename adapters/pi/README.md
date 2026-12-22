@@ -51,7 +51,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   left one of those in it is sent back once, with what to undo, as a message the model reads and you see. A run
   that only talked is never sent back. Seen: a skip copied in with `cp` from the shell was sent back once; the agent
   removed it and fixed the code, and the second settle passed.
-- **Your command**, `/foreman status [path]`, `/foreman allow [id]`, `/foreman help`, answered by the extension
+- **Your command**, `/foreman status [path]`, `/foreman allow [[--deny] <id>]`, `/foreman help`, answered by the extension
   with no model turn, also in `pi -p` (on standard output there; with `--mode json`, on standard error, so pi's
   event stream stays clean). Allowing a finding needs you at pi's interface (its terminal UI, or a client
   on its RPC mode): with `-p` or `--mode json` it does nothing. Seen: `pi -p "/foreman allow 328d40c6"` answered

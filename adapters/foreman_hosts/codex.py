@@ -348,8 +348,8 @@ _NO_ALLOW_WORDS = (
      "Review each one, then %s:" % _YOURSELF),
     (re.compile(r"it waits until you run `foreman allow <id>`\."), "it waits for you: " + _YOURSELF + "."),
     (re.compile(r"waiting for `foreman allow <id>`"), "waiting for you: " + _YOURSELF),
-    (re.compile(r"(foreman allow\s+)\[id\](\s+)list findings the agent marked, or allow one of them \(you only\)"),
-     r"\1    \2list the findings the agent marked"),
+    (re.compile(r"(foreman allow\s+)\[\[--deny\] <id>\](\s+)list findings the agent marked, allow one, or say no to it \(you only\)"),
+     r"\1\2list the findings the agent marked"),
     (re.compile(r"is the user's decision, typed by them \(foreman allow <id>\)\. Ask them to review it\."),
      "is the user's decision, and not available in Codex: ask them to review it, then fix the finding or commit "
      "the change themselves."),
@@ -396,11 +396,11 @@ _EFFORT_WORD = "(?:%s)" % "|".join(EFFORTS)
 _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
-    r"[ \t]*/?foreman(?:[ \t]+(?:status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+)?|help"
+    r"[ \t]*/?foreman(?:[ \t]+(?:status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
     % (_EFFORT_WORD, _MODEL_LIKE, _EFFORT_WORD), re.I)
-_ALLOW_ID = re.compile(r"[ \t]*/?foreman[ \t]+allow[ \t]+\S+[ \t]*", re.I)
+_ALLOW_ID = re.compile(r"[ \t]*/?foreman[ \t]+allow[ \t]+\S.*", re.I)  # of what is a command: a yes or a no
 NO_ALLOW = ("Foreman: allowing a finding is not available in Codex yet. Nothing Codex tells its hooks was shown to "
             "tell your own prompt in an interactive session from a prompt the agent writes for a subagent or a "
             "resumed session, and allowing must stay out of the agent's reach. To let a marked finding through, "

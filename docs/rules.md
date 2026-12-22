@@ -19,7 +19,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
    remotes, a refspec it cannot resolve), or a command it could not inspect. A marked finding and a merge are decided
    with `/foreman allow` and `/foreman merge`.
 3. **The agent cannot wave itself through.** A false-positive marker (`foreman:allow`) escalates to the user's
-   approval; it never passes alone.
+   approval; it never passes alone. A person who does not allow it (`/foreman allow --deny`) is not asked again while
+   what was marked stays the same, and the agent is told to fix it.
 4. **Two moments.** Before `git commit`, `git push`, `gh pr create` and `gh pr merge` (the real diff is inspected,
    not the command text), and before the agent finishes a turn in which it edited code (`pre_verify`, bounded).
 5. **One command.** Everything lives under `/foreman`; no other slash command is registered. Native Hermes commands
@@ -66,8 +67,9 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
     may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
     Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
-    panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card that names it
-    exactly ([0013](decisions/0013.md)).
+    panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
+    names it exactly: a merge and a rejection are held to the commit it showed, a rejection to its comment too, an
+    allow or a no to one finding in one repository ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.
@@ -78,8 +80,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes
     profile.
-24. **What a person decides stays out of the agent's reach, in every harness.** `allow` and `merge` exist only where
-    the model cannot type them (a command the person types; never a tool, never the agent's shell), an agent that
+24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `reject` and
+    `merge` exist only where the model cannot type them (a command the person types; never a tool, never the agent's shell), an agent that
     runs them is blocked, and with nobody attending they do nothing. A harness that gives no sound sign that a
     person typed the command does not offer `allow` at all (Codex today): the finding is fixed, or the person
     commits it themselves. Outside Hermes a merge, a comment or a close is Foreman's own `gh` process (no shell,

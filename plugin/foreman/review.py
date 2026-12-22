@@ -893,10 +893,11 @@ def local_target(root: str, branch: Optional[str], keys: tuple, platform: Option
         raise GitError("no base branch found for `%s` (no main/master to compare with)" % branch)
     diff = repo.git("diff", "-M", *_DIFF_OPTS, base, head)
     report = detector.scan_range(repo, base, head, scope="branch", base_label=label, sarif_at_head=True)
-    det, blocked = _det_dicts(report.findings, root)
+    findings = grants.with_denials(report.findings, root)
+    det, blocked = _det_dicts(findings, root)
     from .verdicts import verdict_of
-    word = verdict_of([f for f in report.findings if not f.allowed], report.errors,
-                      [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint, root)])
+    word = verdict_of([f for f in findings if not f.allowed], report.errors,
+                      [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, root)])
     subjects = _subjects(repo, "%s..%s" % (base, head))
     return Target("branch", branch, "branch %s%s" % (branch, ": " + subjects if subjects else ""), root, slug, diff,
                   label, det, blocked, head=repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}"),

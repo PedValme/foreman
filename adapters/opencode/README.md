@@ -113,7 +113,7 @@ of `examples/cart` with the link above:
   the agent asked for a one-line change elsewhere, the review (the session's own model) found the loosened
   assertion, the agent was sent back, put the exact value back, and the next review passed.
 - **Your command through the server part** (the apps, the HTTP API, the SDK, a TUI without the TUI part):
-  `/foreman` (the board), `verdict`, `pipeline`, `prs`, `issues`, `use`, `status [path]`, `allow [id]`, `review`,
+  `/foreman` (the board), `verdict`, `pipeline`, `prs`, `issues`, `use`, `status [path]`, `allow [[--deny] <id>]`, `review`,
   `reviewer`, `help`: code, no model turn. A server command answers only through an error notice, so the reply
   appears as one (on a new session its title reads "Failed to set up session"; the text is Foreman's). A server
   command cannot tell who sent it, so it never counts as a person there, with one exception: `/foreman allow <id>`
@@ -152,7 +152,8 @@ terminal, a plugin the agent plants):
   asked "Merge PR #21 of PedValme/foreman-demo (8ef72a5, squash) into main?" in the select dialog and, on Merge,
   merged it by squash and showed the review's verdict and who reviewed. `/foreman reject 3 <note>` posted the
   comment on the pull request and showed it in a dialog.
-- **Allow**: `/foreman allow <id>` asks you to confirm that finding's id in a dialog first. Seen: a commit of a
+- **Allow**: `/foreman allow <id>` asks you to confirm that finding's id in a dialog first; `--deny`
+  asks the same way before it says no. Seen: a commit of a
   skip marked `foreman:allow` was refused with its id; `/foreman allow <id>` asked "Allow the Foreman finding
   <id>?", Allow answered that it was allowed for 24 hours for that marked line only, and the same commit then
   passed.

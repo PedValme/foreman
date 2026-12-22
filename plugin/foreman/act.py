@@ -3,8 +3,9 @@ person would type, started without a chat box on screen, its progress and its re
 
 - One core: an action is turned into the arguments of its command and runs that command's own function, with every check
   and confirmation it has. No rule lives here or in the interface.
-- A closed list: what is not in ``ACTIONS`` does not exist, and each value is read into a number, an id or a name before
-  it becomes an argument; nothing the interface sends is passed on as text.
+- A closed list: what ``act`` does not name does not exist, and each value is read into a number, an id or a name before
+  it becomes an argument; nothing the interface sends is read as a command's text. A rejection's note is the one free
+  text, and it goes to ``board.reject`` as the note, never through the words of a command.
 - Who may: Hermes gives a plugin method the permission of a plugin's command (``session:control``) and, since the call
   names its chat, that chat's own authorization. No tool and no REST route leads here, so the agent has no way in.
 - The call answers at once, with the id of the command's record; the work goes on in its thread (``running.start``).
@@ -27,6 +28,10 @@ logger = logging.getLogger(__name__)
 _RUN = re.compile(r"[0-9a-f]{12}")
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
+_HEAD = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_FINDING = re.compile(r"[0-9a-f]{8}(?::[0-9a-f]{6})?")  # as ``read`` gives it (``grants._shown_ids``)
+MAX_NOTE = 4000
 
 
 class Refused(Exception):
@@ -79,20 +84,64 @@ ACTIONS: dict = {
 }
 
 
-def _in_chat(cwd: Optional[str], keys: tuple, typed: str) -> Callable[[], str]:
-    """The typed command's own work, with the chat's repository and folder, looked up in the work's thread: a share may
-    take its time. Without a repository it asks which one, as the typed command does."""
-    from . import commands
-    name, _, rest = typed.partition(" ")
-    fn = commands.SUBCOMMANDS[name][0]
-
+def _in_chat(cwd: Optional[str], keys: tuple, do: Callable[[], str]) -> Callable[[], str]:
+    """``do`` with the chat's repository and folder, looked up in the work's thread: a share may take its time."""
     def work() -> str:
         token = board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
         try:
-            return commands.run_or_ask(fn, typed, rest, keys, "local")
+            return do()
         finally:
             board.CHAT.reset(token)
     return work
+
+
+def _typed(typed: str, keys: tuple) -> Callable[[], str]:
+    """The typed command's own work. Without a repository it asks which one, as the typed command does."""
+    from . import commands
+    name, _, rest = typed.partition(" ")
+    fn = commands.SUBCOMMANDS[name][0]
+    return lambda: commands.run_or_ask(fn, typed, rest, keys, "local")
+
+
+def _note(params: dict) -> str:
+    """The note of the form, its lines kept and each one cleaned."""
+    value = params.get("note")
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > MAX_NOTE:
+        raise Refused("Foreman: a note is text of at most %d characters. Nothing was posted." % MAX_NOTE)
+    value = value.encode("utf-8", "replace").decode("utf-8")  # half an emoji cannot be written to a file
+    return "\n".join(detector.printable(line) for line in value.splitlines()).strip()
+
+
+def _reject(params: dict, keys: tuple) -> tuple:
+    """``/foreman reject`` from a form: it showed the comment, and whether it closes, for one commit."""
+    number, repo, note, close = _number(params), _repo(params), _note(params), params.get("close") is True
+    head = params.get("head")
+    if not isinstance(head, str) or not _HEAD.fullmatch(head):
+        raise Refused("Foreman: that form does not say which commit it showed. Nothing was posted.")
+    digest = params.get("digest")
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise Refused("Foreman: that form does not say which comment it showed. Nothing was posted.")
+
+    def do() -> str:
+        root, _number_, _rest, problem = board._prepare_pr("%d%s" % (number, repo), keys, "local", "reject")
+        return problem or board.reject(root, number, note, close, True, repo, head, digest)
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    # The note is in the record's words too: another note is another rejection, not the same click twice.
+    return do, "reject %d%s%s%s" % (number, repo, " --close" if close else "", " · " + note if note else "")
+
+
+def _decide(params: dict, keys: tuple) -> tuple:
+    """The person's yes or no to one marked finding, in the repository its card is about."""
+    from . import commands
+    wanted, path, deny = params.get("id"), params.get("path"), params["action"] == "deny"
+    if not isinstance(wanted, str) or not _FINDING.fullmatch(wanted):
+        raise Refused("Foreman: that is not a finding's id.")
+    if not isinstance(path, str) or not 0 < len(path) <= 4096 or not os.path.isabs(path) or detector.printable(path) != path:
+        raise Refused("Foreman: that finding's card names no repository.")
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    return (lambda: commands.decide(wanted, deny, path)), "allow %s%s" % ("--deny " if deny else "", wanted)
 
 
 def _point(params: dict, keys: tuple) -> tuple:
@@ -155,17 +204,23 @@ def act(params: Any, sid: str) -> dict:
         work, typed = _use(params, keys)
     elif action == "choose":
         work, typed = _choose(params, keys)
+    elif action == "reject":
+        do, typed = _reject(params, keys)
+        work = _in_chat(cwd, keys, do)
+    elif action in ("allow", "deny"):
+        work, typed = _decide(params, keys)
     elif isinstance(action, str) and action in ACTIONS:
         typed = ACTIONS[action](params)
         if running.open_choice(keys) is not None:
             running.close_choice(keys)  # the person moved on, as when they type another command
-        work = _in_chat(cwd, keys, typed)
+        work = _in_chat(cwd, keys, _typed(typed, keys))
     else:
         raise Refused("Foreman does not know that action. Update Foreman, or type the command.")
     # The chat's own id goes last, as a typed command leaves it: the pane answers a card there (and reads four of them).
     sessions = [k for k in keys if k != sid][:3] + [sid]
     # The same words in another folder may be about another repository: not the same run.
-    at = cwd if params.get("repo") is None and params.get("id") is None else None
+    at = params["path"] if action in ("allow", "deny") else \
+        cwd if params.get("repo") is None and params.get("id") is None else None
     return {"id": running.start(work, typed.split(None, 1)[0], "/foreman " + typed, sessions, board._CTX, at)}
 
 

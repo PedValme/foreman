@@ -125,7 +125,7 @@ class SwitchingOff(PiCase):
         self.assertEqual(out.get("action"), "block")
 
     def test_the_agent_cannot_type_the_persons_allow_through_a_nested_pi(self):
-        for command in ("pi -p '/foreman allow 3f2a'",
+        for command in ("pi -p '/foreman allow 3f2a'", "pi -p '/foreman allow --deny 3f2a'",
                         "echo '{\"type\":\"prompt\",\"message\":\"/foreman allow 3f2a\"}' | pi --mode rpc"):
             out = self.ask("shell", command=command)
             self.assertEqual(out.get("action"), "block", command)

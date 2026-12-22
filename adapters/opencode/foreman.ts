@@ -185,6 +185,15 @@ export function needsPerson(args: string): boolean {
   return words.length > 1 && words[0].toLowerCase() === "allow"
 }
 
+/** What `/foreman allow <id>` or `/foreman allow --deny <id>` asks the person to confirm: the finding, and which of the
+ * two it is (a phone's keyboard writes two dashes as one long one, and Foreman reads that too). */
+export function decision(args: string): { id: string; deny: boolean; question: string } {
+  const words = args.split(/\s+/).filter(Boolean).slice(1)
+  const isDeny = (w: string) => /^(?:--|[\u2013\u2014])deny$/.test(w)
+  const id = words.find((w) => !isDeny(w)) ?? "", deny = words.some(isDeny)
+  return { id, deny, question: deny ? `Say no to the Foreman finding ${id}?` : `Allow the Foreman finding ${id}?` }
+}
+
 /** A question as the Python side sent it, or undefined when it is not shaped as the protocol says. */
 export function questionOf(answer: Answer): Question | undefined {
   const q = answer?.question
@@ -371,14 +380,14 @@ export default {
       editor.add({
         name: "foreman",
         description: "Foreman: the board | verdict [pr|branch] | pipeline | prs | issues | use [path|n] | status [path] | "
-                     + "allow [id] | review [target] [--fresh] | reviewer | help (merge, reject, choosing the reviewer: in the TUI)",
+                     + "allow [[--deny] id] | review [target] [--fresh] | reviewer | help (merge, reject, choosing the reviewer: in the TUI)",
         execute: async (input: any) => {
           const args = commandArgs(input?.prompt)
           let attended = false
           if (needsPerson(args)) {
             try {
-              await question(String(input.sessionID), `Allow the Foreman finding ${args.split(/\s+/)[1]}?`,
-                             [args.split(/\s+/)[1]])
+              const asked = decision(args)
+              await question(String(input.sessionID), asked.question, [asked.deny ? `--deny ${asked.id}` : asked.id])
               attended = true
             } catch {
               attended = false

@@ -152,9 +152,16 @@ commit-message line `foreman:allow <path>: <reason>`). The mark never passes alo
 short id, and the agent is told to ask you.
 
 ```
-/foreman allow           list what is waiting
-/foreman allow <id>      allow that exact finding for 24 hours
+/foreman allow               list what is waiting
+/foreman allow <id>          allow that exact finding for 24 hours
+/foreman allow --deny <id>   say no: the agent is told to fix it
 ```
+
+Without an id, where Hermes can ask in place (a terminal, a messaging chat, the phone), it also asks about the oldest one:
+allow, do not allow, or not now. A finding you do not allow waits for you no more and is not put to you again while what
+was marked stays the same: it blocks like any other, and the agent reads that you did not allow it and that it has to be
+fixed. If you change your mind, `/foreman allow <id>` still allows it (its id is in the verdict); and `--deny` takes
+back an exception you gave.
 
 An exception covers exactly what you reviewed, in the repository where it was found: for a marked line, that line
 and the test below it (for a skip called inside a test's body, that test); for a file, that version of the file. Any
@@ -198,7 +205,7 @@ which only you can type.
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
 | `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
-| `/foreman allow [id]` | list or allow findings the agent marked |
+| `/foreman allow [[--deny] <id>]` | list the findings the agent marked, allow one, or say no to it |
 | `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
@@ -384,8 +391,10 @@ through: **Merge** checks everything again. What is read from GitHub may be abou
 
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
 `/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
-spends model tokens) run theirs, and the result opens in the pane. **Reject…** and **Allow…** still put their command in
-the chat box for you to finish, never over text you are typing. An action belongs to the chat you are in, on screen or not; where
+spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
+would be posted, a place for your note and whether to close the pull request; if another commit is pushed
+or the comment changes meanwhile, nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
+allow**, with what your OK covers. An action belongs to the chat you are in, on screen or not; where
 there is none, the button copies the command instead and says so. The buttons never switch views, and a repeated click
 within a moment does nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
 remembered close of its pane (left, for example, by a layout the app assembled), so the pane comes back as a tab. If the gateway stops answering, the cards stay with a
@@ -514,8 +523,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `config.yaml`). No other command changes your config.
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
   temporary copy of a SARIF report (below):
-  `foreman-grants.json` (findings waiting for you and the exceptions you allowed: rule, file, line, message, no file
-  contents), `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
+  `foreman-grants.json` (findings waiting for you, the exceptions you allowed and the ones you did not: rule, file, line,
+  message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
   finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands,
@@ -525,7 +534,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
   that is not checked out, a SARIF report committed there is copied to a temporary directory of the system, read,
   and deleted.
-- **Runs the GitHub CLI (`gh`) only when you type a `/foreman` subcommand**, with its own login, in the repository's
+- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type or what you do in the pane**, with its own login, in the repository's
   directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`. Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed
@@ -548,12 +557,13 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
   Neither of these calls the network. `plugin.foreman.read`, read-only too, answers what the pane asks about: your
-  repositories, one repository, one change, and what waits for you. For a repository or a change it runs your own `gh`
-  (its open pull requests and issues, or one pull request), about once a minute at most for each while the pane shows it,
-  and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
+  repositories, one repository, one change, the comment a rejection would post, and what waits for you. For a repository,
+  a change or a rejection it runs your own `gh` (its open pull requests and issues, or one pull request), about once a
+  minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
   and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
-  review, merge, confirm or cancel a merge, choose a repository) exactly as its command does; Hermes opens it only to a
-  window that may control that chat, and the agent has no way to it.
+  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
+  repository) exactly as its command does; Hermes opens it only to a window that may control that chat, and the agent has
+  no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
   telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
   remembered repository answers, and is left behind when a network share does not).
@@ -746,6 +756,10 @@ same-model warning compares with the main model in your config, not one you swit
   refused, since GitHub would merge it later on its own.
 - **The pane has three views**, For you, Repository and Activity, a menu to choose the repository, and opens each change
   with its reasons, its review and what is missing before it can merge.
+- **You can say no to a finding the agent marked**: `/foreman allow --deny <id>`. It stops waiting for you, and the agent
+  is told to fix it. The pane has both answers as buttons, and rejects a pull request from a form that shows the comment
+  first. `/foreman allow` alone asks about the oldest one where Hermes can ask in place.
+- **The merge question is shorter on the phone**: what is merged and what to know about it, without the command.
 - **The buttons of the pane act by themselves.** They used to put a command in the chat box, so they needed a chat on
   screen and filled it; now they do the same work, with the same checks, and the result opens in the pane.
 - **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to

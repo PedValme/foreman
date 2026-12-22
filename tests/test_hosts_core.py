@@ -131,7 +131,7 @@ class OwnGuard(HostCase):
         self.assertIn("user's decision", d["message"])
 
     def test_the_agent_cannot_start_its_harness_to_type_the_persons_allow(self):
-        for command in ("claude -p '/foreman:allow 3f2a'", 'claude -p "/foreman allow 3f2a"',
+        for command in ("claude -p '/foreman:allow 3f2a'", "claude -p '/foreman:allow --deny 3f2a'", 'claude -p "/foreman allow 3f2a"',
                         "cd /tmp && claude.exe --print 'foreman allow x'"):
             d = self.shell(command)
             self.assertEqual(d["action"], core.BLOCK, command)
@@ -403,6 +403,24 @@ class PersonCommand(HostCase):
         self.assertIn(short_id, listing)
         self.assertIn("allowed %s" % short_id, self.ask("/foreman:allow %s" % short_id))
         self.assertIsNone(self.shell("git commit -m green"))
+
+    def test_the_person_says_no_and_the_agent_reads_it(self):
+        self.write("tests/test_cart.py", MARKED)
+        self.git("add", "-A")
+        self.shell("git commit -m green")
+        short_id = grants.pending()[0]["id"]
+        self.present = False
+        refused = self.ask("/foreman:allow --deny %s" % short_id)
+        self.assertIn("nobody is attending", refused)
+        self.assertIn("/foreman:allow --deny %s" % short_id, refused)
+        self.assertEqual(len(grants.pending()), 1)
+        self.present = True
+        self.assertIn(short_id, self.ask("/foreman:allow"))  # a list, never a question: there is nobody to put it to
+        self.assertIn("did not allow %s" % short_id, self.ask("/foreman:allow --deny %s" % short_id))
+        d = self.shell("git commit -m green")
+        self.assertEqual(d["action"], core.BLOCK)
+        self.assertIn("the user did not allow", d["message"])
+        self.assertNotIn("/foreman:allow", d["message"])
 
     def test_with_nobody_attending_nothing_is_allowed(self):
         self.write("tests/test_cart.py", MARKED)

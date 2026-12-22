@@ -63,7 +63,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
         worktree = detector.scan_worktree(repo)
     except GitError as e:
         return {"verdict": "ERROR", "repo": root, "message": str(e)}
-    findings = _dedupe(branch.findings + worktree.findings)
+    findings = grants.with_denials(_dedupe(branch.findings + worktree.findings), root)
     blockers = [f for f in findings if not f.allowed]
     marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, root)]
     granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, root)]
@@ -209,33 +209,91 @@ def cmd_status(args: str, keys: tuple = (), platform: Optional[str] = None) -> s
     return format_verdict(verdict_for_args(args, keys, platform))
 
 
+ALLOW_USAGE = "Usage: /foreman allow [<id>]   or, to say no: /foreman allow --deny <id>. Nothing was changed."
+_DENY = re.compile("(?:--|[\u2013\u2014])deny")  # a phone's keyboard writes two dashes as one long one
+
+
 def cmd_allow(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
-    short_id = args.strip().split()[0] if args.strip() else ""
-    if not short_id:
-        items = grants.pending()
-        if not items:
-            return "Foreman: nothing is waiting for your approval."
-        lines = ["Marked `%s` by the agent and waiting for you. Review each one; `/foreman allow <id>` lets that "
-                 "exact finding through for 24 hours:" % MARKER]
-        for e in items:
-            age = int((time.time() - (e.get("created") or time.time())) // 60)
-            lines.append("  %s  [%s] %s — %s (%d min ago%s)" % (_one(e.get("id", "?")), _one(e.get("rule", "?")),
-                                                              _one(e.get("location", "?")), _one(e.get("message", "")),
-                                                              age, ", " + _one(e["repo"]) if e.get("repo") else ""))
-        return "\n".join(lines)
-    ok, entry = grants.grant(short_id)
+    words = args.split()
+    ids = [w for w in words if not _DENY.fullmatch(w)]
+    # Never a word read past ("--dney", "no", a second id): the id beside it would be allowed.
+    if len(ids) > 1 or any(w[0] in "-\u2013\u2014" for w in ids):
+        return ALLOW_USAGE
+    if words:
+        return decide(ids[0] if ids else "", deny=len(ids) < len(words))
+    items = grants.pending()
+    if not items:
+        return "Foreman: nothing is waiting for your approval."
+    return _ask_about(items) or _waiting_list(items)
+
+
+def _waiting_list(items: list) -> str:
+    return "\n".join(["Marked `%s` by the agent and waiting for you. Review each one; `/foreman allow <id>` lets that "
+                      "exact finding through for 24 hours:" % MARKER] + [_waiting_line(e) for e in items])
+
+
+def _waiting_line(e: dict) -> str:
+    age = int((time.time() - (e.get("created") or time.time())) // 60)
+    return "  %s  [%s] %s — %s (%d min ago%s)" % (_one(e.get("id", "?")), _one(e.get("rule", "?")),
+                                                  _one(e.get("location", "?")), _one(e.get("message", "")),
+                                                  age, ", " + _one(e["repo"]) if e.get("repo") else "")
+
+
+MAX_LOOKED = 20  # findings whose line is looked for before asking
+
+
+def _to_ask(items: list) -> tuple:
+    """(the oldest finding that is still there, its line). One whose mark was reworded since waits for days: asked
+    about first, it would get the yes meant for the line that replaced it."""
+    from . import read
+    items = items[:MAX_LOOKED]
+    places = _board._probe_all(sorted({e["repo"] for e in items if e.get("repo") and os.path.isabs(e["repo"])}))
+    for e in items:
+        root = e.get("repo") or ""
+        line = read.marked_line(root, e) if root in places and places[root][0] else None
+        if line or e.get("rule") not in read.LINE_RULES:
+            return e, line
+    return items[0], None
+
+
+def _ask_about(items: list) -> Optional[str]:
+    """Where Hermes can ask in place, one question about one finding that waits: what was decided and what still waits,
+    or None when nothing was."""
+    if _board._asker() is None:
+        return None
+    from . import read
+    e, line = _to_ask(items)
+    where = " in %s" % _one(os.path.basename(os.path.normpath(e["repo"]))) if e.get("repo") else ""
+    lines = ["%d findings wait for you. The oldest still there:" % len(items)] if len(items) > 1 else []
+    lines += ["The agent marked this `%s`%s. Allow it for 24 hours?" % (MARKER, where),
+              "[%s] %s" % (_one(e.get("rule", "?")), _one(e.get("location", "?")))]
+    if line:
+        lines.append("  | " + line)
+    elif e.get("rule") in read.LINE_RULES:
+        lines.append("Its line cannot be shown: the working tree no longer has it as it was marked, or it looks like a secret.")
+    lines += [_one(e.get("message", ""), 300), _covers(e.get("rule", ""))]
+    answer = _board._confirm("\n".join(lines), [("allow", "Allow it"), ("deny", "Do not allow"), ("later", "Not now")])
+    if answer not in ("allow", "deny"):
+        return None
+    said, left = decide(e["key"], deny=answer == "deny"), grants.pending()
+    return "%s\n\n%s" % (said, _waiting_list(left)) if left else said
+
+
+def decide(short_id: str, deny: bool = False, repo: str = "") -> str:
+    """The person's yes or no to one marked finding (``repo``: the repository it waits in, where the id may not say)."""
+    ok, entry = (grants.deny if deny else grants.grant)(short_id, repo)
     if not ok:
         return "Foreman: %s Run `/foreman allow` to list what is waiting." % _one(entry)
+    shown = "%s [%s] %s" % tuple(_one(entry.get(k, "?")) for k in ("id", "rule", "location"))
     try:
         from . import pipeline
-        pipeline.event_in_repo(entry.get("repo") or "", "You allowed %s [%s] %s" % (
-            entry.get("id", short_id), entry.get("rule", "?"), entry.get("location", "?")))
+        pipeline.event_in_repo(entry.get("repo") or "", "You %s %s" % ("did not allow" if deny else "allowed", shown))
     except Exception:
-        logger.warning("foreman: cannot record the grant on the pipeline", exc_info=True)
-    return "Foreman: allowed %s [%s] %s for 24 hours. %s" % (_one(entry.get("id", short_id)),
-                                                            _one(entry.get("rule", "?")),
-                                                            _one(entry.get("location", "?")),
-                                                            _covers(entry.get("rule", "")))
+        logger.warning("foreman: cannot record the decision on the pipeline", exc_info=True)
+    if deny:
+        return ("Foreman: you did not allow %s. The agent is told to fix it, and you are not asked again while it stays "
+                "as it is. `/foreman allow %s` allows it if you change your mind." % (shown, _one(entry.get("id", "?"))))
+    return "Foreman: allowed %s for 24 hours. %s" % (shown, _covers(entry.get("rule", "")))
 
 
 _FILE_RULES = {"check-changed", "check-weakened", "test-moved", "test-deleted"}
@@ -265,13 +323,13 @@ def cmd_help(args: str = "", keys: tuple = (), platform: Optional[str] = None) -
               "A false positive is marked on its line with `%s` (or, for a file, a commit-message line `%s <path>: "
               "<reason>`). The mark never passes alone: it waits until you run `/foreman allow <id>`." % (MARKER, MARKER),
               "Pull requests and issues come from the GitHub CLI (`gh`) with its own login. `/foreman merge` and "
-              "`/foreman reject` write to GitHub only when you type them, through Hermes's terminal tool."]
+              "`/foreman reject` write to GitHub only when you ask for them, typed or in Desktop's pane, through Hermes's terminal tool."]
     return "\n".join(lines)
 
 
 SUBCOMMANDS: dict = {
     "status": (cmd_status, "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)"),
-    "allow": (cmd_allow, "[id]  list findings the agent marked, or allow one of them (you only)"),
+    "allow": (cmd_allow, "[[--deny] <id>]  list findings the agent marked, allow one, or say no to it (you only)"),
     **review.SUBCOMMANDS,
     "help": (cmd_help, "this help"),
 }
