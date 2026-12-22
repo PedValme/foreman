@@ -10,7 +10,8 @@ person would type, started without a chat box on screen, its progress and its re
 - The call answers at once, with the id of the command's record; the work goes on in its thread (``running.start``).
 
 Outside its chat a command cannot ask Hermes where it is, so the repository is what ``where`` tells the pane for that
-chat (``board.CHAT``), or one named by the card, which has to be one Foreman already knows.
+chat (``board.CHAT``), or one named by the card, which has to be one Foreman already knows. With neither, the command
+asks which one, as it does when typed.
 """
 from __future__ import annotations
 
@@ -66,50 +67,44 @@ def _change(params: dict) -> str:
     return " " + branch
 
 
-def _merge(params: dict) -> str:
-    method = params.get("method", "squash")
-    if method not in ("squash", "merge", "rebase"):
-        raise Refused("Foreman: that is not a way to merge.")
-    return "merge %d%s%s" % (_number(params), "" if method == "squash" else " --" + method, _repo(params))
-
-
 # The action -> its command's arguments. Never ``--yes``: what needs a confirmation is confirmed on its card.
 ACTIONS: dict = {
     "verdict": lambda p: "verdict%s%s" % (_change(p), _repo(p)),
     "review": lambda p: "review%s%s%s" % (_change(p), " --fresh" if p.get("fresh") is True else "", _repo(p)),
-    "merge": _merge,
+    "merge": lambda p: "merge %d%s" % (_number(p), _repo(p)),
     "confirm": lambda p: "merge %d --confirm %s" % (_number(p), _id(p)),
     "cancel": lambda p: "merge %d --cancel %s" % (_number(p), _id(p)),
     "repositories": lambda p: "use",  # the ones to choose from, as the question the pane draws
 }
 
 
-def _command(typed: str, keys: tuple) -> Callable[[], str]:
-    """The function of the typed command, bound to its arguments, as ``commands.handle_slash`` calls it."""
+def _in_chat(cwd: Optional[str], keys: tuple, typed: str) -> Callable[[], str]:
+    """The typed command's own work, with the chat's repository and folder, looked up in the work's thread: a share may
+    take its time. Without a repository it asks which one, as the typed command does."""
     from . import commands
     name, _, rest = typed.partition(" ")
     fn = commands.SUBCOMMANDS[name][0]
-    return lambda: fn(rest, keys, "local")
 
-
-def _in_chat(cwd: Optional[str], keys: tuple, work: Callable[[], str]) -> Callable[[], str]:
-    """``work`` with the chat's own repository, looked up in the work's thread: a share may take its time."""
-    def run() -> str:
-        from . import commands
-        commands._flush()  # as a typed command: what the hooks queued is sent outside them
-        token = board.CHAT.set(where.target(cwd, keys))
+    def work() -> str:
+        token = board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
         try:
-            return work()
+            return commands.run_or_ask(fn, typed, rest, keys, "local")
         finally:
             board.CHAT.reset(token)
-    return run
+    return work
 
 
 def _point(params: dict, keys: tuple) -> tuple:
-    """Foreman acts on the chat's own repository from now on."""
+    """Foreman acts on the chat's own repository from now on: the one the button named, or nothing."""
+    drawn = params.get("root")
+    if not isinstance(drawn, str) or not drawn:
+        raise Refused("Foreman: that button names no repository.")
+
     def work() -> str:
         root = where.repository(params.get("cwd"))
-        return board.cmd_use(root, keys, "local") if root else "Foreman: this chat is not in a repository."
+        if not root or board._same_place(root) != board._same_place(drawn):
+            return "Foreman: this chat moved to another folder meanwhile, so nothing was changed."
+        return board.cmd_use(root, keys, "local")
     running.close_choice(keys)  # the person moved on: no older command goes on with it
     return work, "use"
 
@@ -133,7 +128,7 @@ def _choose(params: dict, keys: tuple) -> tuple:
         entry = commands.SUBCOMMANDS.get(name)
         if entry is None:
             return said
-        board.CHAT.set((board.pinned(keys), board.PINNED))  # this thread's own context: it ends with the work
+        board.CHAT.set((board.pinned(keys), board.PINNED, None))  # this thread's own context: it ends with the work
         return entry[0](typed.partition(" ")[2], keys, "local")  # its own text or card: the pane shows which repository
     return work, choice.typed or "use"
 
@@ -151,11 +146,14 @@ def act(params: Any, sid: str) -> dict:
         typed = ACTIONS[action](params)
         if running.open_choice(keys) is not None:
             running.close_choice(keys)  # the person moved on, as when they type another command
-        work = _in_chat(cwd, keys, _command(typed, keys))
+        work = _in_chat(cwd, keys, typed)
     else:
         raise Refused("Foreman does not know that action. Update Foreman, or type the command.")
-    sessions = list(dict.fromkeys([keys[0], sid, *keys]))
-    return {"id": running.start(work, typed.split(None, 1)[0], "/foreman " + typed, sessions, board._CTX)}
+    # The chat's own id goes last, as a typed command leaves it: the pane answers a card there (and reads four of them).
+    sessions = [k for k in keys if k != sid][:3] + [sid]
+    # The same words in another folder may be about another repository: not the same run.
+    at = cwd if params.get("repo") is None and params.get("id") is None else None
+    return {"id": running.start(work, typed.split(None, 1)[0], "/foreman " + typed, sessions, board._CTX, at)}
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:

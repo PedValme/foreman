@@ -532,7 +532,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
-  Neither calls the network. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
+  Neither of these calls the network. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
   review, merge, confirm or cancel a merge, choose a repository) exactly as its command does; Hermes opens it only to a
   window that may control that chat, and the agent has no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no

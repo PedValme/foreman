@@ -374,12 +374,13 @@ def _acknowledge(record: dict) -> str:
             "here.\n%s" % (record["command"], since, PANEL_OFF))
 
 
-def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, quiet: bool = False) -> tuple:
+def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, quiet: bool = False,
+           at: Optional[str] = None) -> tuple:
     """(the job, None) of ``command`` in its thread, one however often it is asked for; or (None, its record) when it
     runs in a thread this module does not hold. ``quiet``: started from the interface, which shows how it goes, so no
-    chat waits for it and no notice is sent."""
+    chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which."""
     shown = detector.one_line(command, 160)
-    key = (sessions[0], " ".join(command.split())) if sessions else None  # no session, nothing to join on
+    key = (sessions[0], " ".join(command.split()), at) if sessions else None  # no session, nothing to join on
     earlier = records()
     with _lock:
         for k in [k for k, j in _jobs.items() if j.done.is_set()]:
@@ -388,10 +389,12 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
         if job is None:
             # A run this module does not hold: the plugin was reloaded while its thread went on.
             other = next((r for r in earlier if key and r.get("sessions") and r["sessions"][0] == key[0]
-                          and r.get("command") == shown and state_of(r) == "running"), None)
+                          and r.get("command") == shown and r.get("at") == at and state_of(r) == "running"), None)
             if other is not None:
                 return None, other
             job = _Job(key, shown, sessions)
+            if at:
+                job.record["at"] = at
             if quiet:
                 job.quiet = job.acknowledged = job.record["background"] = True
             _jobs[key or job.record["id"]] = job
@@ -408,9 +411,10 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
     return job, None
 
 
-def start(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None) -> str:
+def start(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
+          at: Optional[str] = None) -> str:
     """Run ``work`` for a click in the interface: the id of its record, at once. Its result stays unread in the pane."""
-    job, other = _begin(work, name, command, sessions, ctx, quiet=True)
+    job, other = _begin(work, name, command, sessions, ctx, quiet=True, at=at)
     return job.record["id"] if job is not None else other["id"]
 
 

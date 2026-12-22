@@ -1,4 +1,5 @@
 """The buttons of the interface: the same work, checks and confirmations as the typed command, from a closed list."""
+import os
 import threading
 import unittest
 from unittest import mock
@@ -99,8 +100,8 @@ class Actions(MergeCase):
             return "done"
         running.GRACE_SECONDS = 0.05
         with mock.patch.dict(commands.SUBCOMMANDS, {"verdict": (slow, "")}):
-            self.slash("verdict 7")
-            act.rpc({"action": "verdict", "number": 7, "cwd": self.root}, session_id=SID)
+            self.slash("verdict 7 --repo acme/widgets")
+            act.rpc({"action": "verdict", "number": 7, "repo": "acme/widgets", "cwd": self.root}, session_id=SID)
             job = next(iter(running._jobs.values()))
             go.set()
             self.assertTrue(job.done.wait(30))
@@ -115,12 +116,35 @@ class Actions(MergeCase):
         self.unpinned()
         self.assertEqual(self.click("merge", number=7)[1]["state"], "confirm")
 
-    def test_without_a_folder_it_acts_on_none(self):
+    def test_without_a_folder_it_acts_on_none_and_asks_which(self):
         self.unpinned()
         _got, record = self.click("merge", number=7, cwd=None)
-        self.assertEqual(record["state"], "done")
-        self.assertIn("/foreman use", record["text"])
+        self.assertEqual((record["state"], len(record["options"])), ("choose", 1))
         self.assertEqual((self.merges(), self.cards()), ([], []))
+        _got, record = self.click("choose", id=record["id"], option=1, cwd=None)
+        self.assertEqual(record["state"], "confirm")
+
+    def test_the_ones_to_choose_from_include_those_in_the_chats_folder(self):
+        board._save_store({"pins": {}, "recent": []})
+        _got, record = self.click("repositories", cwd=os.path.dirname(self.root))
+        self.assertEqual(record["state"], "choose")
+        self.assertIn(os.path.realpath(self.root), [os.path.realpath(o) for o in record["options"]])
+
+    def test_the_chats_own_id_is_the_last_one(self):
+        """A window answers a card in the last chat of its record; another id is one Hermes may not know."""
+        where.remember([SID], (KEYS[0], "a-session-that-rotated"))
+        record = self.click("merge", number=7)[1]
+        self.assertEqual(record["sessions"][-1], SID)
+        self.assertEqual(self.cards()[0]["sessions"][-1], SID)
+
+    def test_the_same_words_in_another_folder_are_another_run(self):
+        go = threading.Event()
+        with mock.patch.dict(commands.SUBCOMMANDS, {"verdict": (lambda *a: go.wait(30) and "x", "")}):
+            ids = {act.rpc({"action": "verdict", "cwd": cwd}, session_id=SID)["id"] for cwd in (self.root, self.tmp)}
+            jobs = list(running._jobs.values())
+            go.set()
+            self.assertTrue(all(job.done.wait(30) for job in jobs))
+        self.assertEqual(len(ids), 2)
 
     def test_a_card_can_only_name_a_repository_foreman_knows(self):
         self.assertIn("is not a repository Foreman knows",
@@ -132,10 +156,12 @@ class Actions(MergeCase):
         self.assertIsNone(board.CHAT.get())
 
     def test_point_pins_the_chats_own_repository(self):
-        _got, record = self.click("point")
-        self.assertIn("pinned", record["text"])
+        self.unpinned()
+        self.assertIn("moved to another folder", self.click("point", root=self.root, cwd=self.tmp)[1]["text"])
+        self.assertIsNone(where.target(None, where.keys_of(SID))[0])
+        self.assertIn("names no repository", self.refused("point"))
+        self.assertIn("pinned", self.click("point", root=self.root)[1]["text"])
         self.assertEqual(where.target(None, where.keys_of(SID))[1], board.PINNED)
-        self.assertIn("not in a repository", self.click("point", cwd=self.tmp)[1]["text"])
 
     def test_choosing_goes_on_with_the_command_that_waited(self):
         choice = running.Choice("which?", "merge 7", [self.root])
@@ -160,7 +186,7 @@ class Actions(MergeCase):
 
     def test_each_value_is_what_it_says_or_nothing_starts(self):
         for action, bad in (("merge", {"number": "7 --yes"}), ("merge", {"number": 0}), ("merge", {"number": True}),
-                            ("merge", {}), ("merge", {"number": 7, "method": "squash --yes"}),
+                            ("merge", {}),
                             ("merge", {"number": 7, "repo": "acme/widgets --yes"}), ("merge", {"number": 7, "repo": "../x"}),
                             ("confirm", {"number": 7, "id": "x"}), ("confirm", {"number": 7}),
                             ("cancel", {"number": 7, "id": "abcdef012345 --yes"}),

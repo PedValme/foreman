@@ -229,7 +229,8 @@ function actionsOf(item, st, group, oneRepo) {
     out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, act: { action: 'verdict', ...change, repo },
       hint: 'Read-only: CLEAN or BLOCKED, with the reasons and the exact line.' })
     if (item.stage === 'review' && st.review.status === 'error') {
-      out.push({ id: 'review', label: 'Review again', command: `/foreman review ${arg}${where}`, act: { action: 'review', ...change, repo },
+      // fresh: a review that failed twice is not tried again without it.
+      out.push({ id: 'review', label: 'Review again', command: `/foreman review ${arg} --fresh${where}`, act: { action: 'review', ...change, repo, fresh: true },
         hint: 'A second model reads the change; it spends model tokens.' })
     }
   }
@@ -334,7 +335,14 @@ async function perform(ctx, action, sessionId = null) {
   let answer
   try {
     answer = await host.request(`plugin.${ID}.act`, { ...action.act, session_id: sid, cwd }, 15000)
-  } catch {
+  } catch (err) {
+    const code = err && err.code
+    // Hermes or Foreman without this method (an older one, or not reloaded yet): the command is what is left.
+    if (code === -32601) return sendCommand(ctx, { ...action, mode: 'submit' }, sid)
+    // A refusal of Hermes's own comes before Foreman is asked.
+    if (typeof code === 'number' && (err.data && err.data.reason) !== 'plugin_rpc_failed') {
+      return notify(`Hermes refused ${action.command} for this chat, so it did not start.`)
+    }
     // It may have started: never "nothing happened", and never sent again by itself.
     return notify(`No answer about ${action.command}. Look at Foreman’s pane before you try again.`)
   }
@@ -828,7 +836,7 @@ function useWhere(sid) {
 // `/foreman use --pin "<path>"`, or nothing for a path that could not be typed that way.
 function pointTo(path) {
   // eslint-disable-next-line no-control-regex
-  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use --pin "${path}"`, act: { action: 'point' } } : null
+  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use --pin "${path}"`, act: { action: 'point', root: path } } : null
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`

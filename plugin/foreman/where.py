@@ -100,13 +100,13 @@ def _waiting(root: str, slug: str) -> tuple:
     return ids[:200], mine
 
 
-def _folder(cwd: Any) -> Optional[str]:
+def folder(cwd: Any) -> Optional[str]:
     return os.path.normpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) else None
 
 
 def repository(cwd: Any) -> Optional[str]:
     """The root of the repository around a chat's folder, or None. Hermes's own data is never one to work on."""
-    cwd = _folder(cwd)
+    cwd = folder(cwd)
     if not cwd:
         return None
     try:
@@ -118,7 +118,7 @@ def repository(cwd: Any) -> Optional[str]:
 
 def target(cwd: Any, keys: tuple) -> tuple:
     """(root, how) of the repository Foreman acts on in the chat, or (None, None)."""
-    return _target(keys, _folder(cwd))
+    return _target(keys, folder(cwd))
 
 
 def where(sid: str, cwd: Optional[str] = None) -> dict:
@@ -126,7 +126,7 @@ def where(sid: str, cwd: Optional[str] = None) -> dict:
     "differs", "ids", "allow"}`` for one chat. ``cwd`` is its folder."""
     from . import board, review
     show = detector.one_line
-    cwd = _folder(cwd)
+    cwd = folder(cwd)
     here_root = repository(cwd)
     at = here_root or cwd
     out = {"here": {"path": show(cwd or ""), "name": show(os.path.basename(at) if at else ""),
