@@ -2,7 +2,6 @@
 import json
 import os
 import threading
-import time
 import types
 import unittest
 from unittest import mock
@@ -21,6 +20,7 @@ class ReadCase(BoardCase):
         pipeline.SETTINGS_OVERRIDE = {"auto_review": "merge"}
         self.root = os.path.normpath(self.root)
         read._asks.clear()
+        read._replies.clear()
         where._keys.clear()
         where.remember([SID], KEYS)
         self.events = []
@@ -194,6 +194,50 @@ class Answers(ReadCase):
         self.write("app.py", "x = 3\n")
         self.assertIs(self.ask("change", fresh=True)["review"]["stale"], True)
 
+    def mine(self, **more):
+        """The branch on screen with an open pull request, at the same commit."""
+        self.github()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "x = 2\n")
+        self.commit("change")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.gh.add(["pr", "list"], [dict(pr_item(7, "Mine", "feature"), headRefOid=head, baseRefName="main", **more)])
+        return head
+
+    def test_a_branch_ahead_of_its_pull_request(self):
+        self.mine()
+        self.assertEqual(self.ask("change")["waits"], [])
+        self.write("app.py", "x = 3\n")
+        [wait] = self.ask("change", fresh=True)["waits"]
+        self.assertEqual(wait["kind"], "unpushed")
+        self.assertIn("does not have these changes yet", wait["text"])
+        self.commit("more")
+        self.assertEqual([w["kind"] for w in self.ask("change", fresh=True)["waits"]], ["unpushed"])
+
+    def test_by_branch_the_pull_requests_own_review_counts(self):
+        self.review(head=self.mine())
+        got = self.ask("change")
+        self.assertEqual((got["review"]["stale"], [w["kind"] for w in got["waits"]]), (False, ["review"]))
+        self.write("app.py", "x = 3\n")
+        self.assertIsNone(self.ask("change", fresh=True)["review"])  # it is not of what is here
+
+    def test_a_review_from_before_a_retarget_is_stale(self):
+        self.one(baseRefName="release")
+        self.review()
+        got = self.ask("change", number=7)
+        self.assertEqual((got["review"]["stale"], "review" in [w["kind"] for w in got["waits"]]), (True, False))
+        self.review(target={"kind": "pr", "ref": "7", "title": "t"})
+        self.assertIs(self.ask("change", number=7, fresh=True)["review"]["stale"], False)  # it does not say
+
+    def test_a_blocking_finding_past_the_ones_shown_still_blocks(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.one()
+        row = {"file": "app.py", "line": 1, "title": "t", "why": "w", "fix": "f"}
+        self.review(findings=[dict(row, severity="MEDIUM")] * read.MAX_ROWS + [dict(row, severity="BLOCKING")])
+        got = self.ask("change", number=7)
+        self.assertEqual((got["review"]["more"], [w["kind"] for w in got["waits"]]), (1, ["review"]))
+
     def test_waiting(self):
         self.marked()
         commands.verdict(self.root)  # the command notes it
@@ -219,6 +263,22 @@ class Answers(ReadCase):
                            ("tests", 1), ("gone.py", 1)):
             self.assertIsNone(read._marked_line(self.root, entry, path, line), path)
         self.assertIsNone(read._marked_line(self.root, dict(entry, rule="secret"), "tests/test_x.py", 2))
+
+    def test_a_marked_line_outside_the_repository_or_with_a_secret_is_not_shown(self):
+        def entry(line, path):
+            return {"rule": "test-skipped", "id": detector.fingerprint("test-skipped", path, line, "def test_x(): pass")[:8]}
+        outside = os.path.join(self.tmp, "outside.py")
+        with open(outside, "w", encoding="utf-8") as fh:
+            fh.write(MARKED + "\ndef test_x(): pass\n")
+        try:
+            os.symlink(outside, os.path.join(self.root, "tests", "test_link.py"))
+        except (OSError, NotImplementedError):
+            pass  # Windows without the privilege: the secret below still counts
+        self.assertIsNone(read._marked_line(self.root, entry(MARKED, "tests/test_link.py"), "tests/test_link.py", 1))
+        line = MARKED + " AKIA" + "Q7ZK3M9XW2LPT5RB"
+        for text, shown in ((MARKED, MARKED), (line, None)):
+            self.write("tests/test_s.py", text + "\ndef test_x(): pass\n")
+            self.assertEqual(read._marked_line(self.root, entry(text, "tests/test_s.py"), "tests/test_s.py", 1), shown)
 
     def test_an_id_only_when_allow_can_name_it(self):
         self.marked()
@@ -247,24 +307,95 @@ class Asking(ReadCase):
             self.assertEqual(self.events, [1])
             got = self.ask("repository", fresh=True)  # the same question again takes the answer, not another round
             self.assertEqual((len(got["prs"]), len(calls)), (2, 3))
+            self.assertNotIn("pending", self.ask("repository", fresh=True))  # nor for another window
+            self.assertEqual(len(calls), 3)
+            self.later(read.LANDED_SECONDS)
             go.clear()
-            again = self.ask("repository", fresh=True)
-            self.assertEqual((again["pending"], len(again["last"]["prs"])), (True, 2))
-            self.assertGreaterEqual(again["last"]["age"], 0)
+            self.assertEqual(self.ask("repository", fresh=True), {"pending": True})  # the pane keeps its own last one
             go.set()
             self.landed()
 
-    def test_the_cache_and_fresh(self):
+    def later(self, seconds, github=False):
+        for ask in read._asks.values():
+            ask.ended -= seconds
+        for said in read._replies.values() if github else ():
+            said.began -= seconds
+
+    def test_what_gh_said_is_kept_apart_and_fresh_asks_again(self):
+        self.pull_requests()
+        at = {"repo": self.known()}
+        self.ask("repository", **at)
+        self.ask("repository", **at)
+        self.later(read.LOCAL_SECONDS)
+        self.ask("repository", **at)
+        self.assertEqual((len(self.gh.calls), self.events), (3, []))
+        self.ask("repository", fresh=True, **at)
+        self.assertEqual(len(self.gh.calls), 6)
+        self.later(read.GITHUB_SECONDS, github=True)
+        self.ask("repository", **at)
+        self.assertEqual(len(self.gh.calls), 9)
+
+    def known(self):
+        return detector.find_repo(self.root)
+
+    def test_a_verdict_does_not_outlive_an_edit(self):
+        self.pull_requests()
+        at = {"repo": self.known()}
+        self.assertEqual(self.ask("repository", **at)["branch"]["verdict"], "CLEAN")
+        self.assertEqual(self.ask("change", **at)["verdict"], "CLEAN")
+        asked = len(self.gh.calls)
+        self.assertLessEqual(read.LOCAL_SECONDS, 10)
+        self.write("tests/test_x.py", "import pytest\n" + SKIP + "\ndef test_x(): assert True\n")
+        self.assertEqual(self.ask("repository", **at)["branch"]["verdict"], "CLEAN")  # for a moment
+        self.later(read.LOCAL_SECONDS)
+        self.assertEqual(self.ask("repository", **at)["branch"]["verdict"], "BLOCKED")
+        self.assertEqual(self.ask("change", **at)["verdict"], "BLOCKED")
+        self.assertEqual(len(self.gh.calls), asked)
+
+    def test_only_this_repositorys_changes_ask_gh_again(self):
+        self.pull_requests()
+        at = {"repo": self.known()}
+        self.ask("repository", **at)
+        pipeline.record_gate(pipeline.Ref("acme/other", "/gone", "pr", 1, "b"), "pass", "CLEAN")
+        self.ask("repository", **at)
+        self.assertEqual(len(self.gh.calls), 3)
+        pipeline.record_gate(pipeline.Ref("acme/widgets", self.root, "pr", 7, "fix/parser"), "pass", "CLEAN")
+        self.assertIsNotNone(self.ask("repository", **at)["prs"][0]["line"])
+        self.assertEqual(len(self.gh.calls), 6)
+
+    def test_a_command_never_gets_what_the_pane_kept(self):
         self.pull_requests()
         self.ask("repository")
-        self.ask("repository")
-        self.assertEqual((len(self.gh.calls), self.events), (3, []))
-        self.ask("repository", fresh=True)
+        self.run_cmd("prs")
         self.assertEqual(len(self.gh.calls), 6)
-        for ask in read._asks.values():
-            ask.ended -= read.GITHUB_SECONDS
-        self.ask("repository")
-        self.assertEqual(len(self.gh.calls), 9)
+
+    def test_without_a_repository_named_an_answer_is_not_kept(self):
+        """The chat may act on another one by the next call, and the question would read the same."""
+        self.assertEqual(self.ask("repository")["name"], "repo")
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        self.git("init", "-q", cwd=other)
+        with mock.patch.object(where, "target", lambda cwd, keys: (other, gate.RECORDED)):
+            self.assertEqual(self.ask("repository")["name"], "other")
+
+    def test_the_question_is_the_chats_the_folders_and_the_data_directorys(self):
+        with mock.patch.object(read, "_state", lambda: ()), mock.patch.dict(read.WHAT, {"change": lambda repo, change, keys, fresh:
+                                         {"for": [grants.store_dir(), keys[-1], board.CHAT.get()[2], repo, change]}}):
+            def told(sid=SID, cwd=self.root, repo="a/b", branch="x"):
+                return tuple(read.rpc({"what": "change", "cwd": cwd, "repo": repo, "branch": branch}, session_id=sid)["for"])
+            said = [told(), told(sid="another"), told(cwd=self.tmp), told(repo="a/c"), told(branch="y")]
+            with mock.patch.object(grants, "STORE_DIR_OVERRIDE", os.path.join(self.tmp, "profile")):
+                said.append(told())
+        self.assertEqual(len(set(said)), 6)
+
+    def test_a_folder_that_does_not_answer_holds_no_worker(self):
+        gone, real = threading.Event(), os.path.isdir
+        self.addCleanup(gone.set)
+        dead = os.path.join(self.tmp, "share")
+        with mock.patch.object(os.path, "isdir", lambda p: gone.wait(20) and False if p == dead else real(p)), \
+                mock.patch.object(board, "PROBE_SECONDS", 0.05), mock.patch.object(read, "WAIT_SECONDS", 5):
+            self.assertEqual(self.ask("waiting", cwd=dead)["problem"], None)
+            gone.set()
 
     def test_they_are_few(self):
         with mock.patch.object(read, "MAX_ASKS", 3):
@@ -273,7 +404,7 @@ class Asking(ReadCase):
         self.assertLessEqual(len(read._asks), 4)
         go = threading.Event()
         with mock.patch.object(read, "MAX_WORKERS", 2), mock.patch.object(read, "WAIT_SECONDS", 0.01), \
-                mock.patch.dict(read.WHAT, {"change": (lambda *a: go.wait(30) and {}, 5)}):
+                mock.patch.dict(read.WHAT, {"change": lambda *a: go.wait(30) and {}}):
             self.assertEqual([self.ask("change", branch="c%d" % n) for n in range(4)], [{"pending": True}] * 4)
             self.assertEqual(sum(t.name == "foreman-read" for t in threading.enumerate()), 2)
             go.set()
@@ -341,6 +472,21 @@ class Harmless(ReadCase):
         self.assertEqual(board._CTX.dispatched, [])
         self.assertEqual({tuple(c[:2]) for c in self.gh.calls},
                          {("repo", "view"), ("pr", "list"), ("issue", "list"), ("pr", "view"), ("pr", "diff")})
+
+    def test_a_marked_finding_in_the_clones_commits_is_not_noted(self):
+        self.github()
+        self.git("checkout", "-q", "-b", "feature")
+        self.marked()
+        self.commit("mark it")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "main")
+        self.gh.add(["pr", "view", "7"], pr_view(7, head=head))
+        before = self.stored()
+        for params in ({"number": 7}, {"branch": "feature"}):
+            got = self.ask("change", **params)
+            self.assertEqual((got["verdict"], got["head"], got["reasons"][0]["id"]), ("NEEDS YOUR OK", head, None))
+        self.assertNotIn(["pr", "diff"], [c[:2] for c in self.gh.calls])  # read from the clone
+        self.assertEqual((self.stored(), grants.pending()), (before, []))
 
     def inert(self, value):
         if isinstance(value, dict):

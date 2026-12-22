@@ -4,10 +4,12 @@ person (``ctx.register_rpc("read")``, read-only).
 - One core: every verdict, reason, CI phrase, readiness and coverage comes from the function its ``/foreman`` command uses,
   as data. Unlike the command, nothing is recorded: a marked finding is not noted as waiting, no gate goes on the line.
 - The call shares the chat's connection with everything the person sends, and ``gh`` or a verdict may take a minute. So
-  the work runs in a thread, one per question; what is not ready after ``WAIT_SECONDS`` is ``{"pending": true}`` (with
-  the previous answer under ``last``), and when it lands an event makes the pane ask again.
-- Answers are kept in memory only, few and for a short time, and never longer than Foreman's own state stays the same:
-  after an allow, a gate or a review the next question is worked out again.
+  the work runs in a thread, one per question; what is not ready after ``WAIT_SECONDS`` is ``{"pending": true}``, and when
+  it lands an event makes the pane ask again.
+- Answers are kept in memory only, few, for ``LOCAL_SECONDS`` and while Foreman's own state stays the same: a verdict
+  must not outlive an edit or an allow. What gh said is kept apart, for ``GITHUB_SECONDS`` and while the repository's own
+  changes on the line stay where they are.
+- An empty ``waits`` is not "ready to merge": a merge queue or GitHub's own protection can still refuse. The merge says so.
 - What a pull request, a branch, a file or a model says goes through ``panel_api``'s normalisers, bounded.
 """
 from __future__ import annotations
@@ -28,10 +30,11 @@ from .verdicts import ALL, CLEAN
 logger = logging.getLogger(__name__)
 
 WAIT_SECONDS = 1.0
-GITHUB_SECONDS = 60.0  # an answer that asked gh
+GITHUB_SECONDS = 60.0
 LOCAL_SECONDS = 5.0
-LANDED_SECONDS = 10.0  # one that came after "pending" serves the next call this long, even a ``fresh`` one
+LANDED_SECONDS = 10.0  # an answer that came after "pending" serves every call this long, even a ``fresh`` one
 MAX_ASKS = 40
+MAX_REPLIES = 20
 MAX_WORKERS = 12
 MAX_ROWS = 50
 MAX_ISSUES = 100
@@ -62,6 +65,29 @@ def _slug(root: str) -> str:
 
 def _name(root: str) -> str:
     return _said(os.path.basename(root) or root)
+
+
+class _Replies:
+    def __init__(self, line: tuple):
+        self.line, self.began, self.at, self.said = line, time.monotonic(), pipeline.now_iso(), {}
+
+
+_replies: dict = {}  # (data directory, repository, what is asked) -> what gh said for it
+
+
+def _github(root: str, about: tuple, fresh: bool) -> _Replies:
+    """From here on this work's gh calls are answered with what gh said for the same question, while that holds."""
+    line = tuple((i["id"], i.get("stage"), i.get("updated")) for i in pipeline.items_for(_slug(root), root))
+    key = (grants.store_dir(), root) + about
+    with _lock:
+        got = _replies.pop(key, None)
+        if got is None or fresh or got.line != line or time.monotonic() - got.began >= GITHUB_SECONDS:
+            got = _Replies(line)
+        _replies[key] = got
+        while len(_replies) > MAX_REPLIES:
+            del _replies[next(iter(_replies))]
+    board.REPLIES.set(got.said)
+    return got
 
 
 # ─── Parts of the answers ────────────────────────────────────────────────────
@@ -126,7 +152,7 @@ def _closes(refs: list) -> list:
 
 # ─── repositories ────────────────────────────────────────────────────────────
 
-def _repositories(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
+def _repositories(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
     """The ones to choose from, the chat's own first."""
     here, how = board.CHAT.get()[:2]
     found = board.candidates(keys, "local")
@@ -146,8 +172,9 @@ def _repositories(repo: Optional[str], change: Optional[str], keys: tuple) -> di
 
 # ─── repository ──────────────────────────────────────────────────────────────
 
-def _repository(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
+def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
     root = _root(repo)
+    github = _github(root, ("repository",), fresh)
     v = _branch_verdict(root, "", keys)
     branch = dict({"name": _said(v.get("name_branch")), "base": _said(v.get("base")) or None,
                    "commits": panel_api.count(v.get("commits_ahead"), 0, 10 ** 9),
@@ -175,12 +202,25 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple) -> dict
                    "url": panel_api.https_url(i.get("url"))}
                   for i in snap["issues"][:MAX_ISSUES] if _number(i.get("number")) and i["number"] not in closed]
     return {"name": _name(root), "slug": _said(slug), "path": _said(root, 4096), "branch": branch, "prs": prs, "issues": issues,
-            "read_at": pipeline.now_iso(), "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
+            "read_at": github.at, "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
 
 
 # ─── change ──────────────────────────────────────────────────────────────────
 
+def _same_base(made: Any, today: Any) -> bool:
+    """A branch's review names its base as the clone does (``origin/main``), a pull request's as GitHub does."""
+    return not made or not today or made == today or made == "origin/%s" % today or today == "origin/%s" % made
+
+
 def _stored(v: dict, slug: str, root: str) -> tuple:
+    """``_last``, and stale too when it was made against another base (a pull request that was retargeted)."""
+    rec, stale = _last(v, slug, root)
+    if rec and stale is False and not _same_base((rec.get("target") or {}).get("base"), v.get("base")):
+        stale = True
+    return rec, stale
+
+
+def _last(v: dict, slug: str, root: str) -> tuple:
     """(the last stored review of the change or None, whether it is of something else than what is there now: None when
     what is there now is not known)."""
     head = v.get("head_oid") or ""
@@ -196,17 +236,24 @@ def _stored(v: dict, slug: str, root: str) -> tuple:
     return rec, bool(rec) and (rec.get("head") != head or bool(v.get("uncommitted_files")))
 
 
-def _review(v: dict, slug: str, root: str) -> Optional[dict]:
+def _review(v: dict, pr: Optional[dict], slug: str, root: str) -> tuple:
+    """(the stored review to show or None, whether it stops a merge). ``pr``: the branch as its pull request, when that
+    has exactly what is here; its own review comes first."""
     try:
-        rec, stale = _stored(v, slug, root)
+        rec, stale = _stored(pr, slug, root) if pr else (None, None)
+        if not rec or stale is not False:
+            mine, old = _stored(v, slug, root)
+            if mine and (not rec or old is False):
+                rec, stale = mine, old
         if not rec:
-            return None
+            return None, False
         rec = dict(rec, findings=[f for f in rec.get("findings") or [] if isinstance(f, dict)])
         if stale is False and v.get("verdict") in ALL:  # as a merge reads it: the detector's part is always today's
             _found, blocked, word, errors = review._det_from_verdict(v)
             rec["deterministic"] = {"blocked": blocked, "verdict": word, "errors": errors}
             rec["verdict"] = review._final_verdict(rec, blocked, (rec.get("coverage") or {}).get("complete", True))
         m, findings = rec.get("model") or {}, rec["findings"]
+        blocks = stale is False and any(f.get("severity") == "BLOCKING" for f in findings)
         return {"verdict": _said(rec.get("verdict")), "detail": _said(pipeline.review_status(rec)[1], panel_api.MAX_TEXT),
                 "model": _said(review.reviewer_of(m)) if m else None, "same_model": m.get("same_as_author"),
                 "at": panel_api.text(rec.get("time"), 40), "stale": stale,
@@ -214,14 +261,15 @@ def _review(v: dict, slug: str, root: str) -> Optional[dict]:
                               "line": _number(f.get("line")), "title": _said(f.get("title"), panel_api.MAX_TITLE),
                               "why": _said(f.get("why"), MAX_WORDS), "fix": _said(f.get("fix"), MAX_WORDS)}
                              for f in findings[:MAX_ROWS]],
-                "more": max(0, len(findings) - MAX_ROWS), "error": panel_api.text(rec.get("error"), panel_api.MAX_TEXT)}
+                "more": max(0, len(findings) - MAX_ROWS), "error": panel_api.text(rec.get("error"), panel_api.MAX_TEXT)}, blocks
     except Exception:  # a damaged record is no review
         logger.warning("foreman: cannot read the stored review", exc_info=True)
-        return None
+        return None, False
 
 
-def _waits(v: dict, stored: Optional[dict], note: str) -> list:
-    """What is missing before the change can merge, in the words a merge refuses with. CI is not here: it never decides."""
+def _waits(v: dict, blocks: bool, note: str, unpushed: str) -> list:
+    """What Foreman knows is missing before the change can merge, in the words a merge refuses with. CI is not here: it
+    never decides. Empty is not "ready": a merge queue or GitHub's own protection can still refuse."""
     if v.get("state") and v["state"] != "OPEN":
         return []
     out = []
@@ -233,14 +281,16 @@ def _waits(v: dict, stored: Optional[dict], note: str) -> list:
         out.append(("pull_request", note))
     elif v.get("mergeable"):
         out += board.holds(v)
-    if stored and stored["stale"] is False and pipeline.level() != "off" \
-            and any(f["severity"] == "BLOCKING" for f in stored["findings"]):
+    if unpushed:
+        out.append(("unpushed", unpushed))
+    if blocks and pipeline.level() != "off":
         out.append(("review", board.REVIEW_BLOCKS))
     return [{"kind": kind, "text": _said(text, panel_api.MAX_TEXT)} for kind, text in out]
 
 
-def _change(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
-    root, note = _root(repo), ""
+def _change(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
+    root, note, unpushed, own = _root(repo), "", "", None
+    github = _github(root, ("change", change), fresh)
     if change and change.isdigit():
         number, reason = int(change), board._local_has_github(root)
         v = board.pr_verdict(root, number, record=False) if reason is None else \
@@ -248,6 +298,8 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
         slug, branch, title, url = v.get("name") or _slug(root), v.get("head") or "", v.get("title"), v.get("url")
         facts = {"draft": v["draft"], "mergeable": _mergeable(v["mergeable"]), "ci": v["ci"], "closes": _closes(v["closes"])} \
             if "ci" in v else None
+        if v.get("error") and v.get("head_oid") and not any(isinstance(r, board.GhError) for r in github.said.values()):
+            github.said.clear()  # it moved while it was read: the next look asks again
         ref = pipeline.Ref(slug, root, "pr", number, branch=branch)
     else:
         v = _branch_verdict(root, change or "", keys)
@@ -259,6 +311,11 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
         if pr is not None:
             number, title, url, facts = pr["number"], pr.get("title"), pr.get("url"), _facts(pr, slug)
             v.update(number=number, draft=facts["draft"], mergeable=facts["mergeable"])
+            if pr.get("headRefOid") != v.get("head_oid") or v.get("uncommitted_files"):
+                unpushed = ("the pull request does not have these changes yet: its head is %s, not this branch as it is here."
+                            % (_said(pr.get("headRefOid"))[:7] or "not known"))
+            else:
+                own = dict(v, kind="pr", head=branch, base=pr.get("baseRefName"))
         ref = pipeline.Ref(slug, root, "branch", branch=branch)
     head = v.get("head_oid") if panel_api._SHA.match(v.get("head_oid") or "") else None
     item = pipeline.find(ref)
@@ -267,12 +324,12 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
     if line is not None:
         shown = panel_api.normalize_item(item) or {}
         line.update({k: shown.get(k) for k in ("stages", "events", "bounces", "max_bounces", "updated")})
-    stored = _review(v, slug, root)
+    stored, blocks = _review(v, own, slug, root)
     return dict({"number": number, "branch": _said(branch or known.get("branch")),
                  "title": _said(title or known.get("title"), panel_api.MAX_TITLE),
                  "url": panel_api.https_url(url or known.get("url")), "base": _said(v.get("base")) or None, "head": head,
-                 "state": _said(v.get("state")) or None, "review": stored, "line": line, "waits": _waits(v, stored, note),
-                 "slug": _said(slug), "path": _said(root, 4096), "read_at": pipeline.now_iso()},
+                 "state": _said(v.get("state")) or None, "review": stored, "line": line, "waits": _waits(v, blocks, note, unpushed),
+                 "slug": _said(slug), "path": _said(root, 4096), "read_at": github.at},
                 **(facts or {"draft": None, "mergeable": None, "ci": None, "closes": []}), **_verdict(v, root))
 
 
@@ -313,7 +370,7 @@ def _age(at: Any) -> Optional[int]:
         return None
 
 
-def _waiting(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
+def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
     """The person's turn, in every repository, the chat's first and the newest first."""
     here = board.CHAT.get()[0]
     items = [i for i in pipeline.snapshot()["items"] if i.get("stage") in WAITS]
@@ -354,8 +411,7 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple) -> dict:
 
 # ─── The call ────────────────────────────────────────────────────────────────
 
-WHAT: dict = {"repositories": (_repositories, LOCAL_SECONDS), "repository": (_repository, GITHUB_SECONDS),
-              "change": (_change, GITHUB_SECONDS), "waiting": (_waiting, LOCAL_SECONDS)}
+WHAT: dict = {"repositories": _repositories, "repository": _repository, "change": _change, "waiting": _waiting}
 
 
 def _root(repo: Optional[str]) -> str:
@@ -367,8 +423,8 @@ def _root(repo: Optional[str]) -> str:
 
 
 class _Ask:
-    def __init__(self, state: tuple, last: Optional[dict]):
-        self.state, self.last = state, last
+    def __init__(self, state: tuple):
+        self.state = self.landed = state  # Foreman's own, when the work began and when it ended
         self.done, self.told = threading.Event(), False  # told: somebody was answered "pending"
         self.answer: dict = {}
         self.ended = self.keep = 0.0
@@ -378,7 +434,9 @@ class _Ask:
 
     def serves(self, state: tuple, fresh: bool) -> bool:
         age = time.monotonic() - self.ended
-        return state == self.state and age < self.keep and (not fresh or (self.told and age < LANDED_SECONDS))
+        if self.told and age < LANDED_SECONDS and state == self.landed:
+            return True  # who was told to ask again, in any window, is not told so for ever
+        return not fresh and state == self.state and age < self.keep
 
 
 _lock = threading.Lock()
@@ -410,8 +468,9 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
             logger.warning("foreman: cannot answer the pane", exc_info=True)
             ask.answer = {"problem": _said("Foreman failed: %s: %s" % (type(e).__name__, e), panel_api.MAX_TEXT)}
             ask.keep = LOCAL_SECONDS
+        landed = _state()
         with _lock:
-            ask.ended = time.monotonic()
+            ask.ended, ask.landed = time.monotonic(), landed
             ask.done.set()
             told = ask.told
         if told:
@@ -424,9 +483,8 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
             if len(under_way) >= MAX_WORKERS:
                 for a in under_way:
                     a.told = True  # whichever ends first makes the pane ask again
-                return _pending(ask.said() if ask else None)
-            last, ask = ask.said() if ask else None, _Ask(state, None)
-            ask.last = last
+                return {"pending": True}
+            ask = _Ask(state)
             # with the call's own context: Hermes keeps the profile there
             threading.Thread(target=contextvars.copy_context().run, args=(run, ask), name="foreman-read", daemon=True).start()
             _asks.pop(key, None)
@@ -438,13 +496,8 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
     with _lock:
         if not ask.done.is_set():
             ask.told = True
-            return _pending(ask.last)
-        ask.told = False
+            return {"pending": True}
         return ask.said()
-
-
-def _pending(last: Optional[dict]) -> dict:
-    return {"pending": True, "last": last} if last else {"pending": True}
 
 
 def read(params: Any, sid: str) -> dict:
@@ -459,13 +512,17 @@ def read(params: Any, sid: str) -> dict:
             raise act.Refused("Foreman: that is not a repository's name.")
     if what == "change":
         change = act._change(params).strip()
-    fn, keep = WHAT[what]
+    fn, fresh = WHAT[what], params.get("fresh") is True
+    # Without ``repo`` the key does not say which repository it is about, and the chat may move to another one.
+    keep = LOCAL_SECONDS if repo is not None or what in ("repositories", "waiting") else 0.0
 
     def work() -> dict:  # in its thread's own context, which ends with it
         keys = where.keys_of(sid)
-        board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
-        return dict({"what": what, "problem": None}, **fn(repo, change, keys))
-    return _answer((grants.store_dir(), sid, cwd, what, repo, change), work, keep, params.get("fresh") is True)
+        # A share that went away would hold this thread for ever.
+        at = cwd if cwd and os.path.isabs(cwd) and board._probe_all([cwd])[cwd][0] else None
+        board.CHAT.set(where.target(at, keys) + (where.folder(at),))
+        return dict({"what": what, "problem": None}, **fn(repo, change, keys, fresh))
+    return _answer((grants.store_dir(), sid, cwd, what, repo, change), work, keep, fresh)
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:
