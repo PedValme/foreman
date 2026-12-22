@@ -1977,9 +1977,55 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         else:
             return _published_push_report(repo, head, upstream, "", upstream_ref[len("refs/remotes/"):])
     base, label = repo.base_ref(head)
+    if act.kind == "push" and not (unresolved or configured or mirrored or act.inline_config
+                                   or options & {"all", "mirror", "branches", "tags"}):
+        base, label = _nearest_published(repo, positional, head, remote, base, label)
     report = detector.scan_range(repo, base, head, scope="push", base_label=label)
     _history_no_remote_has(repo, act, remote, head, base, report, out, every_ref)
     return report
+
+
+def _nearest_published(repo: Repo, positional: list, head: str, remote: str, base: Optional[str],
+                       label: Optional[str]) -> tuple:
+    """(base, label) to read the first push of a branch with no upstream against: the commit where it leaves what
+    ``remote`` already has, when that is later than ``base`` (where it leaves the default branch).
+
+    A branch cut from `develop` without tracking it was refused for what `develop` had already published. Only for a
+    branch the remote does not have: landing on one it has (`HEAD:main`), what `develop` holds is new there. And only
+    when one commit is that place: with several (another published branch was merged in) no single one has it all, and
+    the default branch stands."""
+    if not base or len(positional) > 2 or remote not in (repo.try_git("remote") or "").split() \
+            or not repo.base_ref(head, remote_only=True)[0]:
+        return base, label
+    src, colon, dst = (_spec(positional[1]) if len(positional) == 2 else "HEAD").partition(":")
+    branch = _local_branch(repo, src)  # none for a tag: `v1:v1` goes out as the tag, not as a branch
+    if not colon:
+        dst = branch
+    dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+    if not branch or not dst or dst.split("/")[0] in ("refs", "heads", "tags", "remotes", "HEAD", "@") or re.search(r"[^\w./-]", dst) \
+            or dst.lower() in ("main", "master", (label or "").split("/", 1)[-1].lower()) \
+            or repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst)):
+        return base, label
+    # The same settings that keep `_follows_the_base_report` from trusting the name in the command.
+    if (repo.try_git("config", "--get", "push.default") or "simple").strip().lower() not in ("simple", "current") \
+            or repo.try_git("config", "--get-all", "remote.%s.push" % remote) \
+            or repo.try_git("config", "--get", "remote.%s.mirror" % remote) \
+            or not repo.try_git("for-each-ref", "--count=1", "refs/remotes/%s/" % remote):
+        return base, label
+    listed = repo.try_git("rev-list", "--boundary", head, "--not", "--remotes=" + remote)
+    if listed is None:
+        return base, label
+    places = {line[1:] for line in listed.splitlines() if line.startswith("-")} if listed \
+        else {repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}")}  # the remote has every commit of it
+    if 1 < len(places) <= 50:  # one that another contains is no place of its own (`develop`, merged again later)
+        places = set((repo.try_git("merge-base", "--independent", *sorted(places)) or "").split())
+    place = places.pop() if len(places) == 1 else None
+    if not place or place == base or not _is_ancestor(repo, base, place):
+        return base, label
+    names = (repo.try_git("for-each-ref", "--sort=committerdate", "--contains", place, "--format=%(refname)",
+                          "refs/remotes/%s/" % remote) or "").splitlines()
+    name = next((n[len("refs/remotes/"):] for n in names if not n.endswith("/HEAD")), None)
+    return (place, name) if name else (base, label)
 
 
 _SECRET_RULES = {"secret", "secret-history", "env-file"}
