@@ -1,7 +1,7 @@
 {
   "name": "foreman",
   "version": "0.2.3",
-  "description": "A green check the agent did not rig: a deterministic gate (no model) that blocks git commit, git push and gh pr create when the change skips, deletes or moves tests, edits what the check runs, bypasses hooks or carries a secret, always blocks an agent-run gh pr merge, and sends the agent back before it finishes a turn that left one of those behind.",
+  "description": "Under construction. A green check the agent did not rig: a deterministic gate (no model) that blocks git commit, git push and gh pr create when the change skips, deletes or moves tests, edits what the check runs, bypasses hooks or carries a secret, always blocks an agent-run gh pr merge, and sends the agent back before it finishes a turn that left one of those behind.",
   "author": {"name": "PedValme", "url": "https://github.com/PedValme"},
   "homepage": "https://github.com/PedValme/foreman",
   "repository": "https://github.com/PedValme/foreman",

@@ -38,7 +38,7 @@ class Reject(ActCase):
 
     def shown(self):
         v = board.pr_verdict(self.root, 7, record=False)
-        return board.digest_of(board.reject_parts(v, board.review_to_post(v, self.root)))
+        return board.digest_of(board.reject_parts(v, board.review_to_post(v, self.root)), v)
 
     def form(self, **more):
         if "digest" not in more:
@@ -59,7 +59,7 @@ class Reject(ActCase):
         out = self.form(note=NOTE)
         self.assertTrue(out.startswith("Foreman: posted this comment on PR #7 (acme/widgets):"), out)
         [ran] = self.merges()  # not closed, whatever the note says
-        self.assertTrue(ran.startswith("gh pr comment 7 --body-file "))
+        self.assertTrue(ran.startswith("gh pr comment 7 --repo github.com/acme/widgets --body-file "))
         self.assertIn(HEADING + CLEANED + "\n\n<sub>", board._CTX.bodies[0])
         self.assertEqual(pipeline.items_for("acme/widgets", self.root)[0]["stage"], "rejected")
 
@@ -72,7 +72,7 @@ class Reject(ActCase):
     def test_close_is_confirmed_by_the_form(self):
         self.blocked()
         self.assertIn("closed PR #7", self.form(close=True))
-        self.assertEqual(self.merges()[1:], ["gh pr close 7"])
+        self.assertEqual(self.merges()[1:], ["gh pr close 7 --repo github.com/acme/widgets"])
         self.assertEqual(board._CTX.asked, [])
 
     def test_only_true_closes(self):
@@ -123,7 +123,7 @@ class Reject(ActCase):
         self.failing_close({"output": "GraphQL: no", "exit_code": 1})
         out = self.form(note="no", close=True)
         self.assertTrue(out.startswith("Foreman: posted this comment on PR #7 (acme/widgets), but did not close it:"), out)
-        self.assertIn("`gh pr close 7` failed; the comment above was posted and the pull request was not closed.", out)
+        self.assertIn("`gh pr close 7 --repo github.com/acme/widgets` failed; the comment above was posted and the pull request was not closed.", out)
         self.assertNotIn("nothing was changed", out)
         item = pipeline.items_for("acme/widgets", self.root)[0]
         self.assertNotIn("Rejected and closed", [e["text"] for e in item["events"]][-1])
@@ -159,7 +159,7 @@ class Preview(ReadCase):
                           "needs_note": False, "problem": None})
         self.assertIn("@\u200bsomeone", got["before"])
         self.assertNotIn("@me", got["before"])
-        self.assertEqual(got["digest"], board.digest_of((got["before"], got["note_heading"], got["after"])))
+        self.assertEqual(got["digest"], board.digest_of((got["before"], got["note_heading"], got["after"]), board.pr_verdict(self.root, 7, record=False)))
         for typed, body in (("reject 7", got["before"] + got["after"]),
                             ("reject 7 fix it", got["before"] + got["note_heading"] + "fix it" + got["after"])):
             board.bind(FakeCtx())
@@ -570,18 +570,18 @@ class OnThePhone(BoardCase):
 
     def test_the_short_question_and_the_same_merge(self):
         self.assertEqual(self.question("mobile", checks=[self.PASSING]),
-                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\nCloses: #3\nIts branch is deleted.")
+                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\nCloses: #3\nIts branch on GitHub is deleted (a fork's stays).")
         self.assertEqual([a["command"] for _n, a in board._CTX.dispatched],
-                         ["gh pr merge 7 --squash --delete-branch --match-head-commit " + OID])
+                         ["gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit " + OID])
         self.assertTrue(self.question("mobile", checks=[self.FAILING]).startswith("WARNING: CI failing (1 of 1)."))
 
     def test_the_long_one_everywhere_else(self):
         for kinds in (("tui",), ()):
             question = self.question(*kinds, checks=[self.PASSING])
-            self.assertTrue(question.endswith("\nCloses: #3 · CI passing\nWill run: gh pr merge 7 --squash --delete-branch "
+            self.assertTrue(question.endswith("\nCloses: #3 · CI passing\nWill run: gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch "
                                               "(pinned to fffffff)\nChoose Merge PR #7 to merge, or Cancel."), question)
         with mock.patch("foreman.running.SLOW_GRACE_SECONDS", 60):  # a card, also when a phone shows the chat too
-            self.assertIn("Will run: gh pr merge 7", self.question("mobile", "desktop"))
+            self.assertIn("Will run: gh pr merge 7 --repo", self.question("mobile", "desktop"))
 
 
 if __name__ == "__main__":

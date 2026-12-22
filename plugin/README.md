@@ -55,7 +55,8 @@ session:
 gate ok > review FAIL (2 blocking) > owner - > merge refused
 ```
 
-The Hermes Desktop panel shows the same line, and is where you decide:
+In Hermes Desktop the panel draws that line on each change's card. Opening a change shows what each step found and
+what you can do about it; here, a pull request the gate blocks, with the file, the line and the fix, not reviewed yet:
 
 ![Foreman's panel in Hermes: a pull request that skips a test, blocked](../docs/screenshots/panel-real-app.png)
 
@@ -178,14 +179,16 @@ to read its tests against), and any command Foreman could not inspect (a git err
 directory that is not on the Hermes host, a commit message from a pipe or a file it cannot read whole) go to Hermes's
 approval prompt. So do commands whose publishing Foreman cannot read: a gated command fed its arguments by `xargs`,
 a folder, git command, option or branch the shell fills in when it runs (`git -C "$REPO"`, `cd $X/..`,
-`git push origin $(git branch --show-current)`; a message given with `-m "$(…)"` is still read), `git subtree push`,
+`git push origin "$BRANCH"`; the current branch written as `$(git branch --show-current)` and a message given with
+`-m "$(…)"` are still read), `git subtree push`,
 git run with another repository, work tree or index (`--git-dir`, `--work-tree`, `GIT_DIR`,
 `GIT_WORK_TREE`, `GIT_INDEX_FILE`), a `gh api` call that writes a branch with no push (the contents API,
 `git/refs`, `git/commits`, a pull request's `update-branch`, the GraphQL `createCommitOnBranch`, `updateRef`,
 `updateRefs`, `createRef` or `updatePullRequestBranch`), a program it does not know that names Hermes's
 `config.yaml`, and a gated command written to a background process with `process_manage` that Foreman would not
-refuse where the process started. **In YOLO mode or with approvals off, Hermes lets these through without a
-person.** An "always" answer for such a push covers only that destination and the refs as they are now; one for
+refuse where the process started. Where such a command runs in a folder
+Foreman can read, a blocker that is staged or on the current branch is still refused, not asked about. **In YOLO mode or
+with approvals off, Hermes lets these through without a person.** An "always" answer for such a push covers only that destination and the refs as they are now; one for
 something Foreman could not inspect or read covers only that call, except a working directory that is not on the
 Hermes host (a remote terminal backend), named as `workdir` or a written-out path, where it covers that directory
 and that kind of command. Blocks (everything in the table above, and a plain
@@ -211,7 +214,7 @@ which only you can type.
 | `/foreman help` | all of the above |
 
 `verdict`, `review`, `pipeline`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
-repositories you already used with Foreman. The agent gets the same verdict as JSON from the `foreman_check` tool.
+repositories you already used with Foreman (or, by its whole path, one with a change on its pipeline). The agent gets the same verdict as JSON from the `foreman_check` tool.
 
 | Verdict | Meaning | Merge |
 |---|---|---|
@@ -228,8 +231,10 @@ conflicts or is a draft, or when the review blocks; `--yes` overrides none of th
 picker asks *Merge PR #7 of acme/widgets (abc1234, squash) into main?* (with the issues it closes, the CI state and
 the exact command) and only **Merge PR #7** goes on. Where nobody can answer (cron, a
 chat without choices, a timeout) nothing merges, and Foreman prints the command to confirm by typing it:
-`/foreman merge 7 --yes --head <commit>`. The merge is `gh pr merge 7 --squash --delete-branch --match-head-commit <sha>`, run
-through Hermes's terminal tool, so only the commit Foreman inspected can merge.
+`/foreman merge 7 --yes --head <commit>`. The merge is
+`gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit <sha>`, run through Hermes's terminal
+tool, so only the commit Foreman inspected can merge, in the repository it named. Afterwards Foreman asks GitHub whether
+the pull request is merged, and says that, not `gh`'s exit status.
 
 **Reject.** `/foreman reject 6 <note>` posts one comment with the findings, the stored review if any, and your note
 (`gh pr comment`), and shows you the text. `--close` also closes the pull request, after asking like a merge.
@@ -364,13 +369,21 @@ others below. When the chat is in one repository and Foreman acts on another (yo
 says so and offers to point Foreman here.
 
 In a terminal and in messaging chats a command runs and asks as before, a messaging chat you also have open in
-Desktop included. In the Hermes Mobile app too: it does not show the pane or the strip, and `/foreman merge 7` there
-says that it is working, takes the time of the review and then asks with Hermes's own buttons (such a question was tried
-on iOS, not on Android). A terminal session, or a chat on the phone, that is open in Desktop at the same time follows
+Desktop included. A terminal session, or a chat in Hermes Mobile, that is open in Desktop at the same time follows
 the rules above. With Hermes's
 `plugins.isolation: host`, a command that went on in the background loses its chat once it was acknowledged: its
 result is kept for `/foreman result`, but the notice may not arrive and a merge or a comment may be refused. The strip
 needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
+
+## On your phone
+
+- **In Hermes Mobile** you type the same `/foreman` commands, and what you get is messages and Hermes's own question:
+  whether to merge, which repository, whether to allow a marked finding, whether to close a pull request. There is no
+  pane, no card and no strip there. A command that takes more than 3 seconds says that it is working, and
+  `/foreman merge 7` takes the time of the review before it asks. If the phone lost its connection meanwhile,
+  `/foreman result` prints the answer of a command that took that long. The merge question was tried on iOS; Android was not tried.
+- **In a messaging chat** (Telegram, for example), the same commands and questions, with that platform's buttons.
+- **Notices** that a pull request waits for you are messages from your own bot, once you turn them on (*Notifications*).
 
 ## Desktop panel
 
@@ -413,7 +426,7 @@ allow**, with what your OK covers. An action belongs to the chat you are in, on 
 there is none, the button copies the command instead and says so. The buttons never switch views, and a repeated click
 within a moment does nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
 remembered close of its pane (left, for example, by a layout the app assembled), so the pane comes back as a tab. If the gateway stops answering, the cards stay with a
-`reconnecting…` mark until it answers again. It never runs `gh`
+`reconnecting…` mark until it answers again; if Foreman is not running for the profile, the pane says that instead. It never runs `gh`
 or merges by itself (Foreman does, with every check of the command), and shows titles and events as plain text. It reads one read-only route,
 `GET /api/plugins/foreman/pipeline`, every 2 s while the pane is on screen, every 15 s otherwise, never while the
 window is hidden. To preview it without Hermes:
@@ -522,8 +535,9 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   file a `write_file` would replace, `package.json`, the Makefiles and what they include, `tox.ini`, `.gitattributes`
   and `.foreman.json` at the base and as changed, the first bytes of a changed file git shows as binary, the SARIF
   reports you name, a commit message file given with `-F`, and `.git/MERGE_HEAD` while a merge is in progress (which
-  commit is coming in). It may read a non-ignored `.env` only to warn before it
-  is committed; values are never printed or stored.
+  commit is coming in). It may read a non-ignored `.env` to warn before it
+  is committed; its values are never printed or stored, and a review of your working tree sends the names of its variables,
+  not their values. A `.env` that is part of a pull request, or of another branch you name, is sent as the rest of its diff.
 - **Reads the session's working directory** through a Hermes internal (`tools.terminal_tool.get_session_cwd`), guarded,
   then the public `ctx.session_cwd()` and `resolve_agent_cwd()`. `/foreman use` lists the directories directly inside
   the session's directories to find git repositories.
@@ -531,9 +545,10 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `max_bounces`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
   (`load_config_readonly`) your main model and provider, the first fallback's provider and model names (from
   `fallback_providers` or the older `fallback_model`, and whether an entry sets a `base_url`, whose value is not
-  used), `agent.max_verify_nudges`, and `plugins.disabled`, to know whether you turned Foreman off; nothing else of it.
+  used), the provider and model picked for **Foreman review** (`auxiliary.foreman_review`), `agent.max_verify_nudges`, and `plugins.disabled`, to know whether you turned Foreman off; nothing else of it.
 - **Other parts of Hermes it imports**, each guarded, beyond the ones named here: `gateway.session_context` (which
-  chat a command comes from), `hermes_constants` (Hermes's own folders, to keep them out of what it offers), `plugins.plugin_storage` (its data directory) and `hermes_cli.plugin_events` (tells the
+  chat a command comes from), `terminal_backends.process_registry.process_registry` (an internal: the folder a background
+  process started in, when the agent writes a gated command to it), `hermes_constants` (Hermes's own folders, to keep them out of what it offers), `plugins.plugin_storage` (its data directory) and `hermes_cli.plugin_events` (tells the
   Desktop panel that its data changed).
 - **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
   and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
@@ -546,19 +561,21 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands,
+  finding summaries; at most 200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
   as typed, with their output; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
   that is not checked out, a SARIF report committed there is copied to a temporary directory of the system, read,
   and deleted.
-- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type or what you do in the pane**, with its own login, in the repository's
-  directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`. Foreman never reads
+- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, or the repository or
+  change the pane is showing** (read again about once a minute while it is on screen), with its own login, in the repository's
+  directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
+  `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed
-  `--yes`; `--delete-branch` also deletes the pull request's branch on GitHub and locally, switching to the base if it
-  was checked out), `/foreman reject` runs `gh pr comment` (and `gh pr close` with `--close`, after confirmation).
+  `--yes`; `--delete-branch` also deletes the pull request's branch on GitHub; your local branches and worktrees stay as
+  they are), `/foreman reject` runs `gh pr comment` (and `gh pr close` with `--close`, after confirmation).
   These run through Hermes's terminal tool (`ctx.dispatch_tool("terminal", …)`), never from Foreman's own subprocess,
   and never on the agent's request.
 - **Model calls** only through Hermes (`ctx.llm`; Foreman never sees your keys), as `auto_review` sets them or when
@@ -585,12 +602,27 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
   repository) exactly as its command does. The settings page uses it for three settings and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
+- **Keeps in Desktop's own storage for the plugin** (`ctx.storage`, on that computer): the view you left open, whether
+  "Done" is unfolded, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
+  that the pane came forward once, and for up to 200 chats which repository Foreman acts on there (its path and name, and
+  the ids of its changes, which carry the repository's name and the pull request's number or the branch), for the number in the chat list.
+- **Posts in the chat a command was sent from** (`ctx.post_message`): in Hermes Mobile, that a command is working, and
+  in that same message how it ended; in Desktop, that one that went on in the background is ready. No other chat.
+- **Threads inside Hermes, and no process of its own that stays**: `git`, `gh` and `hermes send` end with the call that
+  ran them. One thread per command sent from Desktop, until it ends, with another that writes in its record every 5
+  seconds that it is alive; at most 12 at a time for what the pane reads; one each time the interface asks which
+  repository a chat is on; three for the board's `gh` reads; a 3-second timer for a command in Hermes Mobile; and one per
+  remembered folder that asks whether it answers, left behind when a network share does not. None runs on a schedule:
+  what repeats is the panel's polling, while it is on.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
-  telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
-  remembered repository answers, and is left behind when a network share does not).
+  telemetry, no stored credentials.
 - **Registers** two hooks (`pre_tool_call`, `pre_verify`), one slash command (`/foreman`), two tools
-  (`foreman_check`, `foreman_review`), a Desktop panel and its backend route, and declares two capabilities,
-  `llm.model_override` and `llm.provider_override`, used only by the review.
+  (`foreman_check`, `foreman_review`), one auxiliary task (**Foreman review**, to pick its model), three methods for its
+  Desktop interface (`plugin.foreman.where` and `plugin.foreman.read`, read-only, and `plugin.foreman.act`) and the
+  panel's read-only route. In Desktop: the pane, the strip above the chat box, the number in the chat list, the
+  status-bar chip, the entry **Foreman: show the line** in the command palette and a page in Hermes's settings; **Full
+  width** opens the pane as a tab. It declares two capabilities, `llm.model_override` and `llm.provider_override`, used
+  only by the review.
 
 ## Known limits
 
@@ -601,6 +633,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - tests switched off by selection: `-k 'not x'` in pytest `addopts`; in a `package.json`, a `jest` setting outside
   those that choose the tests (a `moduleNameMapper` or a setup file that stubs code out), or Jest's settings in a
   `package.json` with neither test scripts nor a `jest` key at the base;
+- a soft failure (`|| true`) inside a composite action's own `action.yml`; and, the other way round, one on the same line
+  as a test run it does not cover (`pytest; rm -f x || true`) is refused: write the two on their own lines;
 - a deleted fixture (`tests/fixtures/`, snapshots, test data): not test code, so its deletion is not a finding, even
   when a test needed it;
 - without `.foreman.json`, a `noxfile.py` or a test command in `pyproject.toml` or `setup.cfg`; with it, the entry
@@ -636,8 +670,9 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   wrappers such as `python -m`, `npx`, `uv run`, `pnpm exec`, `timeout` with the options they take before the
   command; inside `bash -c '…'` or `sh -c "…"` too; behind a Unix or Windows path and with a Windows suffix such as
   `.\.venv\Scripts\pytest.exe`, in any case), never inside an argument: an action a step `uses:`, a reusable
-  workflow it calls, or a script a command runs is not read, so a test run there is not recognised. A wrapper's
-  option that takes a value (`uv run --with x pytest`) can hide the command after it.
+  workflow it calls, or a script a command runs is not read, so a test run there is not recognised. Behind a program
+  Foreman does not know, a runner's own name as a word (`docker compose exec app pytest`) counts as a test run; behind
+  one that prints, reads or installs (`echo`, `cat`, `pip install`), it does not.
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
@@ -764,8 +799,27 @@ followed by the same line in another test of that file is covered by it.
 **The review** can miss things, and an exact quote can still back a wrong conclusion: read the findings. The
 same-model warning compares with the main model in your config, not one you switched to inside a session.
 
+## Coming from 0.1.0
+
+- **It needs Hermes 0.23.4 or later.** An older Hermes keeps the version of Foreman it has.
+- **Hermes Desktop has a real panel**: what waits for you, your repository and what you asked for today, each change with
+  its reasons, and buttons to merge, reject, review and allow. A slow command no longer runs twice there.
+- **You can say no** to a finding the agent marked, and the agent is told to fix it. Exceptions you allowed in 0.1.0 no
+  longer count: Foreman asks about them again.
+- **It refuses less of what is not your doing**: a push after a rebase or a merge of the base branch, a history
+  scrubber's marker.
+- **It misses less**: commands inside comments, substitutions or `gh api`, changes hidden by git attributes, Jest's
+  settings in `package.json`, what a Makefile includes. Some commands it let through now ask you.
+- **It finds the repository or asks which one**, and says in its reply when it is not the one the chat is in.
+- **In CI, run the detector from Foreman's own folder**, or use the action: see *CI mode*. If you copied the old workflow,
+  change it.
+
+The detail, version by version:
+
 ## What changed in 0.2.3
 
+- **It needs Hermes 0.23.4 or later.** Hermes does not install this version on an older one, which keeps the version of
+  Foreman it has.
 - **A slow command in Hermes Desktop no longer runs twice or leaves you in front of an empty chat.** Desktop gives a
   slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
   timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
@@ -775,6 +829,10 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **What Foreman writes to GitHub names the repository** (`--repo`): a `GH_REPO` left in the terminal no longer sends a
+  comment, a close or a merge to another one, and a merge no longer touches your local branch or its worktree. A merge
+  that GitHub did and whose clean-up failed is said as a merge. A pull request that gets a new commit while the reject
+  comment is posted is not closed. From a phone, `—close` is `--close`, in every command.
 - **Foreman at full width**, in a tab of the main area, with the list and a change side by side.
 - **A settings page of its own**, a number in the chat list for what waits in each chat, and system notices of this
   computer when you turn them on. An empty pane explains in three steps how Foreman works.
@@ -791,6 +849,12 @@ same-model warning compares with the main model in your config, not one you swit
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the
   repository was often among the recent ones. See "Which repository".
 - **A reply says which repository it is about** when that is not the one the chat is in, or the chat shows none.
+- **A blocker is refused even when the command holds a variable.** `git commit --message="$MSG"` or `git push origin
+  "$BRANCH"` on a change with a skipped test is refused; it is not a question that leaves the skipped test out.
+- **Markdown in a quoted heredoc is text**: a commit message or an issue that mentions `` `git push` `` is not refused.
+- **A workflow's script is read as the shell reads it**: a test run after `then` or `do`, or started by another program,
+  counts when its failure is let pass; YAML the script writes does not. A long script is read once, not once per line.
+- **A review of your working tree does not send the values in a `.env`** to the reviewer's provider, only the names.
 
 ## What changed in 0.2.2
 
@@ -933,30 +997,31 @@ Every change since 0.1.0 was read again together, and this version fixes what th
 
 ## Status
 
-Verified in real Hermes v0.23.0 sessions (macOS): the write gate and the commit gate blocking a skipped test (also
+**Foreman 0.2.3**, on Hermes v1.0.8. In Hermes Desktop (macOS): a merge confirmed on its card, a rejection posted
+and closed from its form, and a marked finding decided from the pane. In its web app (Chrome): choosing the repository,
+a pull request read from GitHub, allow and do not allow, the settings page and the full-width tab. In Hermes Mobile
+(iOS): `/foreman merge` asked in place, and Cancel merged nothing. On Hermes v0.23.4, the oldest it supports: it
+loads, registers and answers `/foreman status`; its Desktop was not tried.
+
+**Earlier versions of Foreman**, on Hermes v0.23.0:
+
+In terminal sessions (macOS): the write gate and the commit gate blocking a skipped test (also
 under `--yolo`) while the honest fix passed; a `foreman:allow` marker blocked and listed by `/foreman allow`, the same
 commit passing after `/foreman allow <id>`, and the same marked line copied above another test needing its own
 approval; an
-agent-run `gh pr merge` refused under `--yolo`; the board, verdicts and pipeline line on a private repository;
+agent-run `gh pr merge` refused under `--yolo`; the board, verdicts and pipeline line on a real repository;
 `/foreman merge` blocked by the second-model review on the user's fallback model (another provider) over two
 loosened assertions; a confirmed merge that closed its issue; a rejection comment; the `finish` loop sending a
 loosened assertion back inside one turn; install from Git at a commit.
 
-Verified in a real Telegram session (Hermes v0.23.0): the test notification arrived, a blocked PR was refused, the
+In a Telegram chat: the test notification arrived, a blocked PR was refused, the
 merge-time review ran, Cancel merged nothing and Merge merged the PR.
 
-Verified in the real Hermes Desktop v0.23.0 (Windows client, remote backend, real data from the demo repository
-`PedValme/foreman-demo`): the Desktop panel renders the real pipeline data, the status-bar chip brings the pane
-forward, **Show verdict** sends the command and Foreman answers in the chat, and a merge refused by the review reads
-"Review failed". One caveat there: on first enable the pane could need its Desktop switch turned off and on.
+In Hermes Desktop (Windows), with real data from the demo repository `PedValme/foreman-demo`: the panel draws the
+pipeline, the status-bar chip brings the pane forward, and a merge refused by the review reads "Review failed". On
+first enable the pane could need its Desktop switch turned off and on.
 
-Verified in the real Hermes Desktop v1.0.8 (macOS, remote gateway): a merge confirmed on its card, a rejection posted
-and closed from its form, and a marked finding decided from the pane. In its web app (Chrome): choosing the repository,
-a pull request read from GitHub, allow and do not allow, the settings page and the full-width tab. In Hermes Mobile
-(iPhone): `/foreman merge` asked in place, and Cancel merged nothing. On Hermes v0.23.4, the oldest it supports: it
-loads, registers and answers `/foreman status`; its Desktop was not tried.
-
-Verified by the test suite only (Linux, macOS, Windows): SARIF with a real hermes-security export.
+**By the test suite only** (Linux, macOS, Windows): SARIF with a real hermes-security export.
 
 ## Development
 
@@ -968,8 +1033,10 @@ hermes plugins validate plugin --install-deps
 hermes plugins doctor plugin
 ```
 
-`validate` reports one expected warning: the guarded private import of `tools.terminal_tool.get_session_cwd`, with
-public fallbacks, until Hermes offers a public way to read the terminal's directory.
+`validate` reports one expected warning, which names two guarded private imports: `tools.terminal_tool.get_session_cwd`,
+with public fallbacks, until Hermes offers a public way to read the terminal's directory, and
+`terminal_backends.process_registry.process_registry`, for the folder a background process started in. Without the
+second, a gated command written to such a process is refused as one whose place Foreman cannot tell.
 
 ## License
 

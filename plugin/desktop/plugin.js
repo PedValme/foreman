@@ -390,6 +390,7 @@ function startData(ctx, store) {
   let last = null
   let inflight = null
   let cancel = null
+  let offs = 0 // answers in a row that said Foreman is not there
   // A poll can still be in flight when the plugin is disabled or reloaded: nothing may write or re-arm after that.
   let disposed = false
   const visible = paneAtom()
@@ -402,6 +403,7 @@ function startData(ctx, store) {
       try {
         if (typeof ctx.rest !== 'function') throw new Error('not enabled: this desktop has no plugin REST')
         const snapshot = await ctx.rest('/pipeline')
+        offs = 0
         const key = JSON.stringify(snapshot)
         if (key !== last || store.get().phase !== 'ready' || store.get().error) {
           last = key
@@ -409,9 +411,13 @@ function startData(ctx, store) {
         }
       } catch (err) {
         // A profile or connection switch, a gateway restart, a 401 while a grant is re-minted: keep the last answer
-        // on screen ("reconnecting…") and let the next poll recover.
+        // on screen ("reconnecting…") and let the next poll recover. Not when Foreman is not there, said twice in a row:
+        // the profile changed to one without it, or it was turned off, and what is on screen is no longer its to act on.
         const prev = store.get()
-        put({ phase: prev.snapshot ? 'ready' : 'error', snapshot: prev.snapshot, error: describeError(err), at: prev.at })
+        const error = describeError(err)
+        offs = error.kind === 'off' ? offs + 1 : 0
+        const snapshot = offs > 1 ? null : prev.snapshot
+        put({ phase: snapshot ? 'ready' : 'error', snapshot, error, at: prev.at })
       } finally {
         inflight = null
       }
@@ -707,10 +713,21 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const rows = sortItems(mine)
   const counts = countsOf(mine)
   const oneRepo = new Set(rows.map(r => r.item.repo)).size <= 1
+  // Foreman is not running here: nothing it said before is drawn, in any view, and no button of it.
+  const gone = state.phase === 'error' && Boolean(state.error) && state.error.kind === 'off'
+  const scope = where && where.target ? where.target.path : ''
+  const waiting = useRead(where && !gone ? focused : null, { what: 'waiting' }, scope)
+  const allows = listOf(waiting.data && waiting.data.allows)
+  const okays = asksOf(state).length // the same findings, as the snapshot counts them: known without a chat, and sooner
   let body
   if (state.phase === 'loading') body = h(Loading, null)
   else if (state.phase === 'error') body = h(Failure, { error: state.error, onRetry: () => void refresh() })
-  else if (!rows.length) body = others.length ? h('p', { className: 'fm-note' }, 'No changes of this repository on the line yet.') : h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
+  else if (!rows.length && others.length) body = h('p', { className: 'fm-note' }, 'No changes of this repository on the line yet.')
+  else if (!rows.length && allows.length) body = null // the findings above are the first thing to do: no first-use guide under them
+  else if (!rows.length && okays) {
+    body = where ? h(Note, { read: waiting, what: 'what waits for your OK' })
+      : h('p', { className: 'fm-note' }, `${plural(okays, 'finding waits', 'findings wait')} for your OK. Open a chat that works in a folder to decide here, or type /foreman allow.`)
+  } else if (!rows.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
   else {
     // One flat, keyed list (group headings are rows too), so a card that changes group keeps its element and its
     // token travels instead of jumping. Finished changes stay in view for a while, then fold into "Done".
@@ -754,11 +771,9 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const view = useValue($view)
   const opened = useValue($open)
   const open = opened && opened.sid === focused ? opened : null // a change is open for its chat, not for another one
-  const scope = where && where.target ? where.target.path : ''
-  const waiting = useRead(where ? focused : null, { what: 'waiting' }, scope)
-  const allows = listOf(waiting.data && waiting.data.allows)
   const asking = fresh.filter(r => r.state === 'choose' || r.state === 'confirm').length
-  const forYou = counts.owner + others.filter(r => r.group === 'owner').length + allows.length + asking
+  const marked = gone ? 0 : allows.length || okays
+  const forYou = counts.owner + others.filter(r => r.group === 'owner').length + marked + asking
   const commands = list => (list.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
     h('h2', { className: 'fm-group-label' }, 'Commands'),
     list.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null)
@@ -768,8 +783,9 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
   const at = wide ? 'wide-' : ''
   const elsewhere = useWideShown() && !wide // the same thing twice, side by side, is only confusing
-  const change = open && focused ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
-  if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
+  const change = open && focused && !gone ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
+  if (gone) shown = h('div', { className: 'fm-view' }, body)
+  else if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
@@ -795,7 +811,7 @@ function Panel({ ctx, store, refresh, wide = false }) {
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
-        h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
+        h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText({ ...counts, owner: counts.owner + marked }) || 'Nothing on the line' : ''),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
         h('span', { className: 'fm-head-do' },
           !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
@@ -1001,7 +1017,7 @@ function Confirm({ ctx, run, card, sid }) {
       h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'Your call')),
     h('p', { className: 'fm-name', title: card.title }, card.title),
     h('p', { className: 'fm-confirm-what' }, 'Exactly commit ', h('code', { title: card.head }, card.head.slice(0, 7)),
-      card.base ? ` into ${card.base}` : '', ` · ${card.method}`, card.closes.length ? ` · closes ${card.closes.join(', ')}` : ''),
+      card.base ? ` into ${card.base}` : '', ` · ${card.method}`, card.closes.length ? ` · closes ${card.closes.join(', ')}` : '', ' · deletes its branch on GitHub (a fork\'s stays)'),
     card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
     card.ci && !passing ? h('p', { className: 'fm-confirm-warn' }, card.ci) : null,
     card.notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, card.notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
@@ -1267,8 +1283,9 @@ function RepositoryView({ ctx, sid, scope }) {
 
 function Refresh({ read, at }) {
   const now = useNow(30000)
+  const held = hold(read.pending, false)
   return h('p', { className: 'fm-refresh', role: 'status' }, read.failed ? 'Showing the last answer. ' : read.pending ? 'Reading again… ' : `Read ${ago(at, now) || 'just now'} `,
-    h('button', { type: 'button', className: 'fm-run-show', disabled: read.pending, onClick: read.again }, 'Refresh'))
+    h('button', { type: 'button', ...held, className: `fm-run-show ${held.className || ''}`.trim(), onClick: () => { if (!read.pending) read.again() } }, 'Refresh'))
 }
 
 // ── one change ──
@@ -1304,6 +1321,8 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
   // A pull request is the same in every clone, so its repository's name is enough. A branch is this clone's own: only
   // when the chat acts on this very folder. Without a name, the action is the chat's repository's: the same condition.
   const here = str(d.path) === scope
+  // Elsewhere, the folder that is open: a name could be another clone's, or one Foreman was never pointed at.
+  const target = here || !str(d.path) ? repo : str(d.path)
   const asPr = whole(d.number) && (repo || here) ? { number: d.number } : null
   // The branch the chat is on goes without its name: by name only its commits would be read, not what is uncommitted.
   const asBranch = !here ? null : d.branch && d.branch === current ? {} : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
@@ -1324,7 +1343,7 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
       d.verdict === 'CLEAN' ? h('p', { className: 'fm-reason-why' }, 'No skipped, deleted or moved tests, no change to the check, no secrets.') : null,
       d.verdict ? null : h('p', { className: 'fm-reason-why' }, str(d.problem) || 'Foreman could not compute one.'),
       h(Reasons, { ctx, reasons: d.reasons, more: d.more, path: d.path, check: toReview && live
-        ? () => void perform(ctx, { command: `/foreman verdict ${toReview.number || toReview.branch || ''}${where}`, act: { action: 'verdict', ...toReview, repo }, quiet: true }, sid) : null })),
+        ? () => void perform(ctx, { command: `/foreman verdict ${toReview.number || toReview.branch || ''}${where}`, act: { action: 'verdict', ...toReview, repo: target }, quiet: true }, sid) : null })),
     h('section', { className: 'fm-part', 'aria-label': 'Review' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
         h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
@@ -1341,13 +1360,13 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
     h(Timeline, { events: item.events, now }),
     live && (asPr || toReview) ? h('div', { className: 'fm-actions' },
       mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it and reviews it first; then you confirm the exact commit.',
-        onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo } }, sid) }, `Merge #${d.number}`) : null,
+        onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo: target } }, sid) }, `Merge #${d.number}`) : null,
       asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.', 'aria-expanded': rejecting,
         onClick: () => $open.set({ ...open, reject: !rejecting }) }, 'Reject…') : null,
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
-        onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
+        onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo: target, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
-    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, already: Boolean(line) && line.stage === 'rejected' && line.stale === false, sid, number: d.number, repo: repo || str(d.path), slug: repo,
+    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, already: Boolean(line) && line.stage === 'rejected' && line.stale === false, sid, number: d.number, repo: target || str(d.path), slug: repo,
       // An answer may come when the person has gone elsewhere.
       close: () => { if ($open.get() === open) $open.set({ ...open, reject: false }) } }) : null,
     h(Refresh, { read, at: d.read_at }))
@@ -1617,13 +1636,14 @@ function Chip({ ctx, store }) {
   const state = useValue(store)
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
   const c = countsOf(items)
+  c.owner += asksOf(state).length // a finding to allow or not is the person's turn too
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
   const runs = runsOf(state, useValue($seen))
   const working = runs.filter(r => r.state === 'running').length
   const asking = runs.filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).length
   const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && r.state !== 'confirm' && !r.read).length
   const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
-  const text = [asking ? `${asking} needs an answer` : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
+  const text = [asking ? plural(asking, 'needs an answer', 'need an answer') : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
     title: text ? `Foreman: ${text}` : 'Foreman: nothing on the line', 'aria-label': text ? `Foreman: ${text}. Show the line.` : 'Foreman. Show the line.' },
   h('span', { className: 'fm-chip-dot', 'aria-hidden': true }),
@@ -1676,7 +1696,7 @@ const CSS = `
 .fm [data-tone=merged]{--fm-tone:var(--fm-ok)}
 .fm [data-tone=rejected],.fm-chip[data-tone=idle]{--fm-tone:var(--ui-text-quaternary)}
 .fm-head{display:flex;flex-direction:column;gap:6px;padding:11px 14px 10px;border-bottom:1px solid var(--ui-stroke-tertiary)}
-.fm-head-do{display:flex;gap:6px;margin-left:auto}
+.fm-head-do{display:flex;flex-shrink:0;gap:6px;margin-left:auto}
 .fm-head-do .fm-run-show{margin-left:0}
 .fm-label{display:flex;flex-direction:column;gap:6px}
 .fm-sides{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto}

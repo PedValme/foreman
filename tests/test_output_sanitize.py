@@ -204,6 +204,7 @@ class SecondPass(_Inert):
 
     def test_the_merge_question_cleans_the_repository_base_title_and_closes(self):
         v = {"number": 7, "verdict": "CLEAN", "state": "OPEN", "head_oid": "a" * 40, "name": HOSTILE,
+             "url": "https://github.com/acme/widgets/pull/7",
              "base": HOSTILE, "title": HOSTILE, "closes": [HOSTILE], "ci": "CI passing", "mergeable": "MERGEABLE",
              "blockers": [], "marked": [], "errors": []}
         asked = []

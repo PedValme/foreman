@@ -525,11 +525,28 @@ def take_repo_option(args) -> tuple:
     return out, value, None
 
 
+def _on_the_line(path: str) -> Optional[str]:
+    """``path`` when a change on the pipeline is in that very folder and it still is a repository, else None: the pane
+    draws a card for each of those, and opening one names its folder. Compared as text before anything is opened.
+    Never by ``owner/name``: a card is there because the agent ran git in that folder, and a clone's remote says
+    whatever its config says, so it must not decide which clone a name means."""
+    from . import pipeline
+    wanted = os.path.normcase(os.path.normpath(path))
+    for item in pipeline.snapshot()["items"]:
+        root = item.get("root")
+        if not isinstance(root, str) or not os.path.isabs(root) or os.path.normcase(os.path.normpath(root)) != wanted:
+            continue
+        found = detector.find_repo(root) if _probe_all([root])[root][0] else None
+        return os.path.normpath(found) if found and _same_place(found) == _same_place(root) else None
+    return None
+
+
 def known_repository(value: str, here: Optional[str] = None) -> tuple:
     """(root, None) for ``--repo <value>``, else (None, the reason). Only a repository Foreman already knows counts:
     one of the recently used ones (``/foreman use`` adds it), matched by its path or by its remote's
-    ``owner/name``; or ``here``, the repository the same command would act on without ``--repo``. A command that arrives
-    from a chat can never point Foreman at any other directory."""
+    ``owner/name``; or ``here``, the repository the same command would act on without ``--repo``; or, by its whole path
+    only, one with a change on Foreman's own line (``_on_the_line``). A command that arrives from a chat can never
+    point Foreman at any other directory."""
     here = here or (CHAT.get() or (None,))[0]
     value = (value or "").strip().strip('"').strip("'")
     known, spellings = [], {}  # a root as git gives it, and also as it was pinned (8.3 names, symlinked temp dirs)
@@ -555,6 +572,7 @@ def known_repository(value: str, here: Optional[str] = None) -> tuple:
         match = spellings.get(os.path.normcase(os.path.normpath(path)))
         if not match and here and _same_place(path) == _same_place(here):
             match = here
+        match = match or _on_the_line(path)
         return (match, None) if match else (None, refuse)
     if not _REPO_NAME.match(value):
         return None, refuse
@@ -1636,13 +1654,45 @@ def _merge_queue(root: str, v: dict) -> bool:
     if not _REPO_NAME.match(v.get("name") or "") or not v.get("base"):
         return False
     try:
-        rules = gh_json(["api", "repos/%s/rules/branches/%s" % (v["name"], quote(v["base"], safe=""))], root)
+        host = _on_repo(v)[8:].split("/")[0]  # gh asks its default host otherwise
+        rules = gh_json(["api", "repos/%s/rules/branches/%s" % (v["name"], quote(v["base"], safe=""))]
+                        + (["--hostname", host] if host else []), root)
     except GhError:
         return False
     return isinstance(rules, list) and any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
 
 
-def _other_base(ref, held: dict, now: Optional[str], was: Optional[str]) -> str:
+def _on_repo(v: dict) -> str:
+    """`` --repo host/owner/name`` of the pull request the verdict is about, for the commands that write to GitHub:
+    without it ``gh`` picks the repository again (a ``GH_REPO`` or a ``GH_HOST`` left in the terminal, a default changed
+    meanwhile), and after a merge it also removes the local branch, its worktree and what was never pushed from it."""
+    m = re.match(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/\d+", v.get("url") or "")
+    return " --repo %s/%s" % m.groups() if m else ""
+
+
+def _not_the_named(root: str, v: dict, where: str) -> str:
+    """Why nothing is written when ``--repo owner/name`` named a repository and the pull request is another's: a clone
+    is found by any of its remotes, and ``gh`` picks one of them. A name no remote has is the same repository renamed on
+    GitHub, or the parent of the only fork there is: what is confirmed and what is answered say it."""
+    _words, named, _problem = take_repo_option(where or "")
+    name = v.get("name") or ""
+    if not named or not _REPO_NAME.match(named) or not name or named.lower() == name.lower() \
+            or name.lower() not in remote_names(root):
+        return ""
+    return wrap("Foreman wrote nothing: PR #%d is in %s there, not in %s, the repository you named. Name the first with "
+                "`--repo` if it is the one you mean." % (v["number"], detector.one_line(name), named))
+
+
+def _now(root: str, number: int, on_repo: str, fields: str) -> dict:
+    """``fields`` of the pull request as GitHub has them now, of the repository the write names; {} when unread."""
+    try:
+        now = gh_json(["pr", "view", str(number), "--json", fields] + on_repo.split(), root)
+    except GhError:
+        return {}
+    return now if isinstance(now, dict) else {}
+
+
+def _other_base(ref, held: dict,now: Optional[str], was: Optional[str]) -> str:
     _pipeline_refused(ref, "its base branch changed before the confirmation")
     return ("Foreman did not merge PR #%d: it now goes into %s, not into the %s you confirmed. Type "
             "`/foreman merge %d%s` to see it as it is now." % (held["number"], detector.one_line(now, 60) or "?",
@@ -1666,6 +1716,16 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                 % (number, detector.one_line(v["error"]).rstrip(".")))
     if v.get("state") and v["state"] != "OPEN":
         return "Foreman: PR #%d is %s; there is nothing to merge." % (number, trim(v["state"], 20).lower())
+    on_repo = _on_repo(v)
+    if not on_repo:
+        return "Foreman will not merge PR #%d: GitHub did not say which repository it is in." % number
+    other = _not_the_named(root, v, held["where"])
+    if other:
+        return other
+    if held.get("on", on_repo) != on_repo:
+        _pipeline_refused(ref, "it is another repository's pull request")
+        return ("Foreman did not merge PR #%d: here it is now%s's, not%s's as you confirmed. Type `/foreman merge %d%s` to see "
+                "it." % (number, on_repo[7:], held["on"][7:], number, held["where"]))
     if v["verdict"] != CLEAN:  # --yes never overrides the verdict
         nxt = {BLOCKED: "Next: `/foreman reject %d [note]` posts these reasons on the pull request." % number,
                INCOMPLETE: "Next: fix what could not be inspected, then `/foreman merge %d` again." % number,
@@ -1680,8 +1740,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                 "see it as it is now." % (number, (v.get("head_oid") or "?")[:7], held["head"][:7], number, held["where"]))
     if held.get("base") and v.get("base") != held["base"]:
         return _other_base(ref, held, v.get("base"), held["base"])
-    if held.get("ci") == "CI passing" and str(v.get("ci") or "").startswith("CI failing"):
-        yes = False  # it was confirmed as passing: the person sees what changed and decides again
+    if held.get("ci") and str(v.get("ci") or "").startswith("CI failing") and not held["ci"].startswith("CI failing"):
+        yes = False  # it was not failing when it was confirmed: the person sees what changed and decides again
     _settle_mergeable(root, v)
     hold = not_ready(v)
     if hold:  # --yes never overrides this: GitHub's own state
@@ -1704,7 +1764,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
             _pipeline_refused(ref, outcome["refuse_detail"])
             return "\n".join(pre + outcome["refuse"])
     # --match-head-commit: GitHub merges exactly the commit Foreman inspected, or nothing.
-    command = "gh pr merge %d --%s --delete-branch --match-head-commit %s" % (number, method, v["head_oid"])
+    command = "gh pr merge %d%s --%s --delete-branch --match-head-commit %s" % (number, on_repo, method, v["head_oid"])
     # --yes was typed before anyone knew the review could not run; a card that said so was confirmed knowing it
     asked = not yes or bool(unreviewed and not held["unreviewed"])
     if asked:
@@ -1723,10 +1783,10 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
             trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue")
         from . import running
         if not (running.may_ask() and running._on_phone(_CTX, platform)):  # a small screen: only what decides
-            question += (" · %s\nWill run: gh pr merge %d --%s --delete-branch (pinned to %s)\n"
-                         "Choose %s to merge, or Cancel." % (trim(ci, 60), number, method, v["head_oid"][:7], label))
+            question += (" · %s\nWill run: gh pr merge %d%s --%s --delete-branch (pinned to %s)\n"
+                         "Choose %s to merge, or Cancel." % (trim(ci, 60), number, on_repo, method, v["head_oid"][:7], label))
         else:
-            question += "\nIts branch is deleted."
+            question += "\nIts branch on GitHub is deleted (a fork's stays)."
         _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
         if _asker() is None and not running.may_ask():  # a Desktop window: a card, held to this very commit
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
@@ -1734,10 +1794,10 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                      "closes": list(v.get("closes") or []), "notes": [detector.one_line(n) for n in notes],
                      "unreviewed": detector.one_line(unreviewed, 200)}
             text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Confirm or cancel it on its card, above the chat box or "
-                                    "in Foreman's pane. Or type:\n  " + (
-                                        # --yes does not cover a missing review; this card, which says so, does
-                                        "/foreman merge %d --confirm %s" % (number, running.CARD_ID) if unreviewed else rerun)])
-            return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci,
+                                    "in Foreman's pane. Or type:\n  /foreman merge %d --confirm %s"
+                                    # the card's own id, so what is typed is held to all it shows, as its button is
+                                    % (number, running.CARD_ID)])
+            return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
                                                       unreviewed=unreviewed, ref=ref))
         answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
         if answer == "cancel":
@@ -1752,15 +1812,39 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                     "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
                     % (number, trim(unreviewed, 120), number))])
             return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
-    if asked or held.get("base"):
-        try:  # the question or the review may have taken minutes: the commit is held by gh, the base only by this
-            now = gh_json(["pr", "view", str(number), "--json", "baseRefName"], root)
-        except GhError:
-            now = None
-        if isinstance(now, dict) and now.get("baseRefName") and now["baseRefName"] != v.get("base"):
-            return "\n".join(pre + [_other_base(ref, held, now["baseRefName"], v.get("base"))])
+    # The question or the review may have taken minutes: gh holds the commit, only this holds the base and CI.
+    now = _now(root, number, on_repo, "baseRefName,statusCheckRollup")
+    if not now.get("baseRefName"):
+        _pipeline_refused(ref, "its base branch could not be checked")
+        return "\n".join(pre + ["Foreman did not merge PR #%d: GitHub did not answer whether it still goes into %s. Type "
+                                "`/foreman merge %d%s` to try again." % (number, detector.one_line(v.get("base"), 60)
+                                                                         or "its base", number, held["where"])])
+    if now["baseRefName"] != v.get("base"):
+        return "\n".join(pre + [_other_base(ref, held, now["baseRefName"], v.get("base"))])
+    ci_now = str(ci_summary(now.get("statusCheckRollup")) or "")
+    if (asked or held.get("ci")) and ci_now.startswith("CI failing") and not str(v.get("ci") or "").startswith("CI failing"):
+        _pipeline_refused(ref, "CI failed before the confirmation")
+        return "\n".join(pre + ["Foreman did not merge PR #%d: %s now, and it was not when you were asked. Type `/foreman merge "
+                                "%d%s` to decide again." % (number, detector.one_line(ci_now, 60), number, held["where"])])
     state, detail = _terminal(command, root)
     where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
+    # gh's exit status is not the answer: it fails after a merge whose branch it could not delete, and it succeeds when
+    # the base has a merge queue and the merge is only armed.
+    if state in ("done", "failed", "timeout"):
+        after = str(_now(root, number, on_repo, "state").get("state") or "").upper()
+        if after == "MERGED":
+            if state != "done":
+                where += ", but `gh` did not finish what follows a merge (its branch may still be there)"
+            state = "done"
+        elif state == "done" or not after:
+            _pipeline_call(pipeline.record_event, ref, "The merge was sent; GitHub does not show it as merged yet")
+            why = ("GitHub accepted it and has not done it yet: its base may have a merge queue, or GitHub is still working"
+                   if after == "OPEN" else "GitHub shows it as %s" % trim(after, 20).lower() if after
+                   else "GitHub did not answer whether it is merged")
+            shown = "\n".join(detector.shown_lines(detail)) if detail else ""
+            return "\n".join(pre + [wrap("Foreman sent the merge of PR #%d%s, and %s. Do not send it again: `/foreman verdict "
+                                         "%d%s` shows MERGED when it is done." % (number, where, why, number, held["where"]))]
+                             + ([shown] if shown else []))
     if state == "done":
         _pipeline_call(pipeline.record_merged, ref, method)
         from . import running
@@ -1881,6 +1965,8 @@ def _pipeline_pr(root: str, v: dict):
         ref = pipeline.pr_ref(root, v)
         status, detail = pipeline.gate_from_verdict(v)
         pipeline.record_gate(ref, status, detail, "Gate on PR #%d: %s" % (v["number"], detail))
+        if v.get("state") == "MERGED":  # in a queue, slow to show, or merged on GitHub: it waits for nobody any more
+            pipeline.record_seen_merged(ref)
         return ref
     except Exception:
         logger.warning("foreman: cannot record the pull request on the pipeline", exc_info=True)
@@ -2019,9 +2105,9 @@ def reject_parts(v: dict, review: Optional[list] = None) -> tuple:
             "\n\n<sub>Posted with `/foreman reject` from %s.</sub>" % host_label())
 
 
-def digest_of(parts: tuple) -> str:
-    """What a form sends back to say which comment it showed (``reject_parts``)."""
-    return hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()
+def digest_of(parts: tuple, v: dict) -> str:
+    """What a form sends back to say which comment it showed (``reject_parts``), and on which repository's pull request."""
+    return hashlib.sha256("\0".join(parts + (_on_repo(v),)).encode("utf-8", "replace")).hexdigest()
 
 
 def _quote_path(path: str) -> Optional[str]:
@@ -2056,12 +2142,8 @@ def review_to_post(v: dict, root: str) -> list:
     return saved_review(v.get("name") or "", v["number"], v.get("head_oid") or "", v.get("head") or "", root)
 
 
-def _head_now(root: str, number: int) -> str:
-    try:
-        now = gh_json(["pr", "view", str(number), "--json", "headRefOid"], root)
-    except GhError:
-        return ""
-    return str(now.get("headRefOid") or "") if isinstance(now, dict) else ""
+def _head_now(root: str, number: int, on_repo: str) -> str:
+    return str(_now(root, number, on_repo, "headRefOid").get("headRefOid") or "")
 
 
 def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str = "", head: str = "", digest: str = "") -> str:
@@ -2070,7 +2152,7 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
     showed; another one posts nothing."""
     v = pr_verdict(root, number)
     if head:  # asked again after the verdict, which may take a while: nothing else holds a comment to a commit
-        now = v.get("head_oid") if v.get("head_oid") != head else _head_now(root, number)
+        now = v.get("head_oid") if v.get("head_oid") != head else _head_now(root, number, _on_repo(v))
         if now != head:
             return ("Foreman posted nothing on PR #%d: its head is now %s, not the %s you saw. Look at it as it is now, "
                     "then reject it again." % (number, now[:7], head[:7])) if now else (
@@ -2080,18 +2162,25 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
         return needs_note(v)
     name = v.get("name") or ""
     review = review_to_post(v, root)
-    if digest and digest_of(reject_parts(v, review)) != digest:
+    if digest and digest_of(reject_parts(v, review), v) != digest:
         return ("Foreman posted nothing on PR #%d: its reasons are not the ones you saw (a new review, for example, or "
                 "GitHub did not answer%s). Look at the comment as it is now, then reject it again."
                 % (number, ": " + detector.one_line(v["error"]).rstrip(".") if v.get("error") else ""))
+    on_repo = _on_repo(v)
+    if not on_repo:
+        return "Foreman posted nothing on PR #%d: GitHub did not say which repository it is in%s." % (
+            number, " (%s)" % detector.one_line(v["error"]).rstrip(".") if v.get("error") else "")
+    other = _not_the_named(root, v, where)
+    if other:
+        return other
     body = reject_comment(v, note, review)
     if close and not yes:  # closing is the part that needs a confirmation; it is asked before anything is posted
         rerun = "/foreman reject %d%s --close --yes%s" % (number, where, " " + note if note else "")
         label = "Post and close PR #%d" % number
         answer = _confirm("Post the comment and close PR #%d?\n%s\n"
-                          "Will run: gh pr comment %d, then gh pr close %d\n"
+                          "Will run: gh pr comment %d%s, then gh pr close %d%s\n"
                           "Choose %s, Post only (leave it open), or Cancel."
-                          % (number, trim(v.get("title"), WIDTH), number, number, label),
+                          % (number, trim(v.get("title"), WIDTH), number, on_repo, number, on_repo, label),
                           [("close", label), ("post", "Post only"), ("cancel", "Cancel")])
         if answer == "cancel":
             return "Foreman: cancelled; nothing was posted on PR #%d." % number
@@ -2106,7 +2195,7 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(body)
         quoted = _quote_path(body_path)
-        command = "gh pr comment %d --body-file %s" % (number, quoted)
+        command = "gh pr comment %d%s --body-file %s" % (number, on_repo, quoted)
         if quoted is None:
             state, detail = "failed", "Foreman's data directory has a character a shell would expand: %s" % outbox
         else:
@@ -2122,13 +2211,16 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
         return "\n".join([_outcome_text(state, detail, "", command),
                           "The comment may still be posted on PR #%d%s. Its text:" % (number, in_repo), rule, body, rule])
     if state != "done":
+        said = "It is not known whether the comment was posted on" if state == "timeout" else "The comment was NOT posted on"
         return "\n".join([_outcome_text(state, detail, "", command),
-                          "The comment was NOT posted on PR #%d%s. Its text:" % (number, in_repo), rule, body, rule])
+                          "%s PR #%d%s. Its text:" % (said, number, in_repo), rule, body, rule])
     lines = ["Foreman: posted this comment on PR #%d%s:" % (number, in_repo), rule, body, rule]
     closed = False
     if close:
-        close_cmd = "gh pr close %d" % number
-        state, detail = _terminal(close_cmd, root)
+        close_cmd = "gh pr close %d%s" % (number, on_repo)
+        now = _head_now(root, number, on_repo)
+        moved = not now or now != v.get("head_oid")
+        state, detail = ("moved", "") if moved else _terminal(close_cmd, root)
         closed = state == "done"
         left = ""
         if not closed:  # the first line may be all that is read: it says what was done and what was not
@@ -2136,7 +2228,9 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
             lines[0] = "Foreman: posted this comment on PR #%d%s, but %s:" % (
                 number, in_repo, "it is not known whether it was closed" if unknown else "did not close it")
             left = "the comment above was posted and the pull request was not closed"
-        lines.append(_outcome_text(state, detail, "closed PR #%d" % number, close_cmd, left))
+        lines.append("Foreman: %s, so the pull request stays open. Look at it as it is now." % (
+            "a new commit was pushed meanwhile" if now and v.get("head_oid") else "GitHub did not answer whether a new commit was pushed meanwhile")
+                     if moved else _outcome_text(state, detail, "closed PR #%d" % number, close_cmd, left))
     try:
         from . import pipeline
         if isinstance(v.get("number"), int) and not v.get("error"):

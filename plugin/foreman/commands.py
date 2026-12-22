@@ -367,11 +367,32 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
     return running.shown(_reply(raw_args, session_id, session_key, **kwargs))
 
 
+# A phone's keyboard writes two dashes as one long one: `\u2014close` would be posted as the words of a public comment, and
+# `\u2014repo x` would leave the command on the chat's own repository. Whole options only, and only where options go (before
+# the words of a note, or closing the command): inside a note, a dash is the person's own.
+_LONG_OPTION = re.compile("[\u2013\u2014](repo|close|yes|head|fresh|squash|merge|rebase|confirm|cancel|deny|pin|for)(?:=.*)?")
+_TAKES_A_VALUE = ("--repo", "--head", "--confirm", "--cancel", "--for")
+
+
+def _short_dashes(raw: str) -> str:
+    parts = re.split(r"(\s+)", raw.strip())  # words at the even places, what separates them at the odd ones
+    words = ["--" + w[1:] if _LONG_OPTION.fullmatch(w) else w for w in parts[::2]]
+    first, last = 1, len(words)
+    while first < last and (words[first].startswith("--") or re.fullmatch(r"#?\d+", words[first])
+                            or words[first - 1] in _TAKES_A_VALUE):
+        first += 1
+    while last > first and (words[last - 1].startswith("--") or (last - 2 >= first and words[last - 2] in _TAKES_A_VALUE)):
+        last -= 1
+    parts[::2] = [w if i < first or i >= last else parts[2 * i] for i, w in enumerate(words)]
+    return "".join(parts)
+
+
 def _reply(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
     """The command's reply, with the repository it is about still apart (``running.Placed``)."""
     if gate.turned_off():
         return "Foreman: " + gate.TURNED_OFF
     try:
+        raw_args = _short_dashes(raw_args or "")
         parts = (raw_args or "").strip().split(None, 1)
         name = parts[0].lower() if parts else "board"
         rest = parts[1] if len(parts) > 1 else ""

@@ -145,7 +145,7 @@ terminal, a plugin the agent plants):
   `--auto`.
 - **Merge and reject**: `/foreman merge <pr>` and `/foreman reject <pr> [--close] [note]`, as on pi (see
   `../README.md`): the review first, then your confirmation in the select dialog, then exactly `gh pr merge <pr>
-  --squash --delete-branch --match-head-commit <the commit inspected>`. Seen on the demo repository: `/foreman reject
+  --repo <host/owner/name> --squash --delete-branch --match-head-commit <the commit inspected>`. Seen on the demo repository: `/foreman reject
   3 --close` asked "Post the comment and close PR #3?" with its three options, and Escape posted nothing; `/foreman
   merge 3` refused a BLOCKED pull request before any review; `/foreman merge 21`, on a throwaway pull request,
   started the review (an OpenCode session of its own; about a minute with only the "Foreman is working" notice),
@@ -203,7 +203,7 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   clean context and with nothing raised: OpenCode has no effort to raise. With no model in either it is OpenCode's
   default model. Either way it is the model that wrote the code: choose another to get a
   second opinion. Each review says who it was.
-- **Seen** (OpenCode 2.3.2, macOS, an OpenCode Go model, a throwaway copy of `examples/cart`): an assertion loosened
+- **Seen** (OpenCode 2.3.2, macOS, a real model, a throwaway copy of `examples/cart`): an assertion loosened
   from an exact value to "is true", which the gate cannot see (CLEAN), came back BLOCKED with the line quoted. The same
   diff again was answered from the stored result without a call. The Python side was called as the plugin does
   (`adapters/hook.py opencode` with the `command` request), not through `/foreman` typed in OpenCode's interface.

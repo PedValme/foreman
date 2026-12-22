@@ -456,7 +456,9 @@ class WhatTheShellFillsIn(_Rigged):
         self.assertEqual(gate.segments("git push $(echo origin) rig:main"),
                          [["git", "push", "$(echo origin)", "rig:main"]])
         self.assertEqual(kinds("git push $(echo origin) rig:main"), [("push", os.sep + "w", True)])
-        for command in ("git push $(echo origin) rig:main", "git $(echo push) origin rig:main",
+        # the branch it names is this clone's, and what is on it is refused as when the remote is written out
+        self.assertEqual(terminal("git push $(echo origin) rig:main", self.root)["action"], "block")
+        for command in ("git push $(echo origin) feature", "git $(echo push) origin rig:main",
                         "git commit $(echo --no-verify) -m x", "git -C $(git rev-parse --show-toplevel) commit -m x",
                         "git push origin $(cat branch.txt)", "git -c $(echo core.hooksPath=/dev/null) commit -m x"):
             d = terminal(command, self.root)

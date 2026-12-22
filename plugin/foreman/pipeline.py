@@ -623,6 +623,21 @@ def record_merged(ref: Ref, method: str) -> None:
     _mutate(apply)
 
 
+def record_seen_merged(ref: Ref) -> None:
+    """GitHub shows as merged a pull request Foreman did not see merge."""
+    def apply(data, meta):
+        at = now_iso()
+        item = _ensure(data, ref, at)
+        if item["stage"] == "merged":
+            return
+        stage_of(item, "owner").update(status="approved", at=at)
+        stage_of(item, "merge").update(status="done", detail="on GitHub", at=at)
+        item["stage"] = "merged"
+        meta["model_calls"].pop(_budget_key(item), None)
+        _event(item, "GitHub shows it merged", at)
+    _mutate(apply)
+
+
 def record_rejected(ref: Ref, note: str = "", closed: bool = False) -> None:
     def apply(data, meta):
         at = now_iso()

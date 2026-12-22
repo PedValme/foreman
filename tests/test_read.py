@@ -425,6 +425,29 @@ class Asking(ReadCase):
             self.assertIn("is not a repository Foreman knows", self.ask("change", repo=repo)["problem"])
         self.assertEqual(self.ask("repositories", cwd=None)["repositories"], [])
 
+    def test_a_repository_with_a_change_on_the_line_opens_by_its_folder_only(self):
+        self.pull_requests()
+        board._save_store({"pins": {}, "recent": []})
+        self.assertIn("is not a repository Foreman knows", self.ask("change", cwd=None, repo=self.root)["problem"])
+        pipeline.record_review(pipeline.Ref("acme/widgets", self.root, "branch", branch="feat/x"), {"verdict": "PASS"})
+        gone = os.path.join(self.tmp, "gone")
+        inside = os.path.join(self.root, "sub")
+        for path in (gone, inside):  # a clone that was deleted; a folder that is now only part of a repository
+            pipeline.record_review(pipeline.Ref("acme/" + os.path.basename(path), path, "branch", branch="x"), {"verdict": "PASS"})
+        os.makedirs(inside)
+        got = self.ask("change", cwd=None, repo=self.root)
+        self.assertIsNone(got["problem"])
+        self.assertEqual(os.path.realpath(got["path"]), os.path.realpath(self.root))
+        opened = []
+        find = detector.find_repo
+        with mock.patch.object(detector, "find_repo", side_effect=lambda p, *a, **k: opened.append(p) or find(p, *a, **k)):
+            for value in (self.tmp, os.path.join(self.root, "tests"), gone):
+                self.assertIn("is not a repository Foreman knows", board.known_repository(value)[1])
+            self.assertEqual(opened, [])  # no folder is opened because it was named
+            self.assertIn("is not a repository Foreman knows", board.known_repository(inside)[1])
+        # the agent chooses where it runs git, and a clone's remote is what its config says: no name leads there
+        self.assertIn("is not a repository Foreman knows", board.known_repository("acme/widgets")[1])
+
     def test_a_repository_by_name_from_a_chat_without_one(self):
         self.pull_requests()
         board._save_store({"pins": {}, "recent": [self.root]})

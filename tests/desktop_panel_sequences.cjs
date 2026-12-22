@@ -94,6 +94,61 @@ async function restFailsAfterSuccess() {
   m.unmount()
 }
 
+// The profile changed to one without Foreman, or the plugin was turned off: one 404 may be a restart, two are the answer.
+async function goneAfterTwoOffs() {
+  reset()
+  let fail = ''
+  S.preview.where = () => ({ here: { path: '/w/app', name: 'app', repository: '/w/app' }, target: { path: '/w/app', name: 'app', branch: 'x', why: 'w', pinned: false }, differs: false, ids: ['acme/app#pr:6', 'acme/app#pr:7'], allow: 0 })
+  S.preview.read = p => ({ what: p.what, problem: null, changes: [], allows: [{ id: 'bf281514', rule: 'r', label: 'test skipped', file: 'tests/t.py', line: 2, covers: 'c', repository: 'app', path: '/w/app' }] })
+  const m = mount(() => (fail ? Promise.reject(new Error(fail)) : Promise.resolve(JSON.parse(JSON.stringify(TWO)))))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
+  await sleep(150)
+  check('off: buttons to begin with', m.buttons('Show verdict').length === 2 && m.buttons('Allow for').length === 1, m.text())
+  fail = '404 Not Found'
+  await again()
+  check('off: the first one keeps what is on screen', m.text().includes('Change 6') && m.text().includes('reconnecting'), m.text().slice(0, 200))
+  fail = '503 Service Unavailable'
+  await again()
+  fail = '404 Not Found'
+  await again()
+  check('off: another failure between two is not two in a row', m.text().includes('Change 6'), m.text().slice(0, 200))
+  await again()
+  check('off: the second says so', m.text().includes('Foreman is not running for this profile') && !m.text().includes('Change 6'), m.text().slice(0, 300))
+  check('off: and leaves nothing to press on what is not its', ['Show verdict', 'Allow for', 'Do not allow', 'Another repository'].every(b => m.buttons(b).length === 0), m.text())
+  check('off: the chip and the tab count nothing', !/\d/.test(m.chipEl.textContent) && !m.paneEl.querySelector('.fm-tab-n'), m.chipEl.textContent)
+  fail = ''
+  m.buttons('Retry')[0].click()
+  await sleep(100)
+  check('off: comes back', m.text().includes('Change 6') && !m.text().includes('reconnecting'), m.text().slice(0, 200))
+  delete S.preview.where
+  delete S.preview.read
+  m.unmount()
+}
+
+// A finding the agent marked waits for the person like a change does: said by the chip and the header, not only the tab.
+async function countsWhatWaitsForAnOk() {
+  reset()
+  const allow = id => ({ id, rule: 'test-skipped', label: 'test skipped', file: 'tests/t.py', line: 2, covers: 'c', repository: 'app', path: '/w/app' })
+  let target = { path: '/w/app', name: 'app', branch: 'x', why: 'w', pinned: false }
+  S.preview.where = () => (target ? { here: { path: '/w/app', name: 'app', repository: '/w/app' }, target, differs: false, ids: [], allow: 2 } : { off: true })
+  S.preview.read = p => ({ what: p.what, problem: null, changes: [], allows: [allow('aaaaaaaa'), allow('bbbbbbbb')] })
+  const waits = Object.assign(snap([]), { asks: [{ id: 'aaaaaaaa:t', root: '/w/app' }, { id: 'bbbbbbbb:t', root: '/w/app' }] })
+  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(waits))))
+  await sleep(150)
+  const sub = () => m.paneEl.querySelector('.fm-sub').textContent
+  const tab = () => (m.paneEl.querySelector('.fm-tab-n') || {}).textContent
+  check('ok: the chip, the header and the tab say the same', m.chipEl.textContent.includes('2 waiting for you') && sub() === '2 waiting for you' && tab() === '2', `${m.chipEl.textContent}|${sub()}|${tab()}`)
+  check('ok: the chip looks like it', m.chipEl.querySelector('button').getAttribute('data-tone') === 'owner')
+  check('ok: no first-use guide with something to decide', m.buttons('Allow for').length === 2 && !m.text().includes('Work as always') && !m.text().includes('No changes on the line yet'), m.text())
+  target = null
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(150)
+  check('ok: without a chat to decide from it says how many and where', sub() === '2 waiting for you' && m.text().includes('2 findings wait for your OK') && !m.text().includes('Work as always'), m.text())
+  delete S.preview.where
+  delete S.preview.read
+  m.unmount()
+}
+
 async function navigationWhileRefreshing() {
   reset()
   let release = null
@@ -336,7 +391,7 @@ async function confirmsAMerge() {
   const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands })))
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
   await sleep(80)
-  check('confirm: what will be merged', m.text().includes('acme/app#7Your callFix <b>it</b>Exactly commit ccccccc into main · squash · closes #3'), m.text().slice(0, 400))
+  check('confirm: what will be merged', m.text().includes('acme/app#7Your callFix <b>it</b>Exactly commit ccccccc into main · squash · closes #3 · deletes its branch on GitHub (a fork\'s stays)'), m.text().slice(0, 400))
   check('confirm: what to know first', m.text().includes('CI failing (1 of 2)') && m.text().includes('LOW a.py:1 — Unused'))
   check('confirm: the chip', m.chipEl.textContent.includes('1 needs an answer'), m.chipEl.textContent)
   m.buttons('Confirm merge #7')[0].click()
@@ -346,6 +401,9 @@ async function confirmsAMerge() {
   await sleep(30)
   const did = kinds('did').map(t => JSON.parse(t)).map(d => [d.session_id, d.action, d.number, d.id])
   check('confirm: one answer per click, by its id', JSON.stringify(did) === JSON.stringify([['chat-1', 'confirm', 7, 'abcdef012377'], ['chat-1', 'cancel', 7, 'abcdef012377']]), JSON.stringify(did))
+  commands = [run, Object.assign({}, run, { id: 'abcdef012378' })]
+  await again()
+  check('confirm: two of them, said as two', m.chipEl.textContent.includes('2 need an answer'), m.chipEl.textContent)
   commands = [Object.assign({}, run, { card: Object.assign({}, card, { unreviewed: 'no model' }) })]
   await again()
   check('confirm: without a review it says so on the button', m.buttons('Merge without review').length === 1 && m.text().includes('could not run (no model)'), m.text().slice(0, 400))
@@ -616,6 +674,21 @@ async function readsAndWalks() {
   await tab('Repository')
   check('repository: the branch and why', m.text().includes('feat/xBlocked2 commits over origin/main · 1 uncommitted file') && m.text().includes('Gone ' + evil) && m.text().includes('Fix: Restore it'), m.text().slice(0, 600))
   check('repository: the lists', m.text().includes('Pull requests · 2') && m.text().includes('Ready for you') && m.text().includes('Not checked yet') && m.text().includes('#12An issue'), m.text())
+  slow = { repository: { pending: true } }
+  m.buttons('Refresh')[0].focus()
+  m.buttons('Refresh')[0].click()
+  await sleep(100)
+  const refresh = m.buttons('Refresh')[0]
+  check('refresh: while it reads it only looks off, and keeps the focus', m.text().includes('Reading again') && !refresh.disabled && refresh.getAttribute('aria-disabled') === 'true' &&
+    refresh.classList.contains('fm-run-show') && refresh.classList.contains('fm-held') && w.document.activeElement === refresh, refresh.outerHTML)
+  const freshAsks = () => asked.filter(p => p.what === 'repository' && p.fresh === true).length
+  const askedOnce = freshAsks()
+  refresh.click()
+  await sleep(50)
+  check('refresh: and a press meanwhile asks nothing more', askedOnce === 1 && freshAsks() === 1, String(freshAsks()))
+  slow = {}
+  await again()
+  check('refresh: then it can be pressed', !m.buttons('Refresh')[0].hasAttribute('aria-disabled'), m.buttons('Refresh')[0].outerHTML)
   slow = { change: { pending: true } }
   m.buttons('Never seen')[0].click()
   await sleep(100)
@@ -987,7 +1060,7 @@ async function comesForwardOnce() {
 }
 
 ;(async () => {
-  for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
+  for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk,navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
     chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()
