@@ -116,8 +116,9 @@ def read_snapshot(path: Optional[str] = None) -> dict:
 
 def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:
     """The day's ``/foreman`` commands (``running.py`` writes one record each), the newest first: ``{"id", "command",
-    "sessions", "state", "elapsed", "headline", "output", "cut", "read", "options"}``; ``read`` when the chat has the
-    result, ``options`` the repositories to choose from when ``state`` is ``choose``. ``elapsed`` is in seconds,
+    "sessions", "state", "elapsed", "headline", "output", "cut", "read", "options", "card"}``; ``read`` when the chat has the
+    result, ``options`` the repositories to choose from when ``state`` is ``choose``, ``card`` the
+    merge to confirm when it is ``confirm``. ``elapsed`` is in seconds,
     counted here: the window may be on another machine, with another clock. Never raises."""
     directory = directory or os.path.join(data_dir(), RUNNING_DIR)
     now = time.time() if now is None else now
@@ -169,8 +170,15 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
     state = raw.get("state")
     if state == "running" and (beat is None or now - beat >= STALE_SECONDS):
         state, finished = "interrupted", beat or started
-    options = []
-    if state == "choose":
+    options, card = [], None
+    if state == "confirm":
+        card = normalize_card(raw.get("card"))
+        if card is None or finished is None:
+            return None
+        if now - finished > CHOICE_SECONDS:  # said once, like any result: a card must not just vanish
+            state, card, raw = "done", None, dict(raw, text="Not confirmed in %d minutes, so this command merged nothing."
+                                                  % (CHOICE_SECONDS // 60))
+    elif state == "choose":
         given = raw.get("options") if isinstance(raw.get("options"), list) else []
         # Every option keeps its place: its number is what the button sends.
         options = [text(o, MAX_TEXT) or "?" for o in given[:MAX_OPTIONS]]
@@ -194,7 +202,24 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
         "cut": len(output) > MAX_OUTPUT,
         "read": raw.get("delivered") is True,
         "options": options,
+        "card": card,
     }
+
+
+def normalize_card(raw: Any) -> Optional[dict]:
+    """A merge that waits for the person, or None without its number and its whole commit."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("head"), str) or not _SHA.match(raw["head"]):
+        return None
+    number = count(raw.get("number"), 1, 10 ** 9)
+    if number is None or raw.get("method") not in ("squash", "merge", "rebase"):
+        return None
+
+    def lines(value: Any, most: int) -> list:
+        return [line for line in (text(x, MAX_SHORT) for x in (value if isinstance(value, list) else [])[:most]) if line]
+    return {"number": number, "head": raw["head"], "method": raw["method"], "repo": text(raw.get("repo"), MAX_SHORT) or "",
+            "title": text(raw.get("title"), MAX_TITLE) or "", "base": text(raw.get("base"), MAX_SHORT) or "",
+            "ci": text(raw.get("ci"), MAX_SHORT) or "", "closes": lines(raw.get("closes"), 10),
+            "notes": lines(raw.get("notes"), 8), "unreviewed": text(raw.get("unreviewed"), MAX_SHORT) or ""}
 
 
 def _moment(value: Any) -> Optional[float]:

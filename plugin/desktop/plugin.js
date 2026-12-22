@@ -222,7 +222,7 @@ function actionsOf(item, st, group, oneRepo) {
   const out = []
   if (arg && group === 'owner' && isPr) {
     out.push({ id: 'merge', label: `Merge ${refOf(item)}`, command: `/foreman merge ${arg}${where}`, mode: 'submit', primary: true,
-      hint: 'Runs in the chat: Foreman checks the verdict again and asks you to confirm.' })
+      hint: 'Foreman checks it and reviews it first; then you confirm the exact commit.' })
     out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft',
       hint: 'Puts the command in the chat box: add a note and press Enter.' })
   } else if (arg && group !== 'done') {
@@ -243,12 +243,20 @@ function notify(message) {
 // ─── commands under way: what a chat is waiting for ───────────────────────────────────────────────────────────────
 
 const RUN_ID = /^[0-9a-f]{12}$/
-const RUN_WORDS = { choose: 'needs an answer', done: 'finished', failed: 'failed', interrupted: 'interrupted' }
+const RUN_WORDS = { choose: 'needs an answer', confirm: 'waits for you', done: 'finished', failed: 'failed', interrupted: 'interrupted' }
 
 // The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
 // opened or dismissed it in this window; until then it stays above the chat box.
 const $seen = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
+
+// A merge to confirm: nothing to press without its number and its whole commit.
+function cardOf(raw) {
+  if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.number) || raw.number < 1 || !/^[0-9a-f]{40}$/.test(str(raw.head))) return null
+  const list = v => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
+  return { number: raw.number, head: raw.head, repo: str(raw.repo), title: str(raw.title), base: str(raw.base), method: str(raw.method),
+    ci: str(raw.ci), closes: list(raw.closes), notes: list(raw.notes), unreviewed: str(raw.unreviewed) }
+}
 
 function runsOf(state, seen = []) {
   const list = state.snapshot && Array.isArray(state.snapshot.commands) ? state.snapshot.commands : []
@@ -256,6 +264,7 @@ function runsOf(state, seen = []) {
     .filter(r => r && typeof r === 'object' && RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
     .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
       options: r.state === 'choose' && Array.isArray(r.options) ? r.options.map(str) : [],
+      card: r.state === 'confirm' ? cardOf(r.card) : null,
       read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
       elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
       sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
@@ -859,6 +868,27 @@ function Choose({ ctx, run, sessionId, pane }) {
     h('p', { className: 'fm-note' }, 'Foreman goes on with the command and remembers it for this chat. Another one: /foreman use <path>'))
 }
 
+// The second step of a merge: exactly what will be merged, and the decision. The buttons answer this card by its id;
+// Foreman checks everything again and merges that commit or nothing.
+function Confirm({ ctx, run, card, sid }) {
+  const answer = what => () => void sendCommand(ctx, { command: `/foreman merge ${card.number} --${what} ${run.id}`, mode: 'submit' }, sid)
+  const passing = card.ci === 'CI passing'
+  return h('section', { className: 'fm-confirm', 'aria-label': `Merge pull request ${card.number}?` },
+    h('div', { className: 'fm-meta' },
+      h('span', { className: 'fm-repo', title: card.repo }, card.repo),
+      h('span', { className: 'fm-ref', 'data-pr': 'true' }, `#${card.number}`),
+      h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'Your call')),
+    h('p', { className: 'fm-name', title: card.title }, card.title),
+    h('p', { className: 'fm-confirm-what' }, 'Exactly commit ', h('code', { title: card.head }, card.head.slice(0, 7)),
+      card.base ? ` into ${card.base}` : '', ` · ${card.method}`, card.closes.length ? ` · closes ${card.closes.join(', ')}` : ''),
+    card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
+    card.ci && !passing ? h('p', { className: 'fm-confirm-warn' }, card.ci) : null,
+    card.notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, card.notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
+    h('div', { className: 'fm-actions' },
+      h(Button, { size: 'sm', onClick: answer('confirm') }, card.unreviewed ? 'Merge without review' : `Confirm merge #${card.number}`),
+      h(Button, { size: 'sm', variant: 'outline', onClick: answer('cancel') }, 'Cancel')))
+}
+
 // One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
 // may not be this machine's); between two answers this one only adds the time since the last.
 function Run({ ctx, run, at, sessionId, pane }) {
@@ -868,6 +898,7 @@ function Run({ ctx, run, at, sessionId, pane }) {
   const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))
   const read = { command: `/foreman result ${run.id}`, mode: 'submit' }
   if (run.state === 'choose' && !run.read) return h(Choose, { ctx, run, sessionId: sessionId || run.sessions[run.sessions.length - 1] || null, pane })
+  if (run.card && !run.read) return h(Confirm, { ctx, run, card: run.card, sid: sessionId || run.sessions[run.sessions.length - 1] || null })
   const row = h('div', { className: 'fm-run', 'data-state': run.state, 'data-read': run.read ? 'true' : 'false' },
     h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
     h('span', { className: 'fm-run-command', title: run.command }, run.command),
@@ -909,8 +940,8 @@ function Chip({ ctx, store }) {
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
   const runs = runsOf(state, useValue($seen))
   const working = runs.filter(r => r.state === 'running').length
-  const asking = runs.filter(r => r.state === 'choose' && !r.read).length
-  const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && !r.read).length
+  const asking = runs.filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).length
+  const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && r.state !== 'confirm' && !r.read).length
   const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
   const text = [asking ? `${asking} needs an answer` : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
@@ -1076,6 +1107,13 @@ const CSS = `
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
 .fm-run[data-state=done]{--fm-c:var(--ui-text-tertiary)}
 .fm-run[data-state=choose]{--fm-c:var(--fm-warn)}
+.fm-run[data-state=confirm]{--fm-c:var(--fm-act)}
+.fm-confirm{--fm-tone:var(--fm-act);display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--fm-act) 42%,var(--ui-stroke-tertiary));border-radius:8px;background:var(--ui-bg-quinary)}
+.fm-confirm p{margin:0}
+.fm-confirm-what{font-size:11.5px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
+.fm-confirm-what code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--ui-text-primary)}
+.fm-confirm-warn{font-size:11.5px;color:color-mix(in srgb,var(--fm-warn) 70%,var(--ui-text-primary));overflow-wrap:anywhere}
+.fm-confirm-notes{margin:0;padding-left:16px;font-size:11.5px;color:var(--ui-text-secondary);max-height:120px;overflow:auto;overflow-wrap:anywhere}
 .fm-choose{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fm-warn) 42%,var(--ui-stroke-tertiary));border-radius:8px;background:var(--ui-bg-quinary)}
 .fm-choose .fm-note{margin:0}
 .fm-choose-q{min-width:0;overflow-wrap:anywhere;color:var(--ui-text-primary)}
