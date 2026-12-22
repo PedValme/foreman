@@ -1,0 +1,212 @@
+"""A merge in Desktop: the check and the review first, then a card held to one commit, answered once. What was confirmed
+is what is merged, or nothing."""
+import json
+import unittest
+
+from test_board import BoardCase, FakeCtx, KEYS, clean_diff, pr_item, pr_view
+from foreman import board, commands, panel_api, pipeline, running
+
+OID, OTHER = "f" * 40, "e" * 40
+
+
+class Window(FakeCtx):
+    def session_viewers(self):
+        return [{"kind": "desktop"}]
+
+
+class TwoSteps(BoardCase):
+    def setUp(self):
+        super().setUp()
+        self._grace = (running.GRACE_SECONDS, running.SLOW_GRACE_SECONDS)
+        running.GRACE_SECONDS = running.SLOW_GRACE_SECONDS = 60
+        for held in (running._cards, running._jobs, board._merging):
+            held.clear()
+        board.bind(Window())
+        self.github()
+        self.pr()
+
+    def tearDown(self):
+        running.GRACE_SECONDS, running.SLOW_GRACE_SECONDS = self._grace
+        for held in (running._cards, running._jobs, board._merging):
+            held.clear()
+        super().tearDown()
+
+    def pr(self, number=7, **changes):
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0][:3] != ("pr", "view", str(number))]
+        view = pr_view(number, head=changes.pop("head", OID))
+        view.update(changes)
+        self.gh.add(["pr", "view", str(number)], view)
+        self.gh.add(["pr", "diff", str(number)], clean_diff())
+
+    def slash(self, text):
+        return commands.handle_slash(text, session_key=KEYS[0], platform="local")
+
+    def cards(self):
+        return [r for r in panel_api.read_commands(running._dir()) if r["state"] == "confirm"]
+
+    def merges(self):
+        return [a["command"] for _name, a in board._CTX.dispatched]
+
+    # ─── the card ────────────────────────────────────────────────────────────
+
+    def test_the_first_step_merges_nothing_and_shows_the_exact_commit(self):
+        out = self.slash("merge 7 --rebase")
+        self.assertEqual((self.merges(), board._CTX.asked), ([], []))
+        self.assertIn("--rebase --yes --head " + OID[:12], out)
+        [card] = self.cards()
+        self.assertEqual({k: card["card"][k] for k in ("number", "head", "method", "base", "title", "unreviewed")},
+                         {"number": 7, "head": OID, "method": "rebase", "base": "main", "title": "Change things", "unreviewed": ""})
+        self.assertFalse(card["read"])
+
+    def test_confirming_merges_that_commit_once(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        out = self.slash("merge 7 --confirm " + card["id"])
+        self.assertIn("merged PR #7", out)
+        self.assertEqual(self.merges(), ["gh pr merge 7 --squash --delete-branch --match-head-commit " + OID])
+        self.assertEqual(self.cards(), [])
+        self.assertIn("no longer open", self.slash("merge 7 --confirm " + card["id"]))
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_a_push_in_between_merges_nothing(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        self.pr(head=OTHER)
+        out = self.slash("merge 7 --confirm " + card["id"])
+        self.assertIn("its head is now eeeeeee, not the fffffff you confirmed", out)
+        self.assertEqual(self.merges(), [])
+
+    def test_everything_is_checked_again(self):
+        for change, said in (({"isDraft": True}, "it is a draft"), ({"mergeable": "CONFLICTING"}, "conflicts"),
+                             ({"state": "MERGED"}, "nothing to merge")):
+            with self.subTest(change=change):
+                self.pr()
+                self.slash("merge 7")
+                [card] = self.cards()
+                self.pr(**change)
+                self.assertIn(said, " ".join(self.slash("merge 7 --confirm " + card["id"]).split()))
+        self.assertEqual(self.merges(), [])
+
+    def test_cancel(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        self.assertIn("cancelled", self.slash("merge 7 --cancel " + card["id"]))
+        self.assertIn("no longer open", self.slash("merge 7 --confirm " + card["id"]))
+        self.assertEqual((self.merges(), self.cards()), ([], []))
+
+    def test_a_card_is_not_another_pull_requests_nor_an_older_ones(self):
+        self.pr(8)
+        self.slash("merge 7")
+        [old] = self.cards()
+        self.assertIn("no longer open", self.slash("merge 8 --confirm " + old["id"]))
+        self.slash("merge 7")
+        [first] = self.cards()
+        self.slash("merge 7 --rebase")
+        [second] = self.cards()  # one pull request, one decision
+        self.assertIn("no longer open", self.slash("merge 7 --confirm " + first["id"]))
+        running._cards[second["id"]].asked -= running.CHOICE_SECONDS + 1
+        self.assertIn("no longer open", self.slash("merge 7 --confirm " + second["id"]))
+        self.assertEqual(self.merges(), [])
+
+    def test_a_forged_or_forgotten_record_confirms_nothing(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        running._cards.clear()  # a reload; the record on disk stays
+        self.assertIn("no longer open", self.slash("merge 7 --confirm " + card["id"]))
+        self.assertEqual((self.merges(), self.cards()), ([], []))
+
+    # ─── the review that could not run ───────────────────────────────────────
+
+    def test_without_a_review_only_a_card_that_said_so_merges(self):
+        pipeline.SETTINGS_OVERRIDE = {"auto_review": "merge"}  # no model here: the review cannot run
+        out = self.slash("merge 7 --yes")
+        self.assertEqual(self.merges(), [])
+        self.assertNotIn("--yes --head", out)
+        [card] = self.cards()
+        self.assertTrue(card["card"]["unreviewed"])
+        self.assertIn("merged PR #7", self.slash("merge 7 --confirm " + card["id"]))
+
+    def test_a_card_that_said_reviewed_does_not_cover_a_review_that_fails_later(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        pipeline.SETTINGS_OVERRIDE = {"auto_review": "merge"}
+        self.slash("merge 7 --confirm " + card["id"])
+        self.assertEqual(self.merges(), [])
+        self.assertTrue(self.cards()[0]["card"]["unreviewed"])
+
+    # ─── typed, on any surface ───────────────────────────────────────────────
+
+    def test_a_typed_merge_can_be_held_to_a_commit(self):
+        self.assertIn("not the eeeeeee you confirmed", self.slash("merge 7 --yes --head " + OTHER[:7]))
+        self.assertEqual(self.merges(), [])
+        self.assertIn("merged PR #7", self.slash("merge 7 --yes --head " + OID[:12]))
+        for bad in ("--head", "--head zzzzzzz", "--head fff", "--head --yes"):
+            self.assertIn("Usage", self.slash("merge 7 " + bad))
+
+    def test_github_is_asked_again_while_it_does_not_know(self):
+        answers = ["UNKNOWN", "UNKNOWN", "MERGEABLE"]
+        real = board.GH_RUNNER
+
+        def gh(args, cwd, timeout):
+            if args[:3] == ["pr", "view", "7"]:
+                view = pr_view(7)
+                view["mergeable"] = answers.pop(0) if len(answers) > 1 else answers[0]
+                return 0, json.dumps(view), ""
+            return real(args, cwd, timeout)
+        board.GH_RUNNER = gh
+        self.assertIn("merged PR #7", self.slash("merge 7 --yes"))
+        answers[:] = ["UNKNOWN"]
+        self.assertIn("still working out", " ".join(self.slash("merge 7 --yes").split()))
+
+    def test_a_merge_queue_is_refused(self):
+        self.gh.add(["api", "repos/acme/widgets/rules/branches/main"], [{"type": "pull_request"}, {"type": "merge_queue"}])
+        self.assertIn("merges through a queue", " ".join(self.slash("merge 7 --yes").split()))
+        self.assertEqual(self.merges(), [])
+
+    def test_a_merge_github_took_for_later_is_not_said_merged(self):
+        board.bind(Window(result={"output": "Pull request #7 will be added to the merge queue", "exit_code": 0}))
+        out = self.slash("merge 7 --yes")
+        self.assertIn("not merged yet", out)
+        self.assertNotIn("merged PR #7 (", out)
+
+    def test_one_merge_of_a_pull_request_at_a_time(self):
+        board._merging.add((board._same_place(self.root), 7))
+        self.assertIn("already working on the merge", self.slash("merge 7 --yes"))
+        self.assertEqual(self.merges(), [])
+
+    def test_without_a_number(self):
+        def listing(*prs):
+            self.gh.responses[:] = [r for r in self.gh.responses if r[0][:2] != ("pr", "list")]
+            self.gh.add(["pr", "list"], list(prs))
+        seven, eight, mine = pr_item(7, "Seven", "a"), pr_item(8, "Eight", "b"), pr_item(7, "Mine", "main")
+        listing(seven)
+        self.slash("merge")
+        self.assertEqual([c["card"]["number"] for c in self.cards()], [7])
+        listing(mine, eight)  # the branch's own
+        self.assertIn("PR #7", self.slash("merge --rebase"))
+        listing(seven, eight)
+        out = self.slash("merge")
+        self.assertIn("/foreman merge 8   Eight", out)
+        listing()
+        self.assertIn("no open pull request", self.slash("merge"))
+        listing(seven)
+        self.assertIn("Usage", self.slash("merge --yes"))  # never confirmed for one it chose itself
+        self.assertEqual(self.merges(), [])
+
+    def test_the_pane_can_name_the_chats_repository_though_nobody_used_it_yet(self):
+        with open(board._store_path(), encoding="utf-8") as fh:
+            store = json.load(fh)
+        store["recent"] = []
+        with open(board._store_path(), "w", encoding="utf-8") as fh:
+            json.dump(store, fh)
+        self.slash("merge 7 --repo acme/widgets")
+        self.assertEqual(len(self.cards()), 1)
+
+    def test_a_terminal_still_asks_in_place(self):
+        board.bind(FakeCtx(choice="merge"))
+        self.assertIn("merged PR #7", self.slash("merge 7"))
+        self.assertEqual(self.cards(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -196,7 +196,7 @@ which only you can type.
 | `/foreman verdict [pr\|branch]` | the verdict for a pull request or branch, and whether GitHub can merge it now |
 | `/foreman pipeline [pr\|branch]` | a change's stages: gate, review, bounces, owner, merge |
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
-| `/foreman merge <pr> [--merge\|--rebase] [--yes]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
+| `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
 | `/foreman allow [id]` | list or allow findings the agent marked |
 | `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
@@ -338,8 +338,11 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
 - The same command sent again while it runs joins the one in progress: a review is not paid for twice.
 - If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
 - A command that cannot tell which repository you mean asks for it (below), with a button for each one.
-- Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
-  it would do and the command to type to confirm it.
+- **A merge there has two steps.** `/foreman merge 7`, or the Merge button, checks the pull request and gets it reviewed
+  in the background; then a card shows the exact commit, the branch it goes into, the CI and the review's notes, with
+  Confirm and Cancel. Confirming checks everything again and merges that commit or nothing: if somebody pushed in
+  between, nothing is merged. The card is answered once and lasts 30 minutes.
+- Closing a pull request (`/foreman reject 7 --close`) prints what it would do and the command to type to confirm it.
 
 The strip also says, before you type anything, which repository Foreman acts on in that chat, its branch and what waits
 for you there; the pane starts with the same box, "This chat", lists that repository's changes first and folds the
@@ -714,6 +717,11 @@ same-model warning compares with the main model in your config, not one you swit
   slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
   timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
   `/foreman result` prints what it answered. See "Slow commands in Desktop".
+- **A merge in Desktop has two steps**, neither of which holds the chat: the check and the review, in the background,
+  then a card to confirm the exact commit. Everywhere: `/foreman merge` without a number takes the branch's pull
+  request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
+  seconds while it works out whether a pull request can be merged, and a branch with a merge queue is refused, since
+  GitHub would merge it later on its own.
 - **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to
   correct it when it is not the chat's. The pane lists that repository first.
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the

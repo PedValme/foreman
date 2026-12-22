@@ -21,6 +21,9 @@ for _path in (ADAPTERS_DIR, PLUGIN_DIR):
 from foreman import review as _review  # noqa: E402  (after sys.path)
 
 _review._sleep = lambda _seconds: None
+from foreman import board as _board  # noqa: E402
+
+_board._sleep = lambda _seconds: None  # the waits for GitHub to say whether a pull request can be merged
 
 
 class GitRepoCase(unittest.TestCase):

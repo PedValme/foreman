@@ -322,6 +322,38 @@ async function asksWhichRepository() {
   m.unmount()
 }
 
+// The second step of a merge: the exact commit, what to know before deciding, and an answer to that card only.
+async function confirmsAMerge() {
+  reset()
+  const card = { number: 7, repo: 'acme/app', title: 'Fix <b>it</b>', head: 'c'.repeat(40), base: 'main', method: 'squash', ci: 'CI failing (1 of 2)',
+    closes: ['#3'], notes: ['LOW a.py:1 — Unused'], unreviewed: '' }
+  const run = { id: 'abcdef012377', command: '/foreman merge 7', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 40, headline: '', read: false, card }
+  let commands = [run]
+  const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands })))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
+  await sleep(80)
+  check('confirm: what will be merged', m.text().includes('acme/app#7Your callFix <b>it</b>Exactly commit ccccccc into main · squash · closes #3'), m.text().slice(0, 400))
+  check('confirm: what to know first', m.text().includes('CI failing (1 of 2)') && m.text().includes('LOW a.py:1 — Unused'))
+  check('confirm: the chip', m.chipEl.textContent.includes('1 needs an answer'), m.chipEl.textContent)
+  const sent = []
+  host.composer.submit = (sessionId, text) => { sent.push([sessionId, text]); return true }
+  m.buttons('Confirm merge #7')[0].click()
+  m.buttons('Confirm merge #7')[0].click()
+  await sleep(30)
+  m.buttons('Cancel')[0].click()
+  await sleep(30)
+  check('confirm: one answer per click, by its id', JSON.stringify(sent) === JSON.stringify([['chat-1', '/foreman merge 7 --confirm abcdef012377'], ['chat-1', '/foreman merge 7 --cancel abcdef012377']]), JSON.stringify(sent))
+  commands = [Object.assign({}, run, { card: Object.assign({}, card, { unreviewed: 'no model' }) })]
+  await again()
+  check('confirm: without a review it says so on the button', m.buttons('Merge without review').length === 1 && m.text().includes('could not run (no model)'), m.text().slice(0, 400))
+  for (const bad of [{ head: 'c'.repeat(7) }, { number: '7 --yes' }, { number: 0 }]) {
+    commands = [Object.assign({}, run, { card: Object.assign({}, card, bad) })]
+    await again()
+    check('confirm: nothing to press on a card that does not say what it merges', m.buttons('Confirm').length === 0, JSON.stringify(bad))
+  }
+  m.unmount()
+}
+
 // Which repository Foreman acts on in this chat: its changes first, another one's below, and a way back when they differ.
 async function saysWhereForemanActs() {
   reset()
@@ -416,7 +448,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge]) {
     try {
       await run()
     } catch (err) {

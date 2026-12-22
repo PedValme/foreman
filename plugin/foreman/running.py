@@ -65,6 +65,42 @@ class Choice(str):
         return self
 
 
+class MergeCard(str):
+    """A merge that waits for the person's confirmation in Desktop (``board._merge``): the text the chat shows, what the
+    card draws (``shown``) and what a confirmation is held to (``held``: the repository, the pull request, its exact
+    head, the method, and why it was not reviewed). Answered once, by its id."""
+
+    def __new__(cls, text: str, shown: dict, held: dict):
+        self = super().__new__(cls, text)
+        self.shown, self.held, self.asked, self.id = shown, held, time.time(), uuid.uuid4().hex[:12]
+        return self
+
+
+OPEN = ("choose", "confirm")  # the states that wait for the person
+_cards: dict = {}  # id -> MergeCard, in memory only, like the questions
+
+
+def keep_card(card: MergeCard) -> None:
+    """Hold ``card``; an older one of the same pull request is closed: one pull request, one decision."""
+    same = (card.held["root"], card.held["number"])
+    with _lock:
+        old = [i for i, c in _cards.items() if (c.held["root"], c.held["number"]) == same
+               or time.time() - c.asked > CHOICE_SECONDS]
+        for i in old:
+            del _cards[i]
+        _cards[card.id] = card
+    for i in old:
+        close_card(i)
+
+
+def take_card(card_id: str) -> Optional[MergeCard]:
+    """The card ``card_id`` names, for one caller only; None when it was answered, replaced, or is too old."""
+    with _lock:
+        card = _cards.pop(card_id, None)
+    close_card(card_id)
+    return card if card is not None and time.time() - card.asked < CHOICE_SECONDS else None
+
+
 # The question each chat has open, in memory only: what a click goes on with is never read from a file.
 _choices: dict = {}
 
@@ -100,9 +136,9 @@ def close_choice(keys: tuple) -> None:
 
 
 def close_card(run_id: str) -> None:
-    """A button whose question is gone (a reload): its card leaves the screen."""
+    """A question or a merge that was answered, or that a reload forgot: its card leaves the screen."""
     for record in records():
-        if record["id"] == run_id and record.get("state") == "choose":
+        if record["id"] == run_id and record.get("state") in OPEN:
             record.update(state="done", delivered=True)
             _save(record)
             _changed()
@@ -184,10 +220,10 @@ def _changed() -> None:
 
 
 def state_of(record: dict, now: Optional[float] = None) -> str:
-    """running, choose, done, failed or interrupted."""
+    """running, choose, confirm, done, failed or interrupted."""
     state = record.get("state")
     if state != "running":
-        return state if state in ("done", "failed", "choose") else "interrupted"
+        return state if state in ("done", "failed", *OPEN) else "interrupted"
     beat = record.get("beat")
     fresh = isinstance(beat, (int, float)) and (time.time() if now is None else now) - beat < STALE_SECONDS
     return "running" if fresh else "interrupted"
@@ -252,6 +288,10 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         text.id = job.record["id"]
         keep_choice(text, job.record["sessions"])
         state, job.record["options"] = "choose", text.options
+    elif isinstance(text, MergeCard):
+        text.id = job.record["id"]
+        keep_card(text)
+        state, job.record["card"] = "confirm", text.shown
     with _lock:
         job.text = text
         job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
@@ -266,9 +306,10 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     if callable(post):
         try:
             sent = post("Foreman: `%s` %s: %s %s" % (
-                job.record["command"], {"done": "finished", "choose": "needs an answer"}.get(state, "failed"),
+                job.record["command"], {"done": "finished", "choose": "needs an answer",
+                                           "confirm": "waits for you"}.get(state, "failed"),
                 headline(text), "Pick it in Foreman's pane, or see it with `/foreman result`."
-                if state == "choose" else
+                if state in OPEN else
                 "`/foreman result` prints it in the chat."))
             if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
                 logger.warning("foreman: the notice that a command finished was refused: %s",
@@ -350,7 +391,7 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
             _save(job.record)
             return _acknowledge(job.record)
         # The chat has it, and the pane keeps it with the day's others; a question stays open until it is answered.
-        job.record["delivered"] = job.record["state"] != "choose"
+        job.record["delivered"] = job.record["state"] not in OPEN
         _save(job.record)
     _changed()
     return job.text
@@ -377,7 +418,7 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     state, command = state_of(record), detector.one_line(record.get("command"), 160)
     if state == "running":
         return "Foreman: `%s` is still running, %s so far." % (command, _took(time.time() - record["started"]))
-    if not record.get("delivered"):
+    if not record.get("delivered") and state not in OPEN:
         record["delivered"] = True
         _save(record)
         _changed()

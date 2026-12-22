@@ -132,6 +132,15 @@
     return Object.assign(several(), { commands: list })
   }
 
+  // ── (10) the second step of a merge ─────────────────────────────────────────────────────────────────────────────
+  function confirms(step) {
+    var card = { number: 12, repo: 'acme/app', title: 'Store every schedule in UTC', head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', base: 'main',
+      method: 'squash', ci: step ? 'CI failing (1 of 3)' : 'CI passing', closes: ['#8'], unreviewed: step ? 'the reviewer model timed out' : '',
+      notes: step ? [] : ['LOW src/schedule.py:12 — Unused import'] }
+    return Object.assign(several(), { commands: [{ id: 'a1b2c3d4e5f7', command: '/foreman merge 12 --repo acme/app', sessions: ['chat-1'], state: 'confirm',
+      elapsed: 41, headline: '', output: '', cut: false, read: false, options: [], card: card }] })
+  }
+
   // ── (8) a command that cannot tell its repository ───────────────────────────────────────────────────────────────
   function asks() {
     return Object.assign(snap([], null), { commands: [{ id: 'a1b2c3d4e5f6', command: '/foreman review', sessions: ['chat-1'],
@@ -148,7 +157,8 @@
     { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) },
     { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) },
     { id: 8, name: 'Which repository?', steps: [asks()] },
-    { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) }
+    { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) },
+    { id: 10, name: 'Merge: confirm, without review', steps: [0, 1].map(confirms) }
   ]
   // What `plugin.foreman.where` answers in scenario 9; elsewhere it is not there, as on an older Foreman.
   window.__PREVIEW_WHERE__ = function (scenario, step) {
