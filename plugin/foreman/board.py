@@ -508,8 +508,6 @@ def known_repository(value: str, here: Optional[str] = None) -> tuple:
     value = (value or "").strip().strip('"').strip("'")
     known, spellings = [], {}  # a root as git gives it, and also as it was pinned (8.3 names, symlinked temp dirs)
     remembered = recent()
-    if here and here not in remembered:
-        remembered = [here] + remembered
     probed = _probe_all(remembered)
     for r in remembered:
         if probed[r][0]:
@@ -529,10 +527,17 @@ def known_repository(value: str, here: Optional[str] = None) -> tuple:
     path = os.path.expanduser(value)
     if os.path.isabs(path):  # compared as text first: a typed path is never opened unless it is a known root
         match = spellings.get(os.path.normcase(os.path.normpath(path)))
+        if not match and here and _same_place(path) == _same_place(here):
+            match = here
         return (match, None) if match else (None, refuse)
     if not _REPO_NAME.match(value):
         return None, refuse
-    matches = [k for k in known if value.lower() in remote_names(k)]
+    places: dict = {}  # one repository, however many ways it was remembered
+    for k in known:
+        places.setdefault(_same_place(k), k)
+    matches = [k for k in places.values() if value.lower() in remote_names(k)]
+    if here and value.lower() in remote_names(here):
+        return here, None  # the chat's own clone or worktree, before another one of the same remote
     if len(matches) > 1:
         return None, ("Foreman: several known repositories have the remote %s; use `--repo <path>` instead: %s"
                       % (detector.one_line(value), detector.one_line(", ".join(matches))))
@@ -1415,13 +1420,14 @@ def _the_pull_request(root: str) -> tuple:
     """(number, None) of the pull request `/foreman merge` means without one: the current branch's, else the only open
     one; else (None, what to type)."""
     try:
-        prs = gh_json(["pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,headRefName"], root)
+        prs = gh_json(["pr", "list", "--state", "open", "--limit", "30", "--json", "number,title,headRefName,isCrossRepository"], root)
         branch = Repo(root, budget=5).branch()
     except (GhError, GitError) as e:
         return None, "Foreman: cannot list the open pull requests (%s). Name one: `/foreman merge <pr-number>`." % (
             detector.one_line(getattr(e, "reason", "") or e).rstrip("."))
     prs = [p for p in prs if isinstance(p, dict) and isinstance(p.get("number"), int)] if isinstance(prs, list) else []
-    mine = [p for p in prs if p.get("headRefName") == branch] or prs
+    # A fork's branch may have the same name (its own `main`): that is somebody else's.
+    mine = [p for p in prs if p.get("headRefName") == branch and not p.get("isCrossRepository")] or prs
     if len(mine) == 1:
         return mine[0]["number"], None
     if not prs:
@@ -1517,18 +1523,24 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
 
 def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: Optional[str]) -> str:
     from . import pipeline, running
-    card = running.take_card(card_id)
+    card = running.card(card_id)
+    closed = ("Foreman: that confirmation is no longer open, so this answer merged nothing. `/foreman verdict %d` shows "
+              "the pull request as it is now." % number)
     if card is None or card.held["number"] != number:
-        return ("Foreman: that confirmation is no longer open, so nothing was merged. Type `/foreman merge %d` to see "
-                "the pull request as it is now." % number)
-    if answer == "cancel":
-        _pipeline_call(pipeline.record_event, card.held.get("ref"), "You cancelled the merge")
-        return "Foreman: cancelled; PR #%d was not merged." % number
-    return _merge_once(card.held, True, "", keys, platform)
+        running.close_card(card_id)
+        return closed
+    if answer == "confirm":
+        return _merge_once(card.held, True, "", keys, platform, lambda: running.take_card(card_id), closed)
+    if running.take_card(card_id) is None:
+        return closed
+    _pipeline_call(pipeline.record_event, card.held.get("ref"), "You cancelled the merge")
+    return "Foreman: cancelled; PR #%d was not merged." % number
 
 
-def _merge_once(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
-    """One merge of a pull request at a time, whatever chat or button asks for it."""
+def _merge_once(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str],
+                claim: Optional[Callable] = None, closed: str = "") -> str:
+    """One merge of a pull request at a time, whatever chat or button asks for it. ``claim`` takes the card that was
+    confirmed, only once the merge can start: a card is not spent on "wait"."""
     mark = (_same_place(held["root"]), held["number"])
     with _lock:
         if mark in _merging:
@@ -1536,6 +1548,8 @@ def _merge_once(held: dict, yes: bool, args: str, keys: tuple, platform: Optiona
                     % held["number"])
         _merging.add(mark)
     try:
+        if claim is not None and claim() is None:
+            return closed
         return _merge(held, yes, args, keys, platform)
     finally:
         with _lock:
@@ -1570,6 +1584,12 @@ def _merge_queue(root: str, v: dict) -> bool:
     return isinstance(rules, list) and any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
 
 
+def _other_base(ref, number: int, now: Optional[str], was: Optional[str]) -> str:
+    _pipeline_refused(ref, "its base branch changed before the confirmation")
+    return ("Foreman did not merge PR #%d: it now goes into %s, not into the %s you confirmed. Type `/foreman merge %d` "
+            "to see it as it is now." % (number, detector.one_line(now, 60) or "?", detector.one_line(was, 60), number))
+
+
 def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
     root, number, method = held["root"], held["number"], held["method"]
     v = pr_verdict(root, number)
@@ -1595,6 +1615,10 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         _pipeline_refused(ref, "another commit was pushed before the confirmation")
         return ("Foreman did not merge PR #%d: its head is now %s, not the %s you confirmed. Type `/foreman merge %d` to "
                 "see it as it is now." % (number, (v.get("head_oid") or "?")[:7], held["head"][:7], number))
+    if held.get("base") and v.get("base") != held["base"]:
+        return _other_base(ref, number, v.get("base"), held["base"])
+    if held.get("ci") == "CI passing" and str(v.get("ci") or "").startswith("CI failing"):
+        yes = False  # it was confirmed as passing: the person sees what changed and decides again
     _settle_mergeable(root, v)
     hold = not_ready(v)
     if hold:  # --yes never overrides this: GitHub's own state
@@ -1645,7 +1669,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                      "unreviewed": detector.one_line(unreviewed, 200)}
             text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Confirm or cancel it on its card, above the chat box or "
                                     "in Foreman's pane." + ("" if unreviewed else " Or type:\n  " + rerun)])
-            return running.MergeCard(text, shown, dict(held, head=v["head_oid"], unreviewed=unreviewed, ref=ref))
+            return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci,
+                                                      unreviewed=unreviewed, ref=ref))
         answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
         if answer == "cancel":
             _pipeline_call(pipeline.record_event, ref, "You cancelled the merge")
@@ -1659,12 +1684,14 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                     "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
                     % (number, trim(unreviewed, 120), number))])
             return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
+        try:  # the question may have waited for minutes: the commit is held by gh, the base only by this
+            now = gh_json(["pr", "view", str(number), "--json", "baseRefName"], root)
+        except GhError:
+            now = None
+        if isinstance(now, dict) and now.get("baseRefName") and now["baseRefName"] != v.get("base"):
+            return "\n".join(pre + [_other_base(ref, number, now["baseRefName"], v.get("base"))])
     state, detail = _terminal(command, root)
     where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
-    if state == "done" and re.search(r"merge queue|auto-?merge|automatically merge", detail, re.I):
-        _pipeline_call(pipeline.record_event, ref, "GitHub took the merge for later; not merged yet")
-        return "\n".join(pre + ["Foreman: GitHub took the merge of PR #%d for later: it is not merged yet." % number]
-                         + detector.shown_lines(detail))
     if state == "done":
         _pipeline_call(pipeline.record_merged, ref, method)
     else:

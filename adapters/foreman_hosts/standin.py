@@ -47,7 +47,7 @@ DOCS = {
     "prs": "open pull requests: head, CI, the issues each one closes",
     "issues": "open issues and the pull request that closes each",
     "use": "[path|n]  pin the repository for this session",
-    "merge": "<pr> [--merge|--rebase] [--repo r]  if CLEAN and ready: the review first, then you confirm",
+    "merge": "[pr] [--merge|--rebase] [--repo r]  if CLEAN and ready: the review first, then you confirm",
     "reject": "<pr> [--close] [--repo r] [note]  post the reasons on the pull request",
 }
 # What Foreman's own gh may be started for: the board's three writes, and nothing else it might be handed.

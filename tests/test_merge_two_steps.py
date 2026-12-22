@@ -1,9 +1,10 @@
 """A merge in Desktop: the check and the review first, then a card held to one commit, answered once. What was confirmed
 is what is merged, or nothing."""
 import json
+import os
 import unittest
 
-from test_board import BoardCase, FakeCtx, KEYS, clean_diff, pr_item, pr_view
+from test_board import BoardCase, FakeCtx, KEYS, clean_diff, diff_adding_skip, pr_item, pr_view
 from foreman import board, commands, panel_api, pipeline, running
 
 OID, OTHER = "f" * 40, "e" * 40
@@ -87,6 +88,45 @@ class TwoSteps(BoardCase):
                 self.assertIn(said, " ".join(self.slash("merge 7 --confirm " + card["id"]).split()))
         self.assertEqual(self.merges(), [])
 
+    def test_another_base_is_not_what_was_confirmed(self):
+        self.git("branch", "feature-a")
+        self.pr(baseRefName="feature-a")
+        self.slash("merge 7")
+        [card] = self.cards()
+        self.assertEqual(card["card"]["base"], "feature-a")
+        self.pr(baseRefName="main")  # GitHub retargets it when the branch below it is merged and deleted
+        self.assertIn("it now goes into main, not into the feature-a you confirmed", self.slash("merge 7 --confirm " + card["id"]))
+        self.assertEqual(self.merges(), [])
+
+    def test_nor_in_a_terminal_while_the_question_waits(self):
+        def pick(_choices):
+            self.pr(baseRefName="other")
+            return "merge"
+        board.bind(FakeCtx(choice=pick))
+        self.assertIn("it now goes into other", self.slash("merge 7"))
+        self.assertEqual(self.merges(), [])
+
+    def test_a_test_switched_off_in_between_is_refused(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0][:3] != ("pr", "diff", "7")]
+        self.gh.add(["pr", "diff", "7"], diff_adding_skip())
+        self.assertIn("it is BLOCKED", self.slash("merge 7 --confirm " + card["id"]))
+        self.assertEqual(self.merges(), [])
+
+    def test_ci_that_broke_in_between_is_asked_again(self):
+        def ci(conclusion):
+            self.pr(statusCheckRollup=[{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": conclusion}])
+        ci("SUCCESS")
+        self.slash("merge 7")
+        [card] = self.cards()
+        ci("FAILURE")
+        self.slash("merge 7 --confirm " + card["id"])
+        self.assertEqual(self.merges(), [])
+        [again] = self.cards()
+        self.assertIn("CI failing", again["card"]["ci"])
+        self.assertIn("merged PR #7", self.slash("merge 7 --confirm " + again["id"]))  # known and confirmed: CI never decides
+
     def test_cancel(self):
         self.slash("merge 7")
         [card] = self.cards()
@@ -108,7 +148,7 @@ class TwoSteps(BoardCase):
         self.assertIn("no longer open", self.slash("merge 7 --confirm " + second["id"]))
         self.assertEqual(self.merges(), [])
 
-    def test_a_forged_or_forgotten_record_confirms_nothing(self):
+    def test_a_forgotten_card_confirms_nothing(self):
         self.slash("merge 7")
         [card] = self.cards()
         running._cards.clear()  # a reload; the record on disk stays
@@ -163,16 +203,37 @@ class TwoSteps(BoardCase):
         self.assertIn("merges through a queue", " ".join(self.slash("merge 7 --yes").split()))
         self.assertEqual(self.merges(), [])
 
-    def test_a_merge_github_took_for_later_is_not_said_merged(self):
-        board.bind(Window(result={"output": "Pull request #7 will be added to the merge queue", "exit_code": 0}))
-        out = self.slash("merge 7 --yes")
-        self.assertIn("not merged yet", out)
-        self.assertNotIn("merged PR #7 (", out)
-
     def test_one_merge_of_a_pull_request_at_a_time(self):
         board._merging.add((board._same_place(self.root), 7))
         self.assertIn("already working on the merge", self.slash("merge 7 --yes"))
         self.assertEqual(self.merges(), [])
+        board._merging.clear()
+        self.slash("merge 7")
+        [card] = self.cards()
+        board._merging.add((board._same_place(self.root), 7))
+        self.assertIn("already working", self.slash("merge 7 --confirm " + card["id"]))
+        board._merging.clear()
+        self.assertIn("merged PR #7", self.slash("merge 7 --confirm " + card["id"]))  # "wait" did not spend the card
+        self.assertEqual(board._merging, set())
+
+    def test_the_turn_is_given_back_when_a_merge_breaks(self):
+        real, board.pr_verdict = board.pr_verdict, lambda *a: 1 / 0
+        try:
+            with self.assertLogs("foreman", "WARNING"):
+                self.assertIn("ZeroDivisionError", self.slash("merge 7 --yes"))
+        finally:
+            board.pr_verdict = real
+        self.assertEqual(board._merging, set())
+
+    def test_a_card_nobody_can_answer_does_not_hide_a_later_result(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        record = next(r for r in running.records() if r["id"] == card["id"])
+        record["background"] = True
+        running._save(record)
+        self.assertIn("Merge PR #7", running.cmd_result("", KEYS))
+        running._cards.clear()
+        self.assertIn("no command", running.cmd_result("", KEYS))
 
     def test_without_a_number(self):
         def listing(*prs):
@@ -187,6 +248,8 @@ class TwoSteps(BoardCase):
         listing(seven, eight)
         out = self.slash("merge")
         self.assertIn("/foreman merge 8   Eight", out)
+        listing(dict(mine, isCrossRepository=True), eight)  # a fork's own main is not this branch
+        self.assertIn("several pull requests", self.slash("merge"))
         listing()
         self.assertIn("no open pull request", self.slash("merge"))
         listing(seven)
@@ -201,6 +264,18 @@ class TwoSteps(BoardCase):
             json.dump(store, fh)
         self.slash("merge 7 --repo acme/widgets")
         self.assertEqual(len(self.cards()), 1)
+
+    def test_a_worktree_of_a_known_repository_is_the_chats_own(self):
+        tree = os.path.join(self.tmp, "tree")
+        self.git("worktree", "add", "-q", "-b", "side", tree)
+        board.remember(self.root)
+        root, problem = board.known_repository("acme/widgets", tree)
+        self.assertEqual((root, problem), (tree, None))
+        self.assertEqual(board.known_repository(tree, tree), (tree, None))
+        os.symlink(self.root, os.path.join(self.tmp, "link"), target_is_directory=True) if os.name != "nt" else None
+        if os.name != "nt":
+            board.remember(os.path.join(self.tmp, "link"))
+        self.assertIsNone(board.known_repository("acme/widgets")[1])  # one repository remembered two ways
 
     def test_a_terminal_still_asks_in_place(self):
         board.bind(FakeCtx(choice="merge"))

@@ -93,12 +93,19 @@ def keep_card(card: MergeCard) -> None:
         close_card(i)
 
 
+def card(card_id: str) -> Optional[MergeCard]:
+    """The open card ``card_id`` names, left open."""
+    with _lock:
+        found = _cards.get(card_id)
+    return found if found is not None and time.time() - found.asked < CHOICE_SECONDS else None
+
+
 def take_card(card_id: str) -> Optional[MergeCard]:
     """The card ``card_id`` names, for one caller only; None when it was answered, replaced, or is too old."""
     with _lock:
-        card = _cards.pop(card_id, None)
+        found = _cards.pop(card_id, None)
     close_card(card_id)
-    return card if card is not None and time.time() - card.asked < CHOICE_SECONDS else None
+    return found if found is not None and time.time() - found.asked < CHOICE_SECONDS else None
 
 
 # The question each chat has open, in memory only: what a click goes on with is never read from a file.
@@ -410,7 +417,8 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         found = [r for r in records() if r["id"] == wanted]
     else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
         found = [r for r in records() if r.get("background") and r.get("state") != "choose"
-                 and any(k in (r.get("sessions") or []) for k in keys)]
+                 and any(k in (r.get("sessions") or []) for k in keys)
+                 and not (r.get("state") == "confirm" and card(r["id"]) is None)]  # one nobody can answer any more
         found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
     if not found:
         return "Foreman: no command of this chat went on in the background in the last 24 hours."
