@@ -60,22 +60,6 @@ class LineRules(unittest.TestCase):
         self.assertFalse(one('pass' + 'word = "' + 'field_name_here"'))                 # a plain identifier
         self.assertFalse(one('api_' + 'key = "' + '123e4567-e89b-12d3-a456-426614174000"'))  # a UUID
         self.assertFalse(one('tok' + 'en = "' + 'your-api-token"'))                     # placeholders
-
-
-class LocaleTokenizerSettings(unittest.TestCase):
-    def test_settings_that_name_the_secret_word_are_not_secrets(self):
-        self.assertFalse(one('  "pass' + 'word": "Passwort",', "locales/de.json"))
-        self.assertFalse(one('  "pass' + 'word": "contraseña",', "locales/es.json"))
-        self.assertFalse(one('tok' + 'enizer = "bert-base-uncased"', "app/config.py"))
-        self.assertFalse(one('max_tok' + 'ens: 123456789', "app/config.yaml"))
-
-    def test_generated_values_under_the_same_keys_still_count(self):
-        real = "Xk9" + "mQ2vR7pL4"
-        self.assertTrue(one('  "pass' + 'word": "' + real + '",', "locales/de.json"))
-        self.assertTrue(one('tok' + 'enizer = "' + real + '"', "app/config.py"))
-        self.assertTrue(one('max_tok' + 'ens: "' + real + '"', "app/config.yaml"))
-
-    def test_generic_values_continued(self):
         self.assertFalse(one('tok' + 'en = "' + '<api-token>"'))
         self.assertFalse(one('sec' + 'ret = "' + 'CHANGEME123"'))
         self.assertFalse(one('sec' + 'ret = "' + 'xxxxxxxxxxxx"'))
@@ -1546,6 +1530,20 @@ class RealRanges(GitRepoCase):
         errors = []  # without the diff's own base, the verdict cannot be a pass
         self.assertEqual(detector.findings_from_diff(diff, errors=errors, blob_text=lambda oid: None, **kw), [])
         self.assertEqual(len(errors), 1)
+
+
+class LocaleTokenizerSettings(unittest.TestCase):
+    def test_settings_that_name_the_secret_word_are_not_secrets(self):
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "locales/de.json"))
+        self.assertFalse(one('  "pass' + 'word": "contraseña",', "locales/es.json"))
+        self.assertFalse(one('tok' + 'enizer = "bert-base-uncased"', "app/config.py"))
+        self.assertFalse(one('max_tok' + 'ens: 123456789', "app/config.yaml"))
+
+    def test_generated_values_under_the_same_keys_still_count(self):
+        real = "Xk9" + "mQ2vR7pL4"
+        self.assertTrue(one('  "pass' + 'word": "' + real + '",', "locales/de.json"))
+        self.assertTrue(one('tok' + 'enizer = "' + real + '"', "app/config.py"))
+        self.assertTrue(one('max_tok' + 'ens: "' + real + '"', "app/config.yaml"))
 
 
 if __name__ == "__main__":
