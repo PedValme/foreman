@@ -2376,6 +2376,10 @@ def _may_hide(text: Optional[str]) -> bool:
     return text is None or any(_hiding_attributes(line) for line in lines_of(text))
 _MAX_UNTRACKED_FILES = 500
 _MAX_UNTRACKED_BYTES = 512 * 1024
+# What one scan reads of the files over that, all together (about 0.4 s for each MB, and the hook has 18): more when
+# `git add` names them, less when they are read at every turn.
+_MAX_ADDED_BYTES = 10 * 1024 * 1024
+_MAX_LARGE_BYTES = 4 * 1024 * 1024
 
 
 class Repo:
@@ -2863,11 +2867,19 @@ def _named_untracked(repo: Repo, names: Iterable) -> Optional[list]:
 def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[list] = None) -> tuple:
     """Untracked (not ignored) files as a synthetic diff of additions, and their paths: the first
     ``_MAX_UNTRACKED_FILES``. ``errors`` gets a line when there are more: what was not read is not clean. ``added``
-    names what a `git add` takes, when that is known: past the limit those files are read first, and only they count."""
+    names what a `git add` takes, when that is known: past the limit those files are read first, and only they count. The
+    same for the text files over ``_MAX_UNTRACKED_BYTES``: read while they fit in what one scan reads of them, else a
+    line in ``errors``; so a small file beside them is always judged."""
     out = repo.git("ls-files", "--others", "--exclude-standard", "-z")
     files = [p for p in out.split("\0") if p]
+    known = []  # what `added` brings in, looked up once and only when a limit is passed
+
+    def named_files():
+        if not known:
+            known.append(_named_untracked(repo, added) if added is not None else None)
+        return known[0]
     if errors is not None and len(files) > _MAX_UNTRACKED_FILES:
-        named = _named_untracked(repo, added) if added is not None else None
+        named = named_files()
         if named is not None:
             files = list(dict.fromkeys(named + files))
         if named is None or len(named) > _MAX_UNTRACKED_FILES:
@@ -2875,7 +2887,7 @@ def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[l
                           "the change with a `git add` of its own (what is staged is read whole), and list the rest in "
                           ".gitignore" % (len(files), _MAX_UNTRACKED_FILES))
     files = files[:_MAX_UNTRACKED_FILES]
-    parts = []
+    parts, large, room = [], [], None
     for path in files:
         _check_deadline(repo.deadline)
         full = os.path.join(repo.root, *path.split("/"))
@@ -2883,11 +2895,31 @@ def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[l
             st = os.lstat(full)
             if stat.S_ISLNK(st.st_mode):
                 data = os.fsencode(os.readlink(full))  # what git stores for a link: its text, never its target
-            elif not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_UNTRACKED_BYTES:
+            elif not stat.S_ISREG(st.st_mode):
                 continue  # a FIFO or a device is never opened
             else:
+                limit = _MAX_UNTRACKED_BYTES
+                over = st.st_size > limit
+                if over:
+                    if errors is None:
+                        continue
+                    named = named_files()
+                    if named is not None and path not in named:
+                        continue  # not part of what is being committed
+                    if room is None:
+                        room = _MAX_ADDED_BYTES if named is not None else _MAX_LARGE_BYTES
+                    limit = room
                 with open(full, "rb") as fh:
-                    data = fh.read(_MAX_UNTRACKED_BYTES + 1)
+                    data = fh.read(8192)
+                    if b"\0" in data:
+                        continue  # binary
+                    if st.st_size <= limit:
+                        data += fh.read(limit + 1 - len(data))
+                if st.st_size > limit or len(data) > limit:  # or it grew since
+                    large.append(path)
+                    continue
+                if over:
+                    room -= len(data)
         except OSError:
             continue
         if b"\0" in data[:8192]:
@@ -2896,6 +2928,10 @@ def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[l
         if not lines:
             continue
         parts.append("+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (path, len(lines), "\n".join("+" + l for l in lines)))
+    if large and errors is not None:
+        shown = ", ".join(printable(p) for p in large[:3]) + (" and %d more" % (len(large) - 3) if len(large) > 3 else "")
+        errors.append("untracked and too large to read here (alone or together): %s. Stage what belongs to the change with "
+                      "a `git add` of its own (what is staged is read whole), and list the rest in .gitignore" % shown)
     return "".join(parts), files
 
 
