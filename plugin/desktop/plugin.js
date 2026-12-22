@@ -677,7 +677,7 @@ function Panel({ ctx, store, refresh }) {
 const lastPart = path => path.split(/[\\/]/).filter(Boolean).pop() || path
 
 // A command that could not tell its repository asks which one. A button sends the answer a person would type,
-// `/foreman use <number>`, to the chat that asked, and Foreman goes on with the command.
+// `/foreman use <number>`, with the question it answers, to the chat that asked, and Foreman goes on with the command.
 function Choose({ ctx, run, sessionId, pane }) {
   const names = run.options.map(lastPart)
   return h('div', { className: 'fm-choose', role: 'group', 'aria-label': `Which repository is ${run.command} for?` },
@@ -688,7 +688,7 @@ function Choose({ ctx, run, sessionId, pane }) {
         'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×')),
     h('div', { className: 'fm-choose-options' }, run.options.map((path, i) => h('button', { key: String(i), type: 'button',
       className: 'fm-run-show', title: path,
-      onClick: () => void sendCommand(ctx, { command: `/foreman use ${i + 1}`, mode: 'submit' }, sessionId) },
+      onClick: () => void sendCommand(ctx, { command: `/foreman use ${i + 1} --for ${run.id}`, mode: 'submit' }, sessionId) },
     names.filter(n => n === names[i]).length > 1 ? path : names[i]))),
     h('p', { className: 'fm-note' }, 'Foreman goes on with the command and remembers it for this chat. Another one: /foreman use <path>'))
 }

@@ -322,7 +322,8 @@ Type `/foreman` from inside a project and Foreman finds it. From anywhere else, 
 repositories it knows (the recent ones, and those around the chat's folder), you pick one, and it goes on with what you
 typed and remembers the repository for that chat. In Desktop they are buttons above the chat box and in the pane; in a
 terminal and in messaging chats, Hermes's own question. `/foreman use <number>` or `/foreman use <path>` answers too,
-for 30 minutes. A `--yes` typed before the repository was known does not count: a merge asks again, naming it.
+for 30 minutes or until you type another `/foreman` command there. A `reject` is not posted by the answer: Foreman
+remembers the repository and prints the command to type again. A `--yes` typed before the repository was known does not count: a merge asks again, naming it.
 
 ## Slow commands in Desktop
 

@@ -304,6 +304,8 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
         platform = kwargs.get("platform")
         platform = platform if isinstance(platform, str) else None
 
+        if name not in ("use", "result", "help") and running.open_choice(keys) is not None:
+            running.close_choice(keys)  # the person moved on: a later `use` must not go on with an old command
         if name == "use":
             answered = _answer_choice(rest, keys, platform)
             if answered is not None:  # the repository a command was waiting for: say it, and go on with the command
@@ -322,7 +324,8 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
                 gate.UNPLACED.reset(token)
             if not unplaced or not keys:  # without a session there is nothing to remember the answer for
                 return out
-            return _board.ask_repository((raw_args or "").strip(), out, lambda: fn(rest, keys, platform), keys, platform)
+            return _board.ask_repository((raw_args or "").strip(), out, 
+                                         lambda: fn(_YES.sub("", rest).strip(), keys, platform), keys, platform)
 
         ctx = _board._CTX
         if name in _AT_ONCE or not running.in_window(ctx, platform):
@@ -341,24 +344,42 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
         return "Foreman failed: %s: %s" % (type(e).__name__, _one(e, 300))
 
 
+_YES = re.compile(r"(?:^|\s)--yes(?=\s|$)")
+_ANSWER = re.compile(r"(\d{1,2}) --for ([0-9a-f]{12})")  # what a button sends: the question it belongs to, by its id
+
+
 def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[tuple]:
     """``/foreman use <number|path>`` while a command of this chat waits to know its repository: (what to say, the
-    command to go on with or None when the answer did not name a repository). None when nothing waits."""
-    choice = running.open_choice(keys)
-    arg = rest.strip()
-    if choice is None or not arg:
+    command to go on with or None). None when it is an ordinary ``use``."""
+    choice, arg = running.open_choice(keys), rest.strip()
+    button = _ANSWER.fullmatch(arg)
+    if button:
+        arg = button.group(1)
+        if choice is None or choice.id != button.group(2):  # never another question's number, nor a list's
+            return "Foreman: that question is no longer open, so nothing was changed. Type the command again.", None
+    if choice is None:
         return None
-    if arg.isdigit() and not os.path.exists(arg):
+    if not arg:  # its numbers are the ones that count now
+        return str(choice), None
+    if arg.isdigit() and (button or not os.path.exists(arg)):
         if not 1 <= int(arg) <= len(choice.options):
             return "Foreman: there is no repository number %s.\n%s" % (_one(arg, 12), choice), None
-        arg = choice.options[int(arg) - 1]
-    said = _board.cmd_use(arg, keys, platform)
-    root = _board.pinned(keys)
-    if not root or said != _board._pinned_message(root):
-        return said, None
-    running.close_choice(keys)
+        root = choice.options[int(arg) - 1]
+        if not detector.find_repo(root):
+            return "Foreman: %s is not a git repository any more.\n%s" % (_one(root), choice), None
+        if not running.take_choice(keys, choice):
+            return "Foreman: that question was just answered.", None
+        _board.pin(root, keys)
+    else:
+        said = _board.cmd_use(arg, keys, platform)
+        root = _board.pinned(keys)
+        if not root or said != _board._pinned_message(root) or not running.take_choice(keys, choice):
+            return said, None
     # --yes was typed before the repository was known: the confirmation that names it is asked again.
-    return _board._using(root), re.sub(r"(?:^|\s)--yes(?=\s|$)", "", choice.typed).strip()
+    typed = _YES.sub("", choice.typed).strip()
+    if typed.split()[:1] == ["reject"]:  # it writes on GitHub without asking, and the question may be minutes old
+        return "%s To go on, type `/foreman %s`." % (_board._using(root), _one(typed)), None
+    return _board._using(root), typed
 
 
 # ─── foreman_check tool ──────────────────────────────────────────────────────

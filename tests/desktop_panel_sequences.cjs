@@ -315,7 +315,7 @@ async function asksWhichRepository() {
   host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
   m.paneEl.querySelectorAll('.fm-choose-options button')[2].click()
   await sleep(30)
-  check('ask: answered by number in its own chat', JSON.stringify(sent) === '["chat-1","/foreman use 3"]', JSON.stringify(sent))
+  check('ask: answered by number in its own chat', JSON.stringify(sent) === '["chat-1","/foreman use 3 --for abcdef012399"]', JSON.stringify(sent))
   m.unmount()
 }
 

@@ -643,35 +643,45 @@ def ask_repository(typed: str, plain: str, again: Callable[[], str], keys: tuple
     options = candidates(keys, platform)[:MAX_OFFERED]
     if not options:
         return plain
+    # A messaging chat may be a group: there a repository is its folder and the one around it, never the whole path.
+    said = _short if platform not in (None, "", "local", "cli", "tui", "desktop") else detector.one_line
     shown = detector.one_line("/foreman " + typed, 120).strip()
     question = "Which repository is `%s` for?" % shown
     ask = _asker()
     if ask is not None:
-        picked = _pick(ask, question, options, None)
+        picked = _pick(ask, question, options, None, said)
         if picked:
             pin(picked, keys)
-            return "%s\n\n%s" % (_using(picked), again())
+            return "%s\n\n%s" % (_using(picked, said), again())
     lines = [question + " This chat is not in one."]
     for i, (root, why) in enumerate(options, 1):
-        lines.append("  %d. %s" % (i, detector.one_line(root)))
-        lines.append("     %s" % trim(why, WIDTH - 20))
+        lines.append("  %d. %s" % (i, said(root)))
+        if said is not _short:  # why may name a path
+            lines.append("     %s" % trim(why, WIDTH - 20))
     lines.append(wrap("%sype `/foreman use <number>`, or `/foreman use <path>` for another one: Foreman goes on with "
                       "`%s` and remembers the repository for this chat."
                       % ("T" if running.may_ask() else "Pick it in Foreman's pane, or t", shown)))
     return running.Choice("\n".join(lines), typed, [root for root, _why in options])
 
 
-def _using(root: str) -> str:
-    return "Foreman: using %s for this chat." % detector.one_line(root)
+def _short(root: str) -> str:
+    return detector.one_line("/".join([part for part in re.split(r"[\\/]", root) if part][-2:]))
 
 
-def _pick(ask, question: str, options: list, pinned_at: Optional[str]) -> Optional[str]:
-    """The repository the person picked among ``options``, or None."""
-    choices = [{"value": root, "label": detector.one_line(os.path.basename(root) or root),
-                "description": "%s (%s%s)" % (detector.one_line(root), detector.one_line(why),
-                                              ", pinned now" if pinned_at is not None and
-                                              pinned_at == _same_place(root) else "")}
-               for root, why in options]
+def _using(root: str, said: Callable[[str], str] = detector.one_line) -> str:
+    return "Foreman: using %s for this chat." % said(root)
+
+
+def _pick(ask, question: str, options: list, pinned_at: Optional[str],
+          said: Callable[[str], str] = detector.one_line) -> Optional[str]:
+    """The repository the person picked among ``options``, or None. Two with one name are told apart by their path:
+    Hermes takes a typed label as the first choice that has it."""
+    names = [os.path.basename(root) or root for root, _why in options]
+    choices = [{"value": root, "label": detector.one_line(name) if names.count(name) == 1 else said(root),
+                "description": said(root) if said is _short else
+                "%s (%s%s)" % (said(root), detector.one_line(why), ", pinned now" if pinned_at is not None and
+                               pinned_at == _same_place(root) else "")}
+               for name, (root, why) in zip(names, options)]
     try:
         picked = ask(question, choices)
     except Exception:

@@ -100,6 +100,87 @@ class AskRepositoryCase(GitRepoCase):
             self.assertIn("asked", self.slash("use 1"))
         self.assertEqual(seen, ["7 --rebase"])
 
+    def test_nor_in_a_terminal(self):
+        self.host("tui", pick=self.other)
+        seen = []
+        with mock.patch.dict(commands.SUBCOMMANDS, {"merge": (self.needs_one(seen), "")}):
+            self.slash("merge 7 --yes")
+        self.assertEqual(seen, ["7"])
+
+    def needs_one(self, seen):
+        """A command that needs a repository, and notes what it was given once it has one."""
+        def fn(rest, keys, platform):
+            root, _how = board.resolve(keys, platform)
+            return seen.append(rest) or "ran on %s" % root if root else board._no_repository()
+        return fn
+
+    def button(self, n):
+        [card] = [r for r in self.shown() if r["state"] == "choose"]
+        return "use %d --for %s" % (n, card["id"])
+
+    def test_a_second_click_changes_nothing(self):
+        self.host("desktop")
+        self.slash("status")
+        click = self.button(2)
+        self.assertIn("using ", self.slash(click))
+        self.assertIn("no longer open", self.slash(click))
+        self.assertEqual(board.pinned(("key",)), os.path.normpath(self.other))
+
+    def test_a_click_after_a_reload_changes_nothing(self):
+        self.host("desktop")
+        self.slash("status")
+        click = self.button(1)
+        running._choices.clear()  # what a reload does
+        self.assertIn("no longer open", self.slash(click))
+        self.assertIsNone(board.pinned(("key",)))
+
+    def test_only_one_of_two_answers_goes_on(self):
+        self.host("desktop")
+        self.slash("status")
+        choice = running.open_choice(("key",))
+        self.assertEqual([running.take_choice(("key",), choice) for _ in range(2)], [True, False])
+
+    def test_an_abandoned_question_is_closed(self):
+        self.host("desktop")
+        self.slash("review")
+        with mock.patch.dict(commands.SUBCOMMANDS, {"notify": (lambda *a: "ok", "")}):
+            self.slash("notify")
+        self.assertIsNone(running.open_choice(("key",)))
+        self.assertEqual([r for r in self.shown() if r["state"] == "choose"], [])
+
+    def test_the_answer_never_posts_a_rejection(self):
+        self.host("desktop")
+        self.slash("reject 7 bad --yes")
+        seen = []
+        with mock.patch.dict(commands.SUBCOMMANDS, {"reject": (lambda *a: seen.append(a), "")}):
+            out = self.slash("use 1")
+        self.assertIn("type `/foreman reject 7 bad`", out)
+        self.assertEqual((seen, board.pinned(("key",))), ([], os.path.normpath(self.root)))
+
+    def test_a_bare_use_shows_the_open_question(self):
+        self.host("desktop")
+        self.slash("status")
+        question = str(running.open_choice(("key",)))
+        self.offered.reverse()  # the list Foreman would make now has another order
+        self.assertEqual(self.slash("use"), question)
+        self.assertEqual(self.slash("result"), question)
+        self.assertIn(os.path.normpath(self.root), self.slash("use 1"))
+
+    def test_two_repositories_with_one_name_are_told_apart(self):
+        twin = os.path.join(self.tmp, "twin", "repo")
+        self.offered = [(self.root, "recent"), (twin, "recent"), (self.other, "recent")]
+        self.host("tui", pick=None)
+        labels = []
+        board._CTX.ask_choice = lambda question, choices: labels.extend(c["label"] for c in choices)
+        self.slash("status")
+        self.assertEqual(labels, [self.root, twin, "other"])
+
+    def test_a_messaging_chat_is_not_shown_whole_paths(self):
+        self.host(pick=None)
+        out = commands.handle_slash("status", session_key="key", platform="telegram")
+        self.assertIn("/other", out)
+        self.assertNotIn(self.tmp, out)
+
     def test_the_newest_question_of_a_chat_is_the_one_open(self):
         self.host("desktop")
         self.slash("status")
@@ -120,9 +201,12 @@ class AskRepositoryCase(GitRepoCase):
         self.host("desktop")
         self.assertTrue(self.slash("status").startswith(gate.NO_REPOSITORY_HERE))
 
-    def test_the_agents_tool_is_never_asked(self):
-        self.host("tui", pick=self.root)
+    def test_the_agents_tool_neither_asks_nor_answers(self):
+        self.host("desktop")
+        self.slash("status")
+        choice = running.open_choice(("key",))
         self.assertIn("NO_REPOSITORY", commands.foreman_check_tool({}, task_id="key"))
+        self.assertIs(running.open_choice(("key",)), choice)
         self.assertEqual(review.run_review("", ("key",))["verdict"], "NO_REPOSITORY")
         self.assertEqual(self.asked, [])
 

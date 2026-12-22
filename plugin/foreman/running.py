@@ -59,6 +59,7 @@ class Choice(str):
     def __new__(cls, text: str, typed: str, options: list):
         self = super().__new__(cls, text)
         self.typed, self.options, self.asked = typed, options, time.time()
+        self.id = uuid.uuid4().hex[:12]  # its record's, where it has one: the id a button answers with
         return self
 
 
@@ -72,11 +73,23 @@ def open_choice(keys: tuple) -> Optional[Choice]:
     return choice if choice is not None and time.time() - choice.asked < CHOICE_SECONDS else None
 
 
-def close_choice(keys: tuple) -> None:
-    """The chat's question is answered or replaced: nothing on screen offers it any more."""
+def take_choice(keys: tuple, choice: Choice) -> bool:
+    """Close ``choice`` to answer it: True for one caller only, however many clicks or windows answer it."""
     with _lock:
-        for k in keys:
-            _choices.pop(k, None)
+        held = [k for k, c in _choices.items() if c is choice]
+        for k in held:
+            del _choices[k]
+    if held:
+        close_choice(keys)
+    return bool(held)
+
+
+def close_choice(keys: tuple) -> None:
+    """The chat's question is answered, replaced or left behind: nothing on screen offers it any more."""
+    with _lock:
+        gone = [_choices[k] for k in keys if k in _choices]
+        for k in [k for k, c in _choices.items() if any(c is g for g in gone)]:
+            del _choices[k]
     for record in records():
         if record.get("state") == "choose" and any(k in (record.get("sessions") or []) for k in keys):
             record.update(state="done", delivered=True)
@@ -225,6 +238,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         logger.warning("foreman: /foreman failed", exc_info=True)
         text, state = "Foreman failed: %s: %s" % (type(e).__name__, detector.one_line(e, 300)), "failed"
     if isinstance(text, Choice):
+        text.id = job.record["id"]
         keep_choice(text, job.record["sessions"])
         state, job.record["options"] = "choose", text.options
     with _lock:
@@ -242,7 +256,8 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         try:
             sent = post("Foreman: `%s` %s: %s %s" % (
                 job.record["command"], {"done": "finished", "choose": "needs an answer"}.get(state, "failed"),
-                headline(text), "Pick it in Foreman's pane." if state == "choose" else
+                headline(text), "Pick it in Foreman's pane, or see it with `/foreman result`."
+                if state == "choose" else
                 "`/foreman result` prints it in the chat."))
             if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
                 logger.warning("foreman: the notice that a command finished was refused: %s",
@@ -336,6 +351,9 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     wanted = (args or "").strip().lower()
     if wanted and not _ID.fullmatch(wanted):
         return "Usage: /foreman result   (the last command of this chat that went on in the background)"
+    choice = open_choice(keys)
+    if choice is not None and wanted in ("", choice.id):  # what waits for the person comes first
+        return str(choice)
     if wanted:
         found = [r for r in records() if r["id"] == wanted]
     else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
