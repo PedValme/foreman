@@ -220,7 +220,7 @@ repositories you already used with Foreman (or, by its whole path, one with a ch
 |---|---|---|
 | **CLEAN** | nothing found, and everything Foreman was told to inspect was inspected | allowed, after you confirm |
 | **BLOCKED** | a skipped, deleted or moved test, a change to the check, a secret, a blocking SARIF result | refused |
-| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget) | refused |
+| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget, more than 500 untracked files) | refused |
 | **NEEDS YOUR OK** | only findings the agent marked `foreman:allow`, waiting for `/foreman allow <id>` (in CI: for a reviewer's OK in the pull request) | refused until you allow them |
 
 CLEAN is about rigging only. Whether GitHub can merge the pull request (conflicts, draft, still computing) is said
@@ -531,7 +531,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `XDG_*` directories, `SSH_AUTH_SOCK` and `GIT_*`; for gh also `GH_*`, the GitHub tokens and proxies), never a
   copy of Hermes's: a program a repository's config makes git run (`core.fsmonitor`, a hook) does not see your model
   provider keys.
-- **Reads files** of that repository: untracked files (up to 500, 512 KB each) to look for secrets and markers, the
+- **Reads files** of that repository: untracked files (up to 500, 512 KB each; with more than 500 the verdict is
+  `INCOMPLETE`) to look for secrets and markers, the
   file a `write_file` would replace, `package.json`, the Makefiles and what they include, `tox.ini`, `.gitattributes`
   and `.foreman.json` at the base and as changed, the first bytes of a changed file git shows as binary, the SARIF
   reports you name, a commit message file given with `-F`, and `.git/MERGE_HEAD` while a merge is in progress (which
@@ -833,6 +834,10 @@ The detail, version by version:
   was refused as that push. It is still read when anything else on the line could run the file.
 - **A branch cut from `develop` without tracking it is not refused for what `develop` already published.** Its first
   push was read against the default branch; now it is read from where it leaves what the remote has.
+- **More than 500 untracked files are no longer read as clean.** Foreman reads the first 500: a secret in a later one
+  passed in `git add <file> && git commit`. Now the files that `git add` names are read first, and when it does not name
+  them (`git add -A`, a pattern) a person is asked. `/foreman status` says `INCOMPLETE`. A commit of what is already
+  staged is read whole and does not ask.
 
 ## What changed in 0.2.3
 

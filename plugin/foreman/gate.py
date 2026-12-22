@@ -582,6 +582,7 @@ class Action:
     unread: str = ""  # why Foreman cannot read what this command publishes: a person is asked
     elsewhere: bool = False  # ... because it is not what the folder it runs in holds: nothing there is about it
     stdin: Optional[str] = None  # the heredoc or here-string the command reads, when it is written in the line
+    added: Optional[list] = None  # the paths that `git add` names, when all of them are known
 
 
 # Variables that make git use another repository, work tree or index than the directory's own.
@@ -765,8 +766,13 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             act, sub = _parse_git(words[1:], here, state["git_add"], here_located)
             if act is not None and env_bypass and act.kind in ("commit", "push"):
                 act.hooks_bypassed, act.bypass_flag = True, act.bypass_flag or env_bypass
+            if act is not None:
+                act.added = state.get("added")
             if act is None:
                 if sub == "add" and not writes_file:
+                    known = state.get("added", []) if state["git_add"] else []
+                    more = None if fed else _added_paths(words, here)  # `xargs` adds names of its own
+                    state["added"] = known + more if known is not None and more is not None else None
                     state["git_add"] = True
                 elif sub not in _SAFE_GIT or writes_file:
                     unsafe(original)
@@ -815,6 +821,34 @@ def _script_after(words: list, idx: Optional[int]) -> Optional[str]:
     if len(rest) == 1:
         return rest[0]
     return " ".join(_requote(w) for w in rest)
+
+
+# A backslash separates folders on Windows; anywhere else it may escape a character of a pattern.
+_ADD_PATTERN = re.compile(r"[*?\[]" if os.name == "nt" else r"[*?\[\\]")
+
+
+def _added_paths(words: list, cwd: str) -> Optional[list]:
+    """The absolute paths a ``git add`` names; None when they are not all written in it (`-A` alone, a pattern, a
+    variable, an option not known here). ``-u`` adds no new file."""
+    words = words[1:]
+    while len(words) > 1 and words[0] == "-C":
+        cwd, words = _place(cwd, words[1]), words[2:]
+    if not words or words[0] != "add" or cwd in (_UNKNOWN_DIR, _EXPANDED_DIR):
+        return None
+    paths, options, only_known = [], True, False
+    for w in words[1:]:
+        if options and w == "--":
+            options = False
+        elif options and w in ("-u", "--update"):
+            only_known = True
+        elif options and w.startswith("-"):
+            if w not in ("-v", "--verbose", "-A", "--all"):
+                return None
+        elif _expands(w) or w.startswith(":") or _ADD_PATTERN.search(w):
+            return None
+        else:
+            paths.append(_resolve(cwd, w))
+    return [] if only_known else paths if 0 < len(paths) <= 50 else None
 
 
 def _hidden_action(words: list, cwd: str, located: bool, depth: int, state: dict) -> Optional[Action]:
@@ -1651,7 +1685,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             for staged_only, untracked in scopes:
                 def scan(against="HEAD", staged_only=staged_only, untracked=untracked):
                     return detector.scan_worktree(repo, staged_only=staged_only, include_untracked=untracked,
-                                                  extra_messages=message, scope="commit", against=against)
+                                                  extra_messages=message, scope="commit", against=against,
+                                                  added=act.added)
                 part = _merge_conclusion(repo, scan(), scan)
                 if report is None:
                     report = part
