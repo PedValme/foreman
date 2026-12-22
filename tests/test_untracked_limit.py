@@ -1,4 +1,5 @@
 """Past the number of untracked files Foreman reads, the verdict says that it did not read them all."""
+import os
 import unittest
 from unittest import mock
 
@@ -44,6 +45,8 @@ class PastTheLimit(GitRepoCase):
             d = terminal(command, self.root)
             self.assertEqual((d or {}).get("action"), "block", command)
             self.assertIn("[secret]", d["message"], command)
+        d = terminal("git add 'sub\\z_deep.py' && git commit -m x", self.root)  # a folder and a file on Windows only
+        self.assertEqual(d["action"], "block" if os.name == "nt" else "approve")
         self.write("app.py", "x = 2\n")
         for command in ("git add app.py && git commit -m x", "git add -u && git commit -m x", "git add a.txt app.py && git commit -m x"):
             self.assertIsNone(terminal(command, self.root), command)

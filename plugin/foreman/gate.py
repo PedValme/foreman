@@ -725,6 +725,10 @@ def _script_after(words: list, idx: Optional[int]) -> Optional[str]:
     return " ".join(_requote(w) for w in rest)
 
 
+# A backslash separates folders on Windows; anywhere else it may escape a character of a pattern.
+_ADD_PATTERN = re.compile(r"[*?\[]" if os.name == "nt" else r"[*?\[\\]")
+
+
 def _added_paths(words: list, cwd: str) -> Optional[list]:
     """The absolute paths a ``git add`` names; None when they are not all written in it (`-A` alone, a pattern, a
     variable, an option not known here). ``-u`` adds no new file."""
@@ -742,7 +746,7 @@ def _added_paths(words: list, cwd: str) -> Optional[list]:
         elif options and w.startswith("-"):
             if w not in ("-v", "--verbose", "-A", "--all"):
                 return None
-        elif _expands(w) or w.startswith(":") or re.search(r"[*?\[\\]", w):
+        elif _expands(w) or w.startswith(":") or _ADD_PATTERN.search(w):
             return None
         else:
             paths.append(_resolve(cwd, w))
