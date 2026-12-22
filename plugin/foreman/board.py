@@ -59,6 +59,8 @@ _CTX = None
 # (root, how, folder) of the chat an action of the interface belongs to (``act``), None for what it does not have. Unset
 # for a command, which runs inside its chat and finds it out itself.
 CHAT: contextvars.ContextVar = contextvars.ContextVar("foreman_chat", default=None)
+# Set to a list for one command: what ``resolve`` answers it is noted there, for its reply to say (``where.run``).
+ACTED: contextvars.ContextVar = contextvars.ContextVar("foreman_acted", default=None)
 
 
 def bind(ctx) -> None:
@@ -600,6 +602,13 @@ def _repo_suffix(args: str) -> str:
 def resolve(keys: tuple = (), platform: Optional[str] = None) -> tuple:
     """(repository root, how it was chosen): the repository pinned for this session, else the first of Foreman's
     usual candidates (gate.locate) inside a repository; (None, None) when nothing qualifies."""
+    found, noted = _resolve(keys, platform), ACTED.get()
+    if noted is not None and found[0]:
+        noted.append(found)
+    return found
+
+
+def _resolve(keys: tuple, platform: Optional[str]) -> tuple:
     chat = CHAT.get()
     if chat is not None:  # never guessed again from outside the chat
         return chat[:2]

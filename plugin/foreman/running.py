@@ -78,6 +78,21 @@ class MergeCard(str):
         return self
 
 
+class Placed(str):
+    """A command's reply with ``where``, the line that says which repository it is about (``where.run``). Apart from the
+    text, whose first line is the result wherever only one line is shown (the pane, a notice)."""
+
+    def __new__(cls, text: str, where: str):
+        self = super().__new__(cls, text)
+        self.where = where
+        return self
+
+
+def shown(text: str) -> str:
+    """A reply as the chat shows it."""
+    return "%s\n%s" % (text.where, text) if isinstance(text, Placed) else text
+
+
 OPEN = ("choose", "confirm")  # the states that wait for the person
 CARD_ID = "<card>"  # in a card's text, the place of the id it gets here (``_work``)
 _cards: dict = {}  # id -> MergeCard, in memory only, like the questions
@@ -264,7 +279,8 @@ def in_place(work: Callable[[], str], command: str, sessions: list, ctx: Any, pl
         _NOTICE.reset(token)
         notice.end(text)
         if time.time() - job.record["started"] >= PHONE_SECONDS:
-            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True)
+            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True,
+                              where=getattr(text, "where", ""))
             _save(job.record)
 
 
@@ -407,7 +423,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         text = text.replace(CARD_ID, text.id)
     with _lock:
         job.text = text
-        job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
+        job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], where=getattr(text, "where", ""))
         late = job.acknowledged
         if late:
             _save(job.record)
@@ -563,8 +579,9 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     if state == "interrupted":
         return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "
                 "If it writes to GitHub (merge, reject), look at the pull request first; then type it again." % command)
-    return "Result of `%s` (%s):\n%s" % (command, _took((record.get("finished") or record["started"]) - record["started"]),
-                                         str(record.get("text") or ""))
+    where = detector.one_line(record.get("where") or "", 500)
+    return "Result of `%s` (%s):\n%s%s" % (command, _took((record.get("finished") or record["started"]) - record["started"]),
+                                           where + "\n" if where else "", str(record.get("text") or ""))
 
 
 SUBCOMMANDS = {"result": (cmd_result, "the result of this chat's last command that went on in the background")}
