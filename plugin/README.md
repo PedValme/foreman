@@ -733,6 +733,11 @@ followed by the same line in another test of that file is covered by it.
   have, is read against the base branch's tip, where what the base gained since reads as the branch's doing. A branch
   that follows another long-lived branch (`develop`) is read against that one's tip, also when pushed under a new
   name the remote does not have yet; pushed to another branch the remote has, against that branch's tip there;
+- the first push of a branch that follows none (`git checkout --no-track -b topic origin/develop`) is read from where
+  it leaves what that remote already has, on any of its branches: what another branch published is not read again, also
+  when no one reviewed it there. It is read from the default branch when it goes to a branch the remote has, when two
+  published branches meet in it, or when the command leaves a doubt about where it goes. A pull request is read
+  against its own base. The branches are the ones this clone knows, anything it keeps under that remote's name included;
 - a first push to a remote that has none of the history (no branch of it in the clone, as after `git init`) is read
   for secrets across the whole history it sends, and asks a person for the rest; past 5000 commits it asks without
   reading;
@@ -817,6 +822,11 @@ same-model warning compares with the main model in your config, not one you swit
   change it.
 
 The detail, version by version:
+
+## What changed since 0.2.3
+
+- **A branch cut from `develop` without tracking it is not refused for what `develop` already published.** Its first
+  push was read against the default branch; now it is read from where it leaves what the remote has.
 
 ## What changed in 0.2.3
 
