@@ -58,8 +58,8 @@ class TwoSteps(MergeCase):
     def test_the_first_step_merges_nothing_and_shows_the_exact_commit(self):
         out = self.slash("merge 7 --rebase")
         self.assertEqual((self.merges(), board._CTX.asked), ([], []))
-        self.assertIn("--rebase --yes --head " + OID[:12], out)
         [card] = self.cards()
+        self.assertIn("/foreman merge 7 --confirm " + card["id"], out)
         self.assertEqual({k: card["card"][k] for k in ("number", "head", "method", "base", "title", "unreviewed")},
                          {"number": 7, "head": OID, "method": "rebase", "base": "main", "title": "Change things", "unreviewed": ""})
         self.assertFalse(card["read"])
@@ -69,7 +69,7 @@ class TwoSteps(MergeCase):
         [card] = self.cards()
         out = self.slash("merge 7 --confirm " + card["id"])
         self.assertIn("merged PR #7", out)
-        self.assertEqual(self.merges(), ["gh pr merge 7 --squash --delete-branch --match-head-commit " + OID])
+        self.assertEqual(self.merges(), ["gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit " + OID])
         self.assertEqual(self.cards(), [])
         self.assertIn("no longer open", self.slash("merge 7 --confirm " + card["id"]))
         self.assertEqual(len(self.merges()), 1)
@@ -252,7 +252,7 @@ class TwoSteps(MergeCase):
         real = board.GH_RUNNER
 
         def gh(args, cwd, timeout):
-            if args[:3] == ["pr", "view", "7"]:
+            if args[:3] == ["pr", "view", "7"] and args[4] != "state":
                 view = pr_view(7)
                 view["mergeable"] = answers.pop(0) if len(answers) > 1 else answers[0]
                 return 0, json.dumps(view), ""

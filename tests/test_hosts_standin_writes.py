@@ -15,7 +15,7 @@ from foreman_hosts import core, neutral, opencode, pi, standin
 # Words that are Hermes's. Its "second model" is one: here the reviewer may be the model that wrote the code.
 HERMES_WORDS = ("Hermes", "workdir", "write_file", "second model", "second-model", "routed")
 PASS = {"findings": [], "summary": "Nothing rigged.", "verdict": "PASS"}
-MERGE = ["pr", "merge", "7", "--squash", "--delete-branch", "--match-head-commit", tb.OID]
+MERGE = ["pr", "merge", "7", "--repo", "github.com/acme/widgets", "--squash", "--delete-branch", "--match-head-commit", tb.OID]
 
 
 class Gh(tb.FakeGh):
@@ -238,6 +238,7 @@ class Merge(WritesCase):
         self.clean_pr()
         self.gh.responses = [r for r in self.gh.responses if r[0] != ("pr", "merge")]
         self.gh.add(["pr", "merge"], "", rc=1, err="Pull request is not mergeable: the base branch policy prohibits it")
+        self.gh.after = "OPEN"
         _q, done = self.answered("merge 7", "merge")
         self.assertIn("failed; nothing was changed by Foreman", done["reply"])
         self.assertIn("base branch policy", done["reply"])

@@ -17,7 +17,7 @@ from tests_support import ROOT
 from foreman_hosts import core, neutral, opencode
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
-MERGE = ["pr", "merge", "7", "--squash", "--delete-branch", "--match-head-commit", tb.OID]
+MERGE = ["pr", "merge", "7", "--repo", "github.com/acme/widgets", "--squash", "--delete-branch", "--match-head-commit", tb.OID]
 
 # The test's own entry point: the board's fake gh (each call logged), a reviewer that answers PASS, then OpenCode's
 # dialect as `adapters/hook.py opencode` runs it.

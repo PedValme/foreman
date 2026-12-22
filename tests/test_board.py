@@ -18,6 +18,7 @@ class FakeGh:
     def __init__(self, responses=None, missing=False):
         self.responses = list(responses or [])
         self.missing = missing
+        self.after = "MERGED"
         self.calls = []
 
     def add(self, prefix, out="", rc=0, err=""):
@@ -27,6 +28,8 @@ class FakeGh:
         self.calls.append(list(args))
         if self.missing:
             raise FileNotFoundError("gh")
+        if args[:2] == ["pr", "view"] and args[3:5] == ["--json", "state"]:  # asked only after a merge command
+            return 0, json.dumps({"state": self.after}), ""
         for prefix, result in self.responses:
             if tuple(args[:len(prefix)]) == prefix:
                 return result
@@ -419,7 +422,7 @@ class PullRequestVerdicts(BoardCase):
         self.assertFalse(any("description" in c for c in choices))
         lines = question.split("\n")
         self.assertEqual(lines[0], "WARNING: no CI checks.")
-        self.assertIn("Will run: gh pr merge 7 --squash --delete-branch (pinned to fffffff)", lines)
+        self.assertIn("Will run: gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch (pinned to fffffff)", lines)
         self.assertNotIn(OID, question)  # the short SHA only
         self.assertEqual(lines[-1], "Choose Merge PR #7 to merge, or Cancel.")
         print("\n" + question + "\n" + "\n".join("%d. %s" % (i, c["label"]) for i, c in enumerate(choices, 1)))
@@ -448,7 +451,7 @@ class PullRequestVerdicts(BoardCase):
         self.assertEqual(choices, [{"value": "close", "label": "Post and close PR #7"},
                                    {"value": "post", "label": "Post only"},
                                    {"value": "cancel", "label": "Cancel"}])
-        self.assertIn("Will run: gh pr comment 7, then gh pr close 7", question)
+        self.assertIn("Will run: gh pr comment 7 --repo github.com/acme/widgets, then gh pr close 7 --repo github.com/acme/widgets", question)
         self.assertTrue(question.endswith("Choose Post and close PR #7, Post only (leave it open), or Cancel."))
 
     def test_the_dispatched_merge_keeps_the_full_sha(self):
@@ -456,7 +459,7 @@ class PullRequestVerdicts(BoardCase):
         board.bind(FakeCtx(choice="merge"))
         self.run_cmd("merge 7")
         self.assertEqual(board._CTX.dispatched[0][1]["command"],
-                         "gh pr merge 7 --squash --delete-branch --match-head-commit " + OID)
+                         "gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit " + OID)
 
     def test_merge_without_an_answer_does_not_merge(self):
         self.mergeable()
@@ -497,7 +500,7 @@ class PullRequestVerdicts(BoardCase):
         out = self.run_cmd("merge 7 --rebase")
         name, args = board._CTX.dispatched[0]
         self.assertEqual(name, "terminal")
-        self.assertEqual(args["command"], "gh pr merge 7 --rebase --delete-branch --match-head-commit " + OID)
+        self.assertEqual(args["command"], "gh pr merge 7 --repo github.com/acme/widgets --rebase --delete-branch --match-head-commit " + OID)
         canon = lambda p: os.path.normcase(os.path.realpath(p))
         self.assertEqual(canon(args["workdir"]), canon(self.root))
         self.assertIn("merged PR #7 (rebase) in acme/widgets", out)
@@ -536,8 +539,8 @@ class PullRequestVerdicts(BoardCase):
         out = self.run_cmd("reject 7 --close please fix the tests")
         ctx = board._CTX
         commands_run = [a["command"] for _n, a in ctx.dispatched]
-        self.assertTrue(commands_run[0].startswith("gh pr comment 7 --body-file "))
-        self.assertEqual(commands_run[1], "gh pr close 7")
+        self.assertTrue(commands_run[0].startswith("gh pr comment 7 --repo github.com/acme/widgets --body-file "))
+        self.assertEqual(commands_run[1], "gh pr close 7 --repo github.com/acme/widgets")
         body = ctx.bodies[0]
         self.assertIn("### Foreman: changes requested", body)
         self.assertIn("- **test-skipped** `tests/test_x.py:2`: test skipped or isolated.", body)

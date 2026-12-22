@@ -181,6 +181,12 @@ class RunningCase(unittest.TestCase):
         self.assertEqual([r["command"] for r in shown if not r["read"]], ["/foreman review 7"])
         self.assertIn("Foreman: done.\nmore", running.cmd_result("", ("key",)))
 
+    def test_the_pane_shows_every_command_that_is_kept(self):
+        self.assertEqual(panel_api.MAX_COMMANDS, running.MAX_RECORDS)
+        for n in range(running.MAX_RECORDS):
+            self.quick(n)
+        self.assertEqual(len(self.shown()), running.MAX_RECORDS)
+
     def test_with_the_panel_off_it_is_suggested(self):
         where = running._dir()
         self.assertIn(running.PANEL_OFF, self.run_slow())

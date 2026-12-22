@@ -54,7 +54,7 @@ class Actions(MergeCase):
         self.assertEqual((card["card"]["head"], card["read"]), (OID, False))
         _got, done = self.click("confirm", number=7, id=card["id"])
         self.assertIn("merged PR #7", done["text"])
-        self.assertEqual(self.merges(), ["gh pr merge 7 --squash --delete-branch --match-head-commit " + OID])
+        self.assertEqual(self.merges(), ["gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit " + OID])
         self.assertEqual(self.cards(), [])
         self.assertIn("no longer open", self.click("confirm", number=7, id=card["id"])[1]["text"])
         self.assertEqual(len(self.merges()), 1)

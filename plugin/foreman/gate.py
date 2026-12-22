@@ -18,7 +18,7 @@ import posixpath
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
@@ -233,6 +233,12 @@ def _holds_gated(tokens: list, _depth: int = 0) -> bool:
     return False
 
 
+# After a quoted delimiter the shell runs no substitution of the body: `git push` between backticks there is Markdown.
+# Unless the line hands the body to a shell, which then does.
+_INERT = re.compile(r"`|\$\(")
+_BODY_RUNS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "fish", "pwsh", "powershell", "ssh", "su", "eval", "source", "xargs"}
+
+
 def tokenize(command: str, _depth: int = 0) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
     except before a quote, a space or another backslash, so Windows paths survive.
@@ -395,7 +401,9 @@ def tokenize(command: str, _depth: int = 0) -> list:
                     closing = lines.close(heredoc, i)
                     if closing:  # else never closed: read on as it is
                         redir.body = command[i:closing[0]]  # what the command it is attached to reads
-                        on_its_own(redir.body)
+                        inert = redir.quoted and not any(isinstance(t, _Word) and _prog(t) in _BODY_RUNS
+                                                         for t in tokens[line_start:])
+                        on_its_own(_INERT.sub("\u02cb", redir.body) if inert else redir.body)
                         i = closing[1]
                 line_start, heredocs = len(tokens), []
             continue
@@ -474,6 +482,7 @@ class Action:
     preceded_by: str = ""      # an earlier part of the same command line that may change what this one records
     inline_config: list = field(default_factory=list)  # `git -c key=value` settings that change what a push sends
     unread: str = ""  # why Foreman cannot read what this command publishes: a person is asked
+    elsewhere: bool = False  # ... because it is not what the folder it runs in holds: nothing there is about it
     stdin: Optional[str] = None  # the heredoc or here-string the command reads, when it is written in the line
 
 
@@ -604,6 +613,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             """What the environment in front of the command does to it."""
             if elsewhere:  # git records in another repository or index than the folder's: Foreman cannot read it
                 act.unread = act.unread or _ELSEWHERE % (_LABELS[act.kind], _short(elsewhere, 60))
+                act.elsewhere = True
             if env_config and act.kind in ("push", "repo-create"):  # like `git -c`: what it adds, a person checks
                 act.inline_config += env_config
             return act
@@ -778,7 +788,8 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
             cwd, located, moved = _place(cwd, words[i + 1]), True, True
             i += 2
         elif w == "-c" and i + 1 < len(words):
-            if _expands(words[i + 1]):  # a setting the shell writes: it may be any, core.hooksPath included
+            # a setting the shell writes: it may be any, core.hooksPath included; a value of a named one is only that
+            if _expands(words[i + 1]) and not re.match(r"(?i)user\.(?:name|email)=", words[i + 1]):
                 filled = filled or "-c " + words[i + 1]
             if words[i + 1].lower().startswith("core.hookspath"):
                 hooks_bypassed, bypass = True, "-c " + words[i + 1]
@@ -807,9 +818,11 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
     unread = _ELSEWHERE % ("`git %s`" % sub, _short(elsewhere, 60)) if elsewhere else ""
     if sub == "commit":
         flag = _commit_no_verify(rest)
-        filled = filled or next((a for kind, a in _commit_words(rest) if kind != "value" and _expands(a)), "")
+        filled = filled or next((a for kind, a in _commit_words(rest) if kind != "value" and _expands(a)
+                                 and not _ATTACHED_VALUE.match(a)), "")
         return Action("commit", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
-                      unread=unread or (_FILLED % ("`git commit`", _short(filled, 60)) if filled else "")), sub
+                      unread=unread or (_FILLED % ("`git commit`", _short(filled, 60)) if filled else ""),
+                      elsewhere=bool(elsewhere)), sub
     if sub == "push":
         if not moved:  # the shell's branch is git's only where both run in the same folder
             rest = [_Word("HEAD") if _expands(a) and _CURRENT_BRANCH.match(a) else a for a in rest]
@@ -818,9 +831,10 @@ def _parse_git(words: list, cwd: str, git_add_seen: bool, located: bool):
                                  and not (k and rest[k - 1] in ("-o", "--push-option"))), "")
         return Action("push", cwd, rest, hooks_bypassed or bool(flag), git_add_seen, bypass or flag, located,
                       inline_config=inline,
-                      unread=unread or (_FILLED_PUSH % _short(filled, 60) if filled else "")), sub
+                      unread=unread or (_FILLED_PUSH % _short(filled, 60) if filled else ""),
+                      elsewhere=bool(elsewhere)), sub
     if sub == "subtree" and "push" in rest:
-        return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, unread=(
+        return Action("push", cwd, rest, hooks_bypassed, git_add_seen, bypass, located, elsewhere=True, unread=(
             "`git subtree push` publishes a history it builds from one folder at that moment: Foreman cannot read it "
             "before it exists. Approve only if you have checked what that folder's history publishes.")), sub
     if sub == "config" and _sets_hooks_path(rest):
@@ -899,6 +913,11 @@ _COMMIT_VALUE_OPTS = {"-m", "--message", "-F", "--file", "-C", "-c", "--author",
 _COMMIT_VALUE_LETTERS = "mFCct"
 
 
+# A value written with its option (`--message=$MSG`, `-m"fix $X"`): the shell fills in the value, as it does when it is a
+# word of its own, not which option it is.
+_ATTACHED_VALUE = re.compile(r"--(?:message|author|date|trailer|cleanup)=|-[aeqsv]*m")
+
+
 def _commit_words(args: list):
     """Yield (kind, word) for ``git commit`` arguments: 'flag', 'value' (an option's value) or 'path'."""
     i = 0
@@ -924,6 +943,9 @@ def _commit_words(args: list):
                 continue
             i += 1
             continue
+        attached = re.match(r"^(-[aenqsv]*)m.", a)
+        if attached and len(attached.group(1)) > 1:
+            yield "flag", attached.group(1)  # -am"message", -nm"message": the -a and the -n count
         yield ("flag" if a.startswith("-") else "path"), a
         i += 1
 
@@ -2150,7 +2172,7 @@ def _pr_create_report(repo: Repo, act: Action):
     one was not read, the current branch was). A named branch is read as this clone has it, locally and on every
     remote; one the clone does not have cannot be read."""
     names = _option_values(act.args, "-H", "--head")
-    if not names:
+    if not names or _CURRENT_BRANCH.match(names[-1]):
         if not repo.has_head():
             return None
         return _pr_head_report(repo, act, "HEAD")
@@ -2651,7 +2673,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
                 "line) so Foreman can inspect what it records." % (what, _LABELS[combined.kind], combined.preceded_by)}
     unread = [a for a in actions if a.unread]
     if unread and not any(a.hooks_bypassed for a in actions):  # a bypass is refused below, whatever else it does
-        return _approve("\n\n".join(dict.fromkeys(a.unread for a in unread)), [_once()])
+        return _unread(actions, unread, what, deadline)
     total, passing = Outcome(lasting=True), False  # lasting only while every error is one that lasts
     for act in actions:
         try:
@@ -2676,6 +2698,49 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
                                                  for a in actions]], separators=(",", ":")))
     result = directive(what, total)
     _pipeline_gate(total, what, result, deadline)
+    return result
+
+
+def _as_it_is_now(act: Action) -> Action:
+    """``act`` with what the shell fills in read as what it most often is: the current branch, on ``origin``."""
+    if act.kind != "push" or not act.unread:
+        return act
+    args, places = [], 0
+    for a in act.args:
+        if a.startswith("-"):
+            if not _expands(a):
+                args.append(a)
+            continue
+        source = a.partition(":")[0].lstrip("+")
+        written = places and source and not re.search(r"[$`]", source)  # `release:$DEST`: what is pushed is written out
+        args.append(a if not _expands(a) else _Word(("+" if a.startswith("+") else "") + source if written else "HEAD" if places else "origin"))
+        places += 1
+    return replace(act, args=args)
+
+
+def _unread(actions: list, unread: list, what: str, deadline: float) -> dict:
+    """A command Foreman cannot read whole. What it can read in the folder still counts: a skipped test that is staged,
+    or on the current branch, is refused as ever, not turned into a question that does not mention it (and that YOLO
+    answers by itself). With nothing found, a person is asked."""
+    seen = Outcome()
+    for act in actions:
+        if act.elsewhere or _inside(act.cwd, _canon(_EXPANDED_DIR)):
+            continue
+        try:
+            o = evaluate(_as_it_is_now(act), deadline)
+        except Exception as e:
+            logger.info("foreman: could not look at an unread command: %s", _short(e))
+            continue
+        seen.findings += o.findings
+        seen.repos += o.repos
+        seen.sarif_notes += o.sarif_notes
+    blocking, waiting = split_marked(seen.findings, seen.repos[0] if seen.repos else "")
+    why = list(dict.fromkeys(a.unread for a in unread))
+    if blocking or waiting:
+        result = directive(what, seen)
+    else:
+        seen.errors, result = why, _approve("\n\n".join(why), [_once()])
+    _pipeline_gate(seen, what, result, deadline)
     return result
 
 

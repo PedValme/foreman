@@ -54,10 +54,15 @@ def _id(params: dict) -> str:
 
 
 def _repo(params: dict) -> str:
-    """`` --repo owner/name`` of the card, or nothing: then it is the chat's repository."""
+    """`` --repo owner/name`` of the card, or its folder, or nothing: then it is the chat's repository. A folder goes
+    through the same check as a typed one (``board.known_repository``)."""
     value = params.get("repo")
     if value is None:
         return ""
+    if isinstance(value, str) and os.path.isabs(value) and len(value) <= 4096:
+        shown = board._repo_suffix('--repo "%s"' % value.replace("\\", "\\\\")) if '"' not in value else ""
+        if shown:
+            return shown
     if not isinstance(value, str) or not _REPO.fullmatch(value) or ".." in value:
         raise Refused("Foreman: that is not a repository's name.")
     return " --repo " + value

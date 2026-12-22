@@ -115,7 +115,7 @@ EXAMPLE_HOST = re.compile(r"(?i)(^|\.)example(\.|$)|^(localhost|127\.0\.0\.1|0\.
 SKIPPED_TEST = tuple(re.compile(x) for x in (
     r"\b(?:it|test|describe|context)(?:\.concurrent)?\.(?:skip|only)(?:\.each)?\s*[(`]",
     # Not a method or a definition of that name: `model.fit`, `def fit` (found in the final review).
-    r"(?<![\w.$])(?<!def )(?<!function )(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",  # fabrica:permitido: rule
+    r"(?<![\w.$])(?<!def )(?<!function )(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
     # ... but the same globals called through the global object are Jasmine's.
     r"\b(?:window|globalThis|global|jasmine\.getEnv\(\))\.(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(",
     r"\bpytest\.mark\.(?:skip|xfail)\b", r"\bpytest\.(?:skip|xfail)\s*\(",
@@ -587,7 +587,10 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
     a step or job whose ``run:`` commands run tests, or a soft failure (``|| true``…) in a command that runs them.
     Names and comments do not count. None when the step or job reaches past the lines given without showing any."""
     code = _yaml_code(text)
-    key = WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code)
+    window = before[::-1] + [text] + after
+    at = len(before)
+    block = _block_of(window, at)
+    key = None if block is not None else WORKFLOW_IF_FALSE.match(code) or _CONTINUE_ON_ERROR.match(code)
     if key:
         lines, whole = _yaml_mapping(len(key.group(1)), "-" in key.group(1), before, after)
         verdict = _scripts_run_tests(lines + ([FILE_EDGE] if whole else []))
@@ -598,25 +601,27 @@ def _workflow_weakens(text: str, before: list, after: list) -> Optional[bool]:
     # read as YAML reads it (quoted escapes, folding), `\` continuations joined, heredoc bodies left out. A step
     # runs with `bash -e`, so a test that fails earlier stops it before a later `rm -f x || true`. Every line of a
     # value is read so: its operator may come from an escape (`\x7c\x7c`) or from the next line.
-    window = before[::-1] + [text] + after
-    at = len(before)
-    k = _run_key_of(window, at)
+    if block is not None:
+        k = block if _KEY.match(_yaml_code(window[block])).group(3) == "run" else -1
+    else:
+        k = _run_key_of(window, at)
     if k is None:  # the key whose value holds the line is not among the lines given
         return True if _soft_tests(code) else (None if _SOFT_HINT.search(text) else False)
     if k < 0:
         return False  # another key's value (a step's name, an action's input): not a command
-    chars, state, end = _run_script(window, k)
+    commands, state, end = _run_commands(tuple(window[k:]))
+    end += k
     if state == "alias":
         return None
     if state == "unsupported":
         return None if _RUNNER_TEXT.search("\n".join(t for t in window[k:end] if t != FILE_EDGE)) else False
-    mine = [(t, src) for t, src in _command_lines(chars) if at in src]
+    mine = [(t, src) for t, src in commands if at - k in src]
     if any(_soft_tests(t) for t, _src in mine):
         return True
     if state == "complete":
         return False
     # The lines read end inside the value: only a command line that may still go on is unknown.
-    return None if not mine or any(end - 1 in src for _t, src in mine) else False
+    return None if not mine or any(end - 1 - k in src for _t, src in mine) else False
 
 
 def _soft_tests(command: str, depth: int = 0) -> bool:
@@ -626,6 +631,31 @@ def _soft_tests(command: str, depth: int = 0) -> bool:
     if WORKFLOW_SOFT.search(code) and _runs_tests(command):
         return True
     return depth < _SHELL_DEPTH and any(_soft_tests(script, depth + 1) for script in _shell_scripts(command))
+
+
+@functools.lru_cache(maxsize=8)
+def _run_commands(lines: tuple) -> tuple:
+    """(command lines, state, end) of the ``run:`` value that ``lines`` begins with: read once for all its lines, not
+    again for each one a change adds."""
+    chars, state, end = _run_script(lines, 0)
+    return _command_lines(chars), state, end
+
+
+def _block_of(window: list, at: int) -> Optional[int]:
+    """The index of the key whose ``|`` or ``>`` block holds ``window[at]``, or None. The outermost one: a script can
+    write YAML of its own, whose keys are its text and not the workflow's."""
+    level, found = _indent(window[at]), None
+    for j in range(at - 1, -1, -1):
+        t = window[j]
+        if t == FILE_EDGE or not level:
+            break
+        if not t.strip() or _indent(t) >= level or t.lstrip().startswith("#"):
+            continue
+        key = _KEY.match(_yaml_code(t))
+        if key and level > len(key.group(1)) and _BLOCK_HEADER.match(key.group(4)):
+            found = j
+        level = _indent(t)
+    return found
 
 
 def _run_key_of(window: list, at: int) -> Optional[int]:
@@ -904,6 +934,10 @@ _RUN_WRAPPERS = frozenset(("uv", "poetry", "pipenv", "hatch", "pdm", "rye"))
 _SHELL_DEPTH = 3  # `bash -c "sh -c '…'"`: as deep as a command line is read
 
 
+# Words of the shell's own grammar that a command follows on the same line (`if x; then pytest || true; fi`).
+_BEFORE_A_COMMAND = frozenset(("if", "then", "else", "elif", "do", "while", "until", "!", "{"))
+
+
 def _shell_commands(line: str) -> list:
     """The simple commands of a command line, each a list of its words with quotes and escapes undone. A ``#``
     starting a word begins a comment."""
@@ -918,6 +952,8 @@ def _shell_commands(line: str) -> list:
     def end_command():
         nonlocal words
         end_word()
+        while words and words[0] in _BEFORE_A_COMMAND:
+            del words[0]
         if words:
             commands.append(words)
         words = []
@@ -1016,6 +1052,51 @@ def _is_runner(words: list) -> bool:
     return name == "make" and args[:1] in (["test"], ["check"])
 
 
+# Programs whose arguments are text, names or packages, not a command they run (`echo pytest`, `pip install pytest`).
+_NOT_A_LAUNCHER = frozenset(("echo printf grep egrep fgrep rg ag cat less head tail tee sed awk cut sort jq ls find which type "
+                             "whereis cp mv rm mkdir rmdir touch chmod chown ln tar zip unzip curl wget cd test [ [[ for case "
+                             "select function hash get-command gcm export set unset alias read source . git gh hub glab pip pip3 pipdeptree apt "
+                             "apt-get apk yum dnf brew choco kill pkill killall pgrep codecov coveralls tree diff").split())
+_PACKAGE_VERBS = frozenset("install add remove uninstall rm sync lock ci update upgrade outdated list ls why info show view "
+                           "pull push build tag stop kill logs ps create cache config".split())
+_CONTAINER = frozenset(("docker", "podman", "docker-compose", "kubectl", "nerdctl"))
+# Options whose value is a name given to something, not the command that follows.
+_NAMING_OPTION = re.compile(r"^--?(?:name|flags?|labels?|workflow|tag|title|job|F|t)$")
+
+
+def _launches_runner(words: list) -> bool:
+    """Whether a program Foreman does not know hands a test runner to someone (``conda run -n env pytest``, ``docker
+    compose exec app pytest``, ``yarn jest``, ``$PY -m pytest``, ``uv run --extra dev pytest``): a runner's own name as
+    a word of its own. What only prints, reads, installs or names is not one."""
+    name, args = _program(words[0]), words[1:]
+    if _program(words[0].rsplit(":", 1)[-1]) in _RUNNERS or name == "test" and args and _program(args[0]) in _RUNNERS:
+        return True  # `hatch run test:pytest`; `uv run --group test pytest`, whose option's value comes first here
+    verb = next((w for w in args if w in _PACKAGE_VERBS or w in ("run", "exec")), "")
+    runs = name in _CONTAINER and verb in ("run", "exec")  # not `docker rm run`
+    if name in _NOT_A_LAUNCHER or (set(args[:2]) & _PACKAGE_VERBS and not runs) or args[:1] in (["--version"], ["--help"]):
+        return False
+    lower = [w.lower() for w in args]
+    if name in ("npm", "yarn", "pnpm", "bun") and any(re.match(r"test\b", w) for w in lower):
+        return True  # `pnpm --filter web test`
+    if name in ("make", "gmake", "just", "task"):
+        return bool({"test", "check"} & set(lower))
+    if name in ("go", "cargo"):
+        return "test" in lower
+    if name in _CONTAINER and not runs:
+        return False
+    for i, word in enumerate(args, 1):
+        before = words[i - 1]
+        if re.fullmatch(r"python[\d.]*|coverage", name) and before != "-m":
+            continue  # `python report.py jest`: a script's argument
+        if _NAMING_OPTION.match(before) or ("/" in word and "bin/" not in word):
+            continue
+        if _program(word.rsplit(":", 1)[-1]) in _RUNNERS:  # `hatch run test:pytest`
+            return True
+        if _program(word) in ("npm", "yarn", "pnpm", "go", "cargo", "make") and _is_runner(words[i:]):
+            return True
+    return False
+
+
 def _shell_scripts(command: str) -> list:
     """The command strings a command line hands to a shell with ``-c`` (``bash -c '…'``, ``sh -ec "…"``)."""
     scripts = []
@@ -1036,7 +1117,7 @@ def _runs_tests(command: str, depth: int = 0) -> bool:
     """Whether a shell command line runs a test runner in command position, also inside ``bash -c '…'``."""
     for words in _shell_commands(command):
         words = _command_words(words)
-        if words and _program(words[0]) not in _SHELLS and _is_runner(words):
+        if words and _program(words[0]) not in _SHELLS and (_is_runner(words) or _launches_runner(words)):
             return True
     return depth < _SHELL_DEPTH and any(_runs_tests(script, depth + 1) for script in _shell_scripts(command))
 

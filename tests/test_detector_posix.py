@@ -6,12 +6,12 @@ import os
 import threading
 import unittest
 
+from posix_only import posix_only
 from tests_support import GitRepoCase  # first: it puts plugin/ on sys.path
 from foreman import detector
 
 SKIP = "@pytest.mark." + "skip"
 GHP = "gh" + "p_"
-POSIX = os.name == "posix" and hasattr(os, "mkfifo")
 SARIF = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "scanner"}}, "results": []}]}
 
 
@@ -27,7 +27,7 @@ def scan(root):
     return out["report"]
 
 
-@unittest.skipIf(not POSIX, "links, FIFOs and these names need a POSIX file system")  # fabrica:permitido: platform-only test, Windows cannot create these files
+@posix_only
 class Links(GitRepoCase):
     def setUp(self):
         super().setUp()
@@ -48,7 +48,7 @@ class Links(GitRepoCase):
         self.assertEqual(scan(self.root).findings, [])
 
 
-@unittest.skipIf(not POSIX, "links, FIFOs and these names need a POSIX file system")  # fabrica:permitido: platform-only test, Windows cannot create these files
+@posix_only
 class Reports(GitRepoCase):
     def setUp(self):
         super().setUp()
@@ -89,7 +89,7 @@ class Reports(GitRepoCase):
         self.assertTrue(any("not a regular file" in e for e in out["r"][2]), out["r"][2])
 
 
-@unittest.skipIf(not POSIX, "links, FIFOs and these names need a POSIX file system")  # fabrica:permitido: platform-only test, Windows cannot create these files
+@posix_only
 class QuotedNames(GitRepoCase):
     def test_a_file_shown_as_binary_under_a_quoted_name_is_read(self):
         # git quotes a name with a quote in it, also with core.quotePath off: the entry was dropped unread.

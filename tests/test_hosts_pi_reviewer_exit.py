@@ -1,10 +1,10 @@
 """pi's reviewer when pi exits with an error: a stand-in program that is a POSIX shell script, so this test is
 skipped on Windows (a conditional skip is legitimate in a new test file)."""
-import os
 import unittest
 
 import test_hosts_pi_reviewer as stand_in
 
+from posix_only import posix_only
 from test_hosts_pi import PiCase
 
 
@@ -16,7 +16,7 @@ class PisFailedExit(PiCase):
     use = stand_in.PisFreshSession.use
     run_it = stand_in.PisFreshSession.run_it
 
-    @unittest.skipIf(os.name == "nt", stand_in.POSIX_ONLY)  # fabrica:permitido: the stand-in is a POSIX script
+    @posix_only
     def test_a_failed_exit_is_no_review_even_with_a_valid_looking_message(self):
         env = self.program(stand_in._events(stand_in.SEALED), 1, "crashed")
         with self.assertRaises(RuntimeError) as caught:

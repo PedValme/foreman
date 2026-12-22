@@ -494,6 +494,8 @@ class FakeGh:
         self.calls.append(list(args))
         if args[:2] == ["repo", "view"]:
             return 0, json.dumps({"nameWithOwner": "acme/widgets"}), ""
+        if args[:2] == ["pr", "view"] and args[3:5] == ["--json", "state"]:  # asked only after a merge command
+            return 0, json.dumps({"state": "MERGED"}), ""
         if args[:2] == ["pr", "view"]:
             return 0, json.dumps(self.view), ""
         if args[:2] == ["pr", "diff"]:

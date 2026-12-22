@@ -54,7 +54,7 @@ SEEN_SECONDS = 60.0         # the panel asks at least every 15 s
 MAX_OUTPUT = 4000
 MAX_RUN_FILES = 200
 MAX_RUN_BYTES = 512 * 1024
-MAX_COMMANDS = 10
+MAX_COMMANDS = 30           # every record running.py keeps (its MAX_RECORDS)
 _RUN_FILE = re.compile(r"[0-9a-f]{12}\.json")
 
 # Tests point this at a file of their own.

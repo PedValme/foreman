@@ -50,7 +50,7 @@ Use both. The hook corrects the agent while it works. The check in CI is the one
 
 | In | Install | What you get |
 |---|---|---|
-| Hermes Agent | `hermes plugins install PedValme/foreman/plugin --ref <commit SHA>`, then `hermes plugins enable foreman` | everything: the gate, the review, `/foreman`, notices to your phone and a panel in Hermes Desktop |
+| Hermes Agent, 0.23.4 or later | `hermes plugins install foreman --enable`, from Hermes's plugin catalog; or, at a commit you reviewed, `hermes plugins install PedValme/foreman/plugin --ref <commit SHA> --enable` | everything: the gate, the review, `/foreman`, notices to your phone and a panel in Hermes Desktop |
 | Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, `/foreman:status` and `/foreman:allow` |
 | Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate` | the gate, the review and `foreman status` |
 | pi | `pi install git:github.com/PedValme/foreman` | the gate, the review and `/foreman` |
@@ -69,8 +69,9 @@ The words in that table, once:
   from there with the reasons. The agent's own `gh pr merge` is always refused; where `/foreman` exists, merging
   is yours, through `/foreman merge`.
 
-In Hermes Agent, the commit SHA is the one you reviewed on this repository's
-[commits page](https://github.com/PedValme/foreman/commits/main). Documentation, install options and the full
+In Hermes Agent, the catalog installs the version that Hermes's maintainers reviewed, and a commit SHA is the full 40 characters
+of one you reviewed on this repository's [commits page](https://github.com/PedValme/foreman/commits/main). Foreman
+needs Hermes 0.23.4 or later. On your phone you get messages and Hermes's own questions, not the panel. Documentation, install options and the full
 disclosure of what it runs: [`plugin/README.md`](plugin/README.md). Try it on [`examples/cart`](examples/cart), a
 tiny project with one bug and one failing test.
 

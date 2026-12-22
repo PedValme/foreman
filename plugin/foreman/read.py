@@ -366,7 +366,7 @@ def _rejection(repo: Optional[str], change: Optional[str], keys: tuple, fresh: b
     return {"number": number, "title": _said(v.get("title"), panel_api.MAX_TITLE), "url": panel_api.https_url(v.get("url")),
             "head": head, "state": _said(v.get("state")) or None, "verdict": None if v.get("error") else _said(v["verdict"]),
             "needs_note": bool(board.needs_note(v)), "before": before, "note_heading": heading, "after": after,
-            "digest": board.digest_of(parts),
+            "digest": board.digest_of(parts, v),
             "slug": _said(v.get("name") or _slug(root)), "path": _said(root, 4096), "read_at": github.at}
 
 

@@ -41,6 +41,13 @@ class DesktopPanelFileCase(unittest.TestCase):
         self.assertTrue(commands)
         self.assertTrue(all(c == "/foreman" for c in commands), commands)
 
+    def test_a_narrow_header_cuts_its_words_and_never_its_buttons(self):
+        def rule(name):
+            return re.search(r"(?m)^\." + name + r"\{([^}]*)\}", source()).group(1)
+        self.assertIn("flex-shrink:0", rule("fm-head-do"))
+        for part in ("min-width:0", "overflow:hidden", "text-overflow:ellipsis", "white-space:nowrap"):
+            self.assertIn(part, rule("fm-sub"))
+
     def test_preview_can_rewrite_it_as_a_classic_script(self):
         spec = importlib.util.spec_from_file_location("panel_preview_build",
                                                       os.path.join(ROOT, "examples", "panel-preview", "build.py"))
