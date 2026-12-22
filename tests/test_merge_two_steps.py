@@ -338,6 +338,20 @@ class TwoSteps(MergeCase):
             board.remember(os.path.join(self.tmp, "link"))
         self.assertIsNone(board.known_repository("acme/widgets")[1])  # one repository remembered two ways
 
+    def test_a_phone_asks_in_place_unless_a_desktop_shows_the_chat_too(self):
+        class Phone(FakeCtx):
+            kinds = ["mobile"]
+
+            def session_viewers(self):
+                return [{"kind": k} for k in self.kinds]
+        board.bind(Phone(choice="merge"))
+        self.assertIn("merged PR #7", self.slash("merge 7"))
+        self.assertEqual((len(board._CTX.asked), self.cards()), (1, []))
+        board.bind(Phone(choice="merge"))
+        board._CTX.kinds = ["mobile", "desktop"]
+        self.slash("merge 7")
+        self.assertEqual((board._CTX.asked, len(self.cards()), self.merges()), ([], 1, []))
+
     def test_a_terminal_still_asks_in_place(self):
         board.bind(FakeCtx(choice="merge"))
         self.assertIn("merged PR #7", self.slash("merge 7"))

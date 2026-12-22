@@ -350,7 +350,9 @@ others below. When the chat is in one repository and Foreman acts on another (yo
 says so and offers to point Foreman here.
 
 In a terminal and in messaging chats a command runs and asks as before, a messaging chat you also have open in
-Desktop included. A terminal session that is open in Desktop at the same time follows the rules above. With Hermes's
+Desktop included. In the Hermes Mobile app too: it does not show the pane or the strip, and `/foreman merge 7` there
+takes the time of the review and then asks with Hermes's own buttons (seen on iOS). A terminal session, or a chat on the
+phone, that is open in Desktop at the same time follows the rules above. With Hermes's
 `plugins.isolation: host`, a command that went on in the background loses its chat once it was acknowledged: its
 result is kept for `/foreman result`, but the notice may not arrive and a merge or a comment may be refused. The strip
 needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.

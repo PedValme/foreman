@@ -44,8 +44,10 @@ KEEP_SECONDS = 24 * 3600
 CHOICE_SECONDS = 30 * 60    # a question about the repository can be answered this long (panel_api says the same)
 MAX_RECORDS = 30
 MAX_RESULT = 40000
-# The clients that send a slash command with a deadline (gateway/session_client.py CLIENT_KINDS, minus the terminal).
-WINDOW_KINDS = ("desktop", "webapp", "mobile")
+# The clients that send a slash command with a deadline (of gateway/session_client.py CLIENT_KINDS). Not the terminal,
+# nor Hermes Mobile: seen on its 1.0 for iOS, a command of 70 seconds ran once and its question was answered, while a
+# question asked after the command had returned was closed at once. There a command asks in the call itself.
+WINDOW_KINDS = ("desktop", "webapp")
 _ID = re.compile(r"[0-9a-f]{12}")
 
 _lock = threading.Lock()
