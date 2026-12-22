@@ -669,6 +669,52 @@ def reviewer_of(m: dict) -> str:
             "the host's default model")
 
 
+def _route(choice: Choice, cfg: dict, ran: str = "", by: str = "") -> tuple:
+    """(provider, model, whether it is the model that wrote the code: None when not known) of the review ``choice``
+    asks for: as the configuration says it, or, once a model answered, with what ``ran`` and the provider it ran ``by``."""
+    _main_provider, main_model = main_route(cfg)
+    provider, model = choice.provider or "", choice.model or ""
+    if choice.task:
+        # A task call is attributed from the route Hermes chose (provider and the model that answered), so it can be
+        # named; before an answer, the pick as Foreman reads it from the config.
+        picked_provider, picked_model = task_route(cfg)
+        provider = by if ran else picked_provider
+        model = ran or picked_model
+        if picked_model and main_model and not same_model_id(picked_model, main_model):
+            same = same_model_id(model, main_model)  # another model was picked: named, independent unless not
+        else:  # the pick is the main model (or unknown): never claimed independent on a differing id alone
+            same = None if ran and main_model and not same_model_id(ran, main_model) else (True if main_model else None)
+    elif not choice.override:
+        same = None if ran and main_model and not same_model_id(ran, main_model) else True
+    elif not main_model:
+        same = None
+    else:  # what was asked for, compared as ids (an alias and its dated or prefixed id are the same model)
+        same = same_model_id(choice.model or "", main_model)
+    return provider, model, same
+
+
+NO_MODEL_ACCESS = "this Hermes does not give plugins model access (ctx.llm.complete_structured)"
+
+
+def _llm(ctx: Any) -> Any:
+    """What a review asks the model through, or None on a Hermes without it."""
+    llm = getattr(ctx, "llm", None) if ctx is not None else None
+    return llm if callable(getattr(llm, "complete_structured", None)) else None
+
+
+def reviewer_now(ctx: Any = None) -> dict:
+    """Who would review a change now, without asking any model: ``{"name", "same_model", "source", "notes"}``; ``name``
+    is None when nobody can."""
+    ctx = ctx if ctx is not None else _CTX
+    if _llm(ctx) is None:
+        return {"name": None, "same_model": None, "source": None, "notes": [NO_MODEL_ACCESS]}
+    cfg = hermes_config()
+    choice = choose_model(ctx, cfg)
+    provider, model, same = _route(choice, cfg)
+    return {"name": reviewer_of({"provider": provider, "model": model}), "same_model": same, "source": choice.source,
+            "notes": list(choice.notes)}
+
+
 def _is_trust_error(e: BaseException) -> bool:
     text = str(e)
     return isinstance(e, PermissionError) or "TrustError" in type(e).__name__ or "plugins.entries." in text
@@ -711,9 +757,9 @@ def call_model(ctx: Any, choice: Choice, instructions: str, inputs: list) -> tup
 
 def _call_model_once(ctx: Any, choice: Choice, instructions: str, inputs: list) -> tuple:
     choice.transient = False
-    llm = getattr(ctx, "llm", None) if ctx is not None else None
-    if llm is None or not callable(getattr(llm, "complete_structured", None)):
-        return None, "this Hermes does not give plugins model access (ctx.llm.complete_structured)"
+    llm = _llm(ctx)
+    if llm is None:
+        return None, NO_MODEL_ACCESS
     kwargs = dict(instructions=instructions, input=inputs, json_schema=REVIEW_SCHEMA, schema_name="foreman.review",
                   system_prompt=SYSTEM_PROMPT, temperature=0.0, max_tokens=LLM_MAX_TOKENS,
                   timeout=LLM_TIMEOUT_SECONDS, purpose="foreman.review")
@@ -1139,7 +1185,6 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     parsed = None
     if result is not None:
         parsed, error = parse_result(result)
-    _main_provider, main_model = main_route(cfg)
     # What Hermes attributes the call to. Without an override its provider (and, when the provider's response has
     # no model id, its model) come from Hermes's own idea of the main route, not from what ran: kept in the record
     # for inspection; its provider is never printed.
@@ -1151,23 +1196,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     # the same model; ids that still differ are named, but never claimed independent (the author may have switched
     # model in the session): unknown, not "different".
     ran = str(_attr(result, "model", "") or "").strip() if result is not None and not error else ""
-    shown_provider, shown_model = choice.provider or "", choice.model or ""
-    if choice.task:
-        # A task call is attributed from the route Hermes chose (provider and the model that answered), so it can be
-        # named; before an answer, the pick as Foreman reads it from the config.
-        picked_provider, picked_model = task_route(cfg)
-        shown_provider = str(_attr(result, "provider", "") or "") if ran else picked_provider
-        shown_model = ran or picked_model
-        if picked_model and main_model and not same_model_id(picked_model, main_model):
-            same = same_model_id(shown_model, main_model)  # another model was picked: named, independent unless not
-        else:  # the pick is the main model (or unknown): never claimed independent on a differing id alone
-            same = None if ran and main_model and not same_model_id(ran, main_model) else (True if main_model else None)
-    elif not choice.override:
-        same = None if ran and main_model and not same_model_id(ran, main_model) else True
-    elif not main_model:
-        same = None
-    else:  # what was asked for, compared as ids (an alias and its dated or prefixed id are the same model)
-        same = same_model_id(choice.model or "", main_model)
+    shown_provider, shown_model, same = _route(choice, cfg, ran, str(_attr(result, "provider", "") or "") if ran else "")
     record["model"] = {"provider": shown_provider, "model": shown_model, "source": choice.source,
                        "same_as_author": same, "attributed_to": attributed, "ran": ran}
     record["model_notes"] = list(choice.notes)

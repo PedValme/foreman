@@ -346,18 +346,31 @@ def _describe(target: str) -> str:
                         % platform.title())
 
 
+def last_notice() -> Optional[dict]:
+    """The last notice Foreman tried to send, as its log keeps it; a test is not one."""
+    return next((e for e in reversed(_load_log()) if e.get("key") != "test"), None)
+
+
+def say_where(sub: str) -> str:
+    return ("Foreman: say where to send them: `/foreman notify %s telegram` (your Telegram home channel), "
+            "`telegram:<chat id>`, `discord:#channel`, `slack:<channel id>`." % sub)
+
+
+def not_saved(problem: str) -> str:
+    return "Foreman: cannot save it: %s" % detector.one_line(problem, 300)
+
+
 def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
     words = args.split()
     sub = words[0].lower() if words else ""
     target = destination()
     if sub == "":
-        last = [e for e in _load_log() if e.get("key") != "test"][-1:]
+        e = last_notice()
         lines = ["Foreman notifications: %s" % ("ON" if enabled() else "OFF (nothing is sent anywhere)"),
                  "Destination: %s" % _describe(target),
                  board.wrap("What is sent: one message when a pull request is ready for you, needs your decision, or was merged or "
                             "rejected, with the commands to merge or reject it when it waits. " + _HOW)]
-        if last:
-            e = last[0]
+        if e:
             lines.append("Last: %s %s, %s" % (detector.one_line(e.get("kind"), 40), detector.one_line(e.get("id"), 120), (
                 "sent" + (" — Hermes said: %s" % clean(e["hermes_said"], 160) if e.get("hermes_said") else ""))
                 if e.get("sent") else "not sent (%s)" % detector.one_line(e.get("why_not"), 160)))
@@ -365,19 +378,17 @@ def cmd_notify(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         return "\n".join(lines)
     if sub == "off":
         problem = _set("notify", "off")
-        return ("Foreman: notifications are off." if problem is None
-                else "Foreman: cannot save it: %s" % detector.one_line(problem, 300))
+        return "Foreman: notifications are off." if problem is None else not_saved(problem)
     if sub in ("on", "to"):
         here = (platform or "").lower()
         new = words[1] if len(words) > 1 else (here if valid_target(here) else target)
         head, sep, chat = new.partition(":")
         new = head.lower() + sep + chat
         if not valid_target(new):
-            return ("Foreman: say where to send them: `/foreman notify %s telegram` (your Telegram home channel), "
-                    "`telegram:<chat id>`, `discord:#channel`, `slack:<channel id>`." % sub)
-        problem = _set("notify_to", new) or (_set("notify", "on") if sub == "on" else None)
+            return say_where(sub)
+        problem = (_set("notify_to", new) if new != target else None) or (_set("notify", "on") if sub == "on" else None)
         if problem:
-            return "Foreman: cannot save it: %s" % detector.one_line(problem, 300)
+            return not_saved(problem)
         state = "on" if sub == "on" or enabled() else "still off (`/foreman notify on`)"
         return board.wrap("Foreman: notifications are %s, to %s. `/foreman notify test` sends a sample now. %s"
                           % (state, _describe(new), _HOW))

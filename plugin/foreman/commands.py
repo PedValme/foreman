@@ -354,7 +354,7 @@ def run_or_ask(fn: Callable[..., str], typed: str, rest: str, keys: tuple, platf
         _flush()  # outside any hook: send what hooks queued
     token = gate.UNPLACED.set([])
     try:
-        out = fn(rest, keys, platform)
+        out = where.run(typed, lambda: fn(rest, keys, platform), platform)
         unplaced = bool(gate.UNPLACED.get())
     finally:
         gate.UNPLACED.reset(token)
@@ -364,6 +364,11 @@ def run_or_ask(fn: Callable[..., str], typed: str, rest: str, keys: tuple, platf
 
 
 def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
+    return running.shown(_reply(raw_args, session_id, session_key, **kwargs))
+
+
+def _reply(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
+    """The command's reply, with the repository it is about still apart (``running.Placed``)."""
     if gate.turned_off():
         return "Foreman: " + gate.TURNED_OFF
     try:
@@ -384,8 +389,8 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
             answered = _answer_choice(rest, keys, platform)
             if answered is not None:  # the repository a command was waiting for: say it, and go on with the command
                 said, typed = answered
-                return said if typed is None else "%s\n\n%s" % (
-                    said, handle_slash(typed, session_id=session_id, session_key=session_key, **kwargs))
+                return said if typed is None else "%s\n\n%s" % (  # ``said`` names the repository already
+                    said, _reply(typed, session_id, session_key, **kwargs))
 
         def work() -> str:
             return run_or_ask(fn, (raw_args or "").strip(), rest, keys, platform)

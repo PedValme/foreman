@@ -73,7 +73,13 @@
 
   var pane = env.contributions.find(function (c) { return c.area === 'panes' })
   var chip = env.contributions.find(function (c) { return c.area === 'statusBar.right' })
-  createRoot(document.getElementById('pane')).render(pane.render())
+  var paneRoot = createRoot(document.getElementById('pane'))
+  paneRoot.render(pane.render())
+  // Hermes shows a plugin's settings page under Settings; here it takes the pane's place.
+  S.preview.onNavigate = function () {
+    var page = env.contributions.find(function (c) { return c.area === 'settings.plugins' })
+    if (page) paneRoot.render(React.createElement('div', { style: { padding: '16px', overflow: 'auto' } }, page.render()))
+  }
   createRoot(document.getElementById('chip')).render(chip.render())
   var strip = env.contributions.find(function (c) { return c.area === 'composer.top' })
   createRoot(document.getElementById('strip')).render(strip.render())

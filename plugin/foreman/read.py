@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import act, board, commands, detector, gate, grants, panel_api, pipeline, review, where
+from . import act, board, commands, detector, gate, grants, notify, panel_api, pipeline, review, where
 from .detector import MARKER, GitError, Repo
 from .verdicts import ALL, CLEAN
 
@@ -458,6 +458,25 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
             "more": max(0, len(items) - MAX_ROWS) + max(0, len(pending) - MAX_ROWS)}
 
 
+# ─── settings ────────────────────────────────────────────────────────────────
+
+def _settings() -> dict:
+    """Foreman's settings as they count now, in the words of ``/foreman notify`` where it has them."""
+    bound, target, last = pipeline.hermes_nudge_bound(), notify.destination(), notify.last_notice()
+    who = review.reviewer_now()
+    return {"auto_review": {"value": pipeline.level(), "choices": list(pipeline.LEVELS)},
+            "max_bounces": {"value": pipeline.wanted_bounces(), "used": pipeline.max_bounces(), "min": 1,
+                            "max": pipeline.MOST_BOUNCES, "hermes": bound if bound < pipeline.MOST_BOUNCES else None},
+            "reviewer": dict(who, name=_said(who["name"]) if who["name"] else None,
+                             notes=[_said(n, MAX_WORDS) for n in who["notes"]]),
+            "notify": {"on": notify.enabled(), "destination": _said(notify._describe(target), panel_api.MAX_TEXT),
+                       "valid": notify.valid_target(target),
+                       "last": last and {"kind": _said(last.get("kind"), 40), "about": _said(last.get("id"), 120),
+                                         "age": _age(last.get("at")), "sent": bool(last.get("sent")),
+                                         "why_not": None if last.get("sent") else _said(last.get("why_not"), 160)}},
+            "can_save": callable(getattr(board._CTX, "set_config", None))}
+
+
 # ─── The call ────────────────────────────────────────────────────────────────
 
 WHAT: dict = {"repositories": _repositories, "repository": _repository, "change": _change, "rejection": _rejection,
@@ -505,6 +524,10 @@ def _state() -> tuple:
     return tuple(out)
 
 
+def _failed(e: Exception) -> str:
+    return _said("Foreman failed: %s: %s" % (type(e).__name__, e), panel_api.MAX_TEXT)
+
+
 def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> dict:
     """``work``'s answer, waited for ``WAIT_SECONDS`` at most; one thread per question, however often it is asked."""
     state = _state()
@@ -516,7 +539,7 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
             ask.answer, ask.keep = {"problem": _said(str(e), MAX_WORDS)}, LOCAL_SECONDS
         except Exception as e:
             logger.warning("foreman: cannot answer the pane", exc_info=True)
-            ask.answer = {"problem": _said("Foreman failed: %s: %s" % (type(e).__name__, e), panel_api.MAX_TEXT)}
+            ask.answer = {"problem": _failed(e)}
             ask.keep = LOCAL_SECONDS
         landed = _state()
         with _lock:
@@ -553,6 +576,12 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
 def read(params: Any, sid: str) -> dict:
     params = params if isinstance(params, dict) else {}
     what, cwd, repo, change = params.get("what"), params.get("cwd"), None, None
+    if what == "settings":  # answered in the call: small local files, no repository, and never the value before a change
+        try:
+            return dict({"what": what, "problem": None, "age": 0}, **_settings())
+        except Exception as e:
+            logger.warning("foreman: cannot read the settings", exc_info=True)
+            return {"problem": _failed(e)}
     if not isinstance(what, str) or what not in WHAT:
         raise act.Refused("Foreman does not know that question. Update Foreman.")
     cwd = cwd if isinstance(cwd, str) and len(cwd) <= 4096 else None

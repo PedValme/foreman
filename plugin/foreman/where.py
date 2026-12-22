@@ -16,9 +16,10 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import detector, gate, grants
 from .detector import GitError, Repo
@@ -124,7 +125,7 @@ def target(cwd: Any, keys: tuple) -> tuple:
 def where(sid: str, cwd: Optional[str] = None) -> dict:
     """``{"here": {"path", "name", "repository"}, "target": {"path", "name", "branch", "why", "pinned"} | None,
     "differs", "ids", "allow"}`` for one chat. ``cwd`` is its folder."""
-    from . import board, review
+    from . import board
     show = detector.one_line
     cwd = folder(cwd)
     here_root = repository(cwd)
@@ -135,8 +136,16 @@ def where(sid: str, cwd: Optional[str] = None) -> dict:
     root, how = _target(keys_of(sid), cwd)
     if not root:
         return out
-    same = bool(here_root) and board._same_place(here_root) == board._same_place(root)
-    repo = Repo(root, budget=5)
+    out["target"], slug = _described(root, how)
+    out["differs"] = bool(here_root) and board._same_place(here_root) != board._same_place(root)
+    out["ids"], out["allow"] = _waiting(root, slug)
+    return out
+
+
+def _described(root: str, how: Optional[str]) -> tuple:
+    """(what is told of the repository Foreman acts on, its ``owner/name``)."""
+    from . import board, review
+    show, repo = detector.one_line, Repo(root, budget=5)
     try:
         branch = repo.branch() or ""
     except GitError:
@@ -145,11 +154,66 @@ def where(sid: str, cwd: Optional[str] = None) -> dict:
         slug = review.slug_of(repo)
     except GitError:
         slug = ""
-    out["target"] = {"path": show(root), "name": show(os.path.basename(root) or root), "branch": show(branch, 120),
-                     "why": board._how(how), "pinned": how == board.PINNED}
-    out["differs"] = bool(here_root) and not same
-    out["ids"], out["allow"] = _waiting(root, slug)
-    return out
+    return {"path": show(root), "name": show(os.path.basename(root) or root), "branch": show(branch, 120),
+            "why": board._how(how), "pinned": how == board.PINNED}, slug
+
+
+# ─── The same, in the reply to a command ─────────────────────────────────────
+
+def run(typed: str, work: Callable[[], str], platform: Optional[str] = None) -> str:
+    """``work``'s reply to the command ``typed``, as a ``running.Placed`` when the person may not know which repository
+    it is about and the reply does not say it."""
+    from . import board, running
+    token = board.ACTED.set([])
+    try:
+        out, acted = work(), board.ACTED.get()[:1]
+    finally:
+        board.ACTED.reset(token)
+    name, _, rest = typed.partition(" ")
+    # The board opens with all of it; a question and a card name theirs; ``--repo`` was the person's own word.
+    if (not acted or name.lower() in ("", "board") or isinstance(out, (running.Choice, running.MergeCard))
+            or board.take_repo_option(rest)[1] is not None):
+        return out
+    try:
+        line = _line(*acted[0], platform, out)
+    except Exception:  # a reply is never lost for its header
+        logger.warning("foreman: cannot say which repository a reply is about", exc_info=True)
+        return out
+    return running.Placed(out, line) if line else out
+
+
+def _line(root: str, how: Optional[str], platform: Optional[str], out: str) -> str:
+    """The line that says it, or "" when the chat is in that very repository or ``out`` names it."""
+    from . import board
+    at = _folder_here(platform)
+    if at and not board._probe_all([at])[at][0]:  # a share that went away: the reply does not wait for it
+        return ""
+    here = repository(at)
+    if here and board._same_place(here) == board._same_place(root):
+        return ""
+    told, slug = _described(root, how)
+    if told["path"] in out or slug and re.search(r"(?<![\w./-])%s(?![\w/-])" % re.escape(slug), out, re.I):
+        return ""
+    name, other = told["name"], detector.one_line(os.path.basename(here)) if here else ""
+    if name == other:
+        short = board._short_names([root, here])
+        name, other = short[root], short[here]
+    return "Foreman acts on %s%s (%s).%s" % (name, ", branch " + told["branch"] if told["branch"] else "", told["why"],
+                                             " This chat is in %s." % other if other else "")
+
+
+def _folder_here(platform: Optional[str]) -> Optional[str]:
+    """The folder the person sees the chat in. None in a messaging chat: it has one, and nobody there sees it."""
+    from . import board
+    chat = board.CHAT.get()
+    if chat is not None:
+        return chat[2]
+    platform = (gate._session_env("HERMES_SESSION_PLATFORM") if platform is None else platform).lower()
+    if platform not in gate.LOCAL_PLATFORMS:
+        return None
+    session = getattr(gate._CTX, "session_cwd", None)
+    at = session() if callable(session) else ""
+    return at or (None if platform == "local" else os.getcwd())  # "local": the gateway's own folder means nothing
 
 
 class _Ask:

@@ -23,6 +23,8 @@ import time
 from typing import Any, Optional
 
 PIPELINE_FILE = "pipeline.json"
+GRANTS_FILE = "foreman-grants.json"  # grants.py: here only which findings wait for the person
+ASK_SECONDS = 7 * 24 * 3600
 SNAPSHOT_VERSION = 1
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ITEMS = 100
@@ -85,11 +87,32 @@ def empty(problem: Optional[str] = None) -> dict:
     return {"version": SNAPSHOT_VERSION, "items": [], "problem": problem}
 
 
+def read_asks(path: str) -> list:
+    """The marked findings that wait for the person's yes or no, ``{"id", "root"}`` each. Never raises."""
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+            return []
+        with open(path, "r", encoding="utf-8") as fh:
+            pending = json.load(fh)["pending"]
+        now = time.time()
+        return [{"id": text(key, 80), "root": text(entry.get("repo"), MAX_TEXT)} for key, entry in list(pending.items())[:MAX_ITEMS]
+                if ":" in key and isinstance(entry, dict) and (_moment(entry.get("created")) or 0) + ASK_SECONDS > now]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return []
+
+
 def read_snapshot(path: Optional[str] = None) -> dict:
+    """``read_pipeline``, with ``asks`` when a marked finding waits for the person (``read_asks``)."""
+    path = path or pipeline_path()
+    out, asks = read_pipeline(path), read_asks(os.path.join(os.path.dirname(path), GRANTS_FILE))
+    return {**out, "asks": asks} if asks else out
+
+
+def read_pipeline(path: str) -> dict:
     """``{"version": 1, "items": [...], "problem": None | "missing" | "unreadable" | "too_large" | "unsupported"}``.
 
     Never raises. Items keep the documented shape (see ``normalize_item``); anything else is dropped."""
-    path = path or pipeline_path()
     try:
         st = os.stat(path)
     except FileNotFoundError:

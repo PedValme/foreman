@@ -78,6 +78,21 @@ class MergeCard(str):
         return self
 
 
+class Placed(str):
+    """A command's reply with ``where``, the line that says which repository it is about (``where.run``). Apart from the
+    text, whose first line is the result wherever only one line is shown (the pane, a notice)."""
+
+    def __new__(cls, text: str, where: str):
+        self = super().__new__(cls, text)
+        self.where = where
+        return self
+
+
+def shown(text: str) -> str:
+    """A reply as the chat shows it."""
+    return "%s\n%s" % (text.where, text) if isinstance(text, Placed) else text
+
+
 OPEN = ("choose", "confirm")  # the states that wait for the person
 CARD_ID = "<card>"  # in a card's text, the place of the id it gets here (``_work``)
 _cards: dict = {}  # id -> MergeCard, in memory only, like the questions
@@ -264,7 +279,8 @@ def in_place(work: Callable[[], str], command: str, sessions: list, ctx: Any, pl
         _NOTICE.reset(token)
         notice.end(text)
         if time.time() - job.record["started"] >= PHONE_SECONDS:
-            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True)
+            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True,
+                              where=getattr(text, "where", ""))
             _save(job.record)
 
 
@@ -407,7 +423,9 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         text = text.replace(CARD_ID, text.id)
     with _lock:
         job.text = text
-        job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
+        job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], where=getattr(text, "where", ""))
+        if job.record.get("setting"):
+            job.record["delivered"] = True
         late = job.acknowledged
         if late:
             _save(job.record)
@@ -468,10 +486,11 @@ def _acknowledge(record: dict) -> str:
 
 
 def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, quiet: bool = False,
-           at: Optional[str] = None) -> tuple:
+           at: Optional[str] = None, setting: bool = False) -> tuple:
     """(the job, None) of ``command`` in its thread, one however often it is asked for; or (None, its record) when it
     runs in a thread this module does not hold. ``quiet``: started from the interface, which shows how it goes, so no
-    chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which."""
+    chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which.
+    ``setting``: a change of a setting, read on the page it was made from: it is never news, nor a chat's last result."""
     shown = detector.one_line(command, 160)
     key = (sessions[0], " ".join(command.split()), at) if sessions else None  # no session, nothing to join on
     earlier = records()
@@ -488,6 +507,8 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
             job = _Job(key, shown, sessions)
             if at:
                 job.record["at"] = at
+            if setting:
+                job.record["setting"] = True
             if quiet:
                 job.quiet = job.acknowledged = job.record["background"] = True
             _jobs[key or job.record["id"]] = job
@@ -505,9 +526,9 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
 
 
 def start(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
-          at: Optional[str] = None) -> str:
+          at: Optional[str] = None, setting: bool = False) -> str:
     """Run ``work`` for a click in the interface: the id of its record, at once. Its result stays unread in the pane."""
-    job, other = _begin(work, name, command, sessions, ctx, quiet=True, at=at)
+    job, other = _begin(work, name, command, sessions, ctx, quiet=True, at=at, setting=setting)
     return job.record["id"] if job is not None else other["id"]
 
 
@@ -544,7 +565,7 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     if wanted:
         found = [r for r in records() if r["id"] == wanted]
     else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
-        found = [r for r in records() if r.get("background") and r.get("state") != "choose"
+        found = [r for r in records() if r.get("background") and r.get("state") != "choose" and not r.get("setting")
                  and any(k in (r.get("sessions") or []) for k in keys)
                  and not (r.get("state") == "confirm" and card(r["id"]) is None)]  # one nobody can answer any more
         found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
@@ -563,8 +584,9 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     if state == "interrupted":
         return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "
                 "If it writes to GitHub (merge, reject), look at the pull request first; then type it again." % command)
-    return "Result of `%s` (%s):\n%s" % (command, _took((record.get("finished") or record["started"]) - record["started"]),
-                                         str(record.get("text") or ""))
+    where = detector.one_line(record.get("where") or "", 500)
+    return "Result of `%s` (%s):\n%s%s" % (command, _took((record.get("finished") or record["started"]) - record["started"]),
+                                           where + "\n" if where else "", str(record.get("text") or ""))
 
 
 SUBCOMMANDS = {"result": (cmd_result, "the result of this chat's last command that went on in the background")}

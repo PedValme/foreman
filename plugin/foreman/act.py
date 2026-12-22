@@ -5,7 +5,8 @@ person would type, started without a chat box on screen, its progress and its re
   and confirmation it has. No rule lives here or in the interface.
 - A closed list: what ``act`` does not name does not exist, and each value is read into a number, an id or a name before
   it becomes an argument; nothing the interface sends is read as a command's text. A rejection's note is the one free
-  text, and it goes to ``board.reject`` as the note, never through the words of a command.
+  text, and it goes to ``board.reject`` as the note, never through the words of a command. A setting is one of three
+  keys, each with the values it takes (``SETTINGS``).
 - Who may: Hermes gives a plugin method the permission of a plugin's command (``session:control``) and, since the call
   names its chat, that chat's own authorization. No tool and no REST route leads here, so the agent has no way in.
 - The call answers at once, with the id of the command's record; the work goes on in its thread (``running.start``).
@@ -21,7 +22,7 @@ import os
 import re
 from typing import Any, Callable, Optional
 
-from . import board, detector, gate, running, where
+from . import board, detector, gate, notify, pipeline, running, where
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,7 @@ ACTIONS: dict = {
     "confirm": lambda p: "merge %d --confirm %s" % (_number(p), _id(p)),
     "cancel": lambda p: "merge %d --cancel %s" % (_number(p), _id(p)),
     "repositories": lambda p: "use",  # the ones to choose from, as the question the pane draws
+    "notify_test": lambda p: "notify test",
 }
 
 
@@ -193,6 +195,44 @@ def _choose(params: dict, keys: tuple) -> tuple:
     return work, choice.typed or "use"
 
 
+# The settings the interface may change, and what each one takes. Where notices go and which model reviews are text a
+# person types, in Hermes's own form or with ``/foreman notify``: never from here.
+SETTINGS: dict = {
+    "auto_review": lambda v: isinstance(v, str) and v in pipeline.LEVELS,
+    "max_bounces": lambda v: type(v) is int and 1 <= v <= pipeline.MOST_BOUNCES,  # not True, which is an int too
+    "notify": lambda v: isinstance(v, str) and v in ("on", "off"),
+}
+_LEVEL_SAYS = {"merge": "the second model reviews a pull request before you merge it",
+               "finish": "the second model reviews every coding turn, and a merge",
+               "off": "a review runs only when you ask for it"}
+
+
+def _save(key: str, value: Any) -> str:
+    problem = notify._set(key, value)
+    if problem is not None:
+        return notify.not_saved(problem)
+    if key == "auto_review":
+        return "Foreman: automatic review is now `%s`: %s." % (value, _LEVEL_SAYS[value])
+    bound = pipeline.hermes_nudge_bound()
+    return "Foreman: a change now goes back to the agent at most %d time%s.%s" % (
+        value, "" if value == 1 else "s", " Hermes stops at %d (its `agent.max_verify_nudges`), so that is what counts."
+        % bound if bound < value else "")
+
+
+def _set(params: dict, keys: tuple) -> tuple:
+    """One setting of ``SETTINGS``, saved through Hermes."""
+    key, value = params.get("key"), params.get("value")
+    if not isinstance(key, str) or key not in SETTINGS:
+        raise Refused("Foreman: that setting cannot be changed from here.")
+    if not SETTINGS[key](value):
+        raise Refused("Foreman: that is not a value `%s` takes. Nothing was changed." % key)
+    if key != "notify":
+        return (lambda: _save(key, value)), "%s %s" % (key, value)
+    if value == "on" and not notify.valid_target(notify.destination()):
+        raise Refused(notify.say_where("on"))
+    return _typed("notify " + value, keys), "notify " + value
+
+
 def act(params: Any, sid: str) -> dict:
     params = params if isinstance(params, dict) else {}
     action, cwd = params.get("action"), params.get("cwd")
@@ -209,6 +249,8 @@ def act(params: Any, sid: str) -> dict:
         work = _in_chat(cwd, keys, do)
     elif action in ("allow", "deny"):
         work, typed = _decide(params, keys)
+    elif action == "set":
+        work, typed = _set(params, keys)
     elif isinstance(action, str) and action in ACTIONS:
         typed = ACTIONS[action](params)
         if running.open_choice(keys) is not None:
@@ -219,9 +261,11 @@ def act(params: Any, sid: str) -> dict:
     # The chat's own id goes last, as a typed command leaves it: the pane answers a card there (and reads four of them).
     sessions = [k for k in keys if k != sid][:3] + [sid]
     # The same words in another folder may be about another repository: not the same run.
-    at = params["path"] if action in ("allow", "deny") else \
+    at = params["path"] if action in ("allow", "deny") else None if action in ("set", "notify_test") else \
         cwd if params.get("repo") is None and params.get("id") is None else None
-    return {"id": running.start(work, typed.split(None, 1)[0], "/foreman " + typed, sessions, board._CTX, at)}
+    command = ("Setting: " if action == "set" else "/foreman ") + typed  # a setting has no command to type
+    return {"id": running.start(work, typed.split(None, 1)[0], command, sessions, board._CTX, at,
+                                setting=action == "set")}
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:

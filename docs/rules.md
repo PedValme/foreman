@@ -27,7 +27,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
    (`/review`, `/branch`, `/diff`, `/status`, `/approve`…) are never shadowed.
 6. **UX in the chat, any surface.** `/foreman` finds the repository, shows the branch against the base, the open
    pull requests and the issue each one closes, and gives each a verdict (mergeable or blocked) with the reasons and
-   the exact line. It works the same in the terminal, Desktop and messaging. In Desktop
+   the exact line. It works the same in the terminal, Desktop and messaging. A reply says which repository it is about
+   when the person may not know (the chat is in another one, or shows no folder) and its text does not. In Desktop
    the panel is the permanent view of what Foreman is doing (rule 28), on whenever Hermes lets it be; nothing needs it.
 7. **Merge and reject with reasons.** A merge runs through Hermes's terminal tool after the person confirms (rule
    14; Hermes itself shows no approval prompt for it, checked in v0.23.0); a rejection leaves its reasons as a
@@ -61,7 +62,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 18. **The agent never merges.** An agent-run `gh pr merge` is blocked in every approval mode; only a person's
     `/foreman merge` merges.
 19. **Notices are off until asked for.** A notification is plain text through the user's own Hermes gateway, sent
-    only after `/foreman notify on`; the commands in it pass every check again.
+    only after the person turns them on (`/foreman notify on`, or the same setting) or asks for a test; the commands in it pass every check again.
 20. **The panel decides nothing.** The Desktop panel reads Foreman's own state, and a button asks Foreman for one
     action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
@@ -69,7 +70,9 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
     names it exactly: a merge and a rejection are held to the commit it showed, a rejection to its comment too, an
-    allow or a no to one finding in one repository ([0013](decisions/0013.md)).
+    allow or a no to one finding in one repository. Of the settings that method changes three, each to a value of a
+    closed list: when the review runs, the bounce limit, and notices on or off, on only where a destination is already
+    set; where notices go and which model reviews are typed by the person ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.

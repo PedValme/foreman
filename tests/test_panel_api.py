@@ -4,7 +4,10 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
+from unittest import mock
+
 
 import tests_support  # noqa: F401  first: it puts plugin/ on sys.path
 from foreman import panel_api
@@ -52,6 +55,30 @@ class PanelApiCase(unittest.TestCase):
         return panel_api.read_snapshot()
 
     # ─── missing, corrupt, huge ──────────────────────────────────────────────
+
+
+    def test_what_waits_for_the_persons_ok(self):
+        self.assertNotIn("asks", panel_api.read_snapshot())
+        store, now = os.path.join(self.tmp, panel_api.GRANTS_FILE), time.time()
+        data = {"pending": {"aa:t": {"repo": "/w/app\u202e", "created": now}, "old:t": {"repo": "/w", "created": 5},
+                            "untagged": {"repo": "/w", "created": now}, "bad:t": 3}, "granted": {"bb:t": {"repo": "/w"}}}
+        with open(store, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        self.assertEqual(panel_api.read_snapshot()["asks"], [{"id": "aa:t", "root": "/w/app"}])
+        for broken in ("[]", '{"pending": 3}', "{"):
+            with open(store, "w", encoding="utf-8") as fh:
+                fh.write(broken)
+            self.assertNotIn("asks", panel_api.read_snapshot())
+
+    def test_the_file_the_gate_writes_is_the_one_read(self):
+        from foreman import detector, grants
+        self.assertEqual((panel_api.GRANTS_FILE, panel_api.ASK_SECONDS), (grants.GRANTS_FILE, grants.PENDING_TTL_SECONDS))
+        with mock.patch.object(grants, "STORE_DIR_OVERRIDE", self.tmp):
+            grants.record_pending([detector.Finding("r", "f", 1, "m", "f", allowed=True, fingerprint="e" * 64)], self.tmp)
+            [ask] = panel_api.read_snapshot()["asks"]
+            self.assertEqual(ask["root"], self.tmp)
+            grants.deny("e" * 64)
+        self.assertNotIn("asks", panel_api.read_snapshot())
 
     def test_missing_file_is_no_items(self):
         self.assertEqual(panel_api.read_snapshot(), {"version": 1, "items": [], "problem": "missing"})

@@ -592,6 +592,12 @@ async function readsAndWalks() {
   answers.change = Object.assign({}, answers.change, { reasons: [marked('bbbbbbbb')] })
   await again()
   check('change: the focus does not pass to the next finding\'s button', m.buttons('Allow for').length === 1 && w.document.activeElement !== m.buttons('Allow for')[0])
+  answers.change = Object.assign({}, change, { verdict: 'NEEDS YOUR OK', reasons: [Object.assign(marked('x'), { id: null })] })
+  await again()
+  m.buttons('Decide…')[0].click()
+  await sleep(30)
+  const checks = JSON.parse(kinds('did').slice(-1)[0])
+  check('change: one that nobody recorded is checked first', checks.action === 'verdict' && checks.number === 7 && m.buttons('Allow for').length === 0, JSON.stringify(checks))
   answers.change = change
   ids = []
   S.preview.chat.set([])
@@ -723,6 +729,120 @@ async function readsAndWalks() {
   m.unmount()
 }
 
+// The settings page, the number in the chat list, the notices of this computer and the first-use guide.
+async function settingsBadgesAndNotices() {
+  reset()
+  await sleep(1600)
+  let ids = ['acme/app#pr:6']
+  S.preview.where = () => ({ here: { path: '/w/app', name: 'app', repository: '/w/app' }, target: { path: '/w/app', name: 'app', branch: 'x', why: 'w', pinned: false }, differs: false, ids, allow: 0 })
+  const settings = { what: 'settings', problem: null, age: 0, auto_review: { value: 'merge', choices: ['merge', 'finish', 'off'] }, max_bounces: { value: 3, used: 2, min: 1, max: 10, hermes: 2 },
+    reviewer: { name: '<b>big</b>', same_model: true, source: 'fallback', notes: [] }, notify: { on: false, destination: '', valid: false, last: null }, can_save: true }
+  let answer = settings
+  S.preview.read = p => (p.what === 'settings' ? answer : { what: p.what, problem: null, allows: [], changes: [] })
+  let snapshot = snap([])
+  const m = mount(() => Promise.resolve(snapshot))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(150) }
+  const extra = []
+  const draw = async node => {
+    const el = w.document.createElement('div')
+    w.document.body.append(el)
+    const root = createRoot(el)
+    root.render(node)
+    extra.push(() => { root.unmount(); el.remove() })
+    await sleep(150)
+    return el
+  }
+  await sleep(200)
+  check('first use: says how it works', m.text().includes('Work as always') && m.text().includes('spends model tokens'), m.text())
+  m.buttons('Settings')[0].click()
+  check('settings: opens its page in Hermes', kinds('action').includes('navigate /settings?tab=plugins&plugin=foreman'), JSON.stringify(kinds('action')))
+  S.preview.paneVisible.set(false) // the pane is not on screen while the settings are
+  const page = await draw(m.env.contributions.find(c => c.area === 'settings.plugins').render())
+  const press = label => [...page.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent) === label)
+  const lastDid = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  check('settings: as they are, as text', page.textContent.includes('<b>big</b>') && page.textContent.includes('the same model that writes') && page.textContent.includes('Hermes stops at 2') &&
+    press('Before a merge').getAttribute('aria-pressed') === 'true', page.textContent)
+  press('Before a merge').click()
+  await sleep(50)
+  check('settings: the one it has is not set again', kinds('did').length === 0)
+  press('Every turn').click()
+  await sleep(50)
+  check('settings: one key and its value', lastDid().action === 'set' && lastDid().key === 'auto_review' && lastDid().value === 'finish', JSON.stringify(lastDid()))
+  check('settings: one change at a time', press('By hand').getAttribute('aria-disabled') === 'true' && !press('One more').disabled)
+  const before = kinds('did').length
+  press('One more').click()
+  await sleep(50)
+  check('settings: and none is started meanwhile', kinds('did').length === before)
+  answer = Object.assign({}, settings, { auto_review: { value: 'finish', choices: [] } })
+  const ran = headline => [{ id: 'abcdefabcdef', command: 'Setting: x', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: false }]
+  snapshot = Object.assign(snap([]), { commands: ran('Foreman: automatic review is now `finish`: x.') })
+  await again()
+  check('settings: shows what was saved', press('Every turn').getAttribute('aria-pressed') === 'true' && page.textContent.includes('is now `finish`') && !press('One more').hasAttribute('aria-disabled'), page.textContent)
+  check('settings: and it is not news in the pane', !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  const phone = page.querySelector('input[aria-label="Notify me on my phone"]')
+  check('settings: no phone notice without a place', phone.disabled && !press('Send a test') && page.textContent.includes('First say where'), page.textContent)
+  answer = Object.assign({}, settings, { can_save: false, notify: { on: true, destination: 'telegram', valid: true, last: { sent: false, why_not: 'no route', age: 60 } } })
+  await again()
+  check('settings: a Hermes that cannot save says so', press('Every turn').disabled && press('Send a test') && page.textContent.includes('not sent (no route), 1m ago'), page.textContent)
+  await sleep(1600)
+  S.preview.act = () => { throw Object.assign(new Error('no method'), { code: -32601 }) }
+  press('Send a test').click()
+  await sleep(50)
+  check('settings: never a command in its place', kinds('sent').length === 0 && kinds('draft').length === 0 && toasts().includes('did not start'), JSON.stringify(S.preview.chat.get()))
+  delete S.preview.act
+
+  answer = settings
+  await again()
+  S.preview.read = p => { throw new Error('gone') }
+  await again()
+  check('settings: an old answer cannot be changed', press('Every turn').disabled && page.textContent.includes('Try again'), page.textContent)
+  S.preview.read = p => (p.what === 'settings' ? answer : { what: p.what, problem: null, allows: [], changes: [] })
+
+  const strip = m.env.contributions.find(c => c.area === 'composer.top')
+  await draw(strip.render())
+  const Row = m.env.contributions.find(c => c.area === 'sessionRow.trailing').data.render
+  const mine = await draw(M.react.createElement(Row, { sessionId: 'chat-1' }))
+  const other = await draw(M.react.createElement(Row, { sessionId: 'chat-9' }))
+  const ready = n => item(n, { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass')] })
+  snapshot = snap([ready(6)])
+  await again()
+  check('badge: what waits, in its chat only', mine.textContent === '1' && other.textContent === '', `${mine.textContent}|${other.textContent}`)
+  snapshot = Object.assign(snap([ready(6)]), { asks: [{ id: 'aa:bb', root: '/w/app' }, { id: 'cc:dd', root: '/w/other' }] })
+  await again()
+  check('badge: with what asks for an OK there', mine.textContent === '2', mine.textContent)
+  check('badge: remembered for the next time', (m.env.ctx.storage.get('chats', {})['chat-1'] || {}).path === '/w/app', JSON.stringify(m.env.ctx.storage.get('chats', {})))
+  snapshot = Object.assign(snap([]), { commands: [{ id: 'abcdef012345', command: '/foreman review', sessions: ['key', 'chat-1'], state: 'running', elapsed: 1, headline: '', read: false }] })
+  await again()
+  check('badge: a dot while it works', mine.querySelector('.fm-badge-dot') && mine.textContent === '' && !other.querySelector('.fm-badge-dot'), mine.innerHTML)
+
+  S.preview.noticed.length = 0
+  snapshot = snap([ready(6)])
+  await again()
+  check('notices: off until asked for', S.preview.noticed.length === 0, JSON.stringify(S.preview.noticed))
+  page.querySelector('input[aria-label="Notify me on this computer"]').click()
+  await sleep(30)
+  await again()
+  check('notices: not for what already waited', S.preview.noticed.length === 0 && m.env.ctx.storage.get('notices', false) === true, JSON.stringify(S.preview.noticed))
+  snapshot = snap([ready(6), ready(7)])
+  await again()
+  await again()
+  const said = S.preview.noticed.slice()
+  snapshot = Object.assign(snap([ready(6), ready(7)]), { asks: [{ id: 'aa:bb', root: '/w/app' }] })
+  await again()
+  check('notices: for a finding that asks for an OK too', S.preview.noticed.length === 2, JSON.stringify(S.preview.noticed))
+  m.env.ctx.storage.set('notices', false) // another window
+  snapshot = snap([ready(6), ready(7), ready(8)])
+  await again()
+  check('notices: turned off in another window', S.preview.noticed.length === 2)
+  check('notices: once, and it names nothing', said.length === 1 && said[0].body === 'Something waits for your decision.' && !JSON.stringify(said).includes('acme'), JSON.stringify(said))
+  page.querySelector('input[aria-label="Notify me on this computer"]').click()
+  S.preview.paneVisible.set(true)
+  extra.forEach(f => f())
+  delete S.preview.read
+  delete S.preview.where
+  m.unmount()
+}
+
 // The panel comes forward by itself once, the first time it is on, and never again.
 async function comesForwardOnce() {
   reset()
@@ -744,7 +864,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()
     } catch (err) {

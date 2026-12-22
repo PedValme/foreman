@@ -35,7 +35,7 @@ import shlex
 import subprocess
 from typing import Optional
 
-from foreman import board, gate, review
+from foreman import board, gate, review, running, where
 
 from . import core, reviewer
 
@@ -195,4 +195,4 @@ def run(host: core.Host, name: str, rest: str, cwd: str, session: str = "", answ
         return "Foreman: `merge` is not available in %s yet: it has no reviewer here." % host.label
     command = board.SUBCOMMANDS[name][0]
     with _bound(host, _Context(host, cwd, answer)):
-        return command(rest, _keys(session), None)
+        return running.shown(where.run("%s %s" % (name, rest), lambda: command(rest, _keys(session), None)))
