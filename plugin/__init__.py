@@ -7,7 +7,7 @@ CI. ``/foreman review`` asks a second model through ``ctx.llm`` (``foreman/revie
 it inside the turn (``foreman/finish.py``). The board, merge and reject live in ``foreman/board.py``; the state of
 each change, from the gate to the merge, in ``foreman/pipeline.py``.
 """
-from .foreman import act, board, commands, finish, gate, review, where
+from .foreman import act, board, commands, finish, gate, read, review, where
 
 
 def register(ctx):
@@ -26,6 +26,7 @@ def register(ctx):
     )
     if callable(getattr(ctx, "register_rpc", None)):  # Hermes 0.23.3: Desktop's strip and pane
         ctx.register_rpc("where", where.rpc)  # what they ask, read-only
+        ctx.register_rpc("read", read.rpc)    # the repositories, a repository, a change, what waits: read-only
         ctx.register_rpc("act", act.rpc)      # what their buttons do: the commands' own work, for the person's window
     ctx.register_tool(
         name="foreman_check",
