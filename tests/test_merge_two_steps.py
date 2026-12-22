@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+import types
 import unittest
 
 from test_board import BoardCase, FakeCtx, KEYS, clean_diff, diff_adding_skip, pr_item, pr_view
@@ -364,7 +365,8 @@ class TwoSteps(MergeCase):
             def post_message(self, text):
                 posted.append(text)
                 told.set()
-        posted, told, real = [], threading.Event(), board.pr_verdict
+                return types.SimpleNamespace(edit=edited.append)
+        posted, edited, told, real = [], [], threading.Event(), board.pr_verdict
 
         def slow(*args):
             told.wait(wait)
@@ -376,6 +378,9 @@ class TwoSteps(MergeCase):
             self.assertIn("merged PR #7", self.slash("merge 7"))
             self.assertEqual(len(posted), 1)
             self.assertIn("`/foreman merge 7` is working", posted[0])
+            self.assertEqual(len(edited), 1)  # the same notice says how it ended
+            self.assertIn("`/foreman merge 7` ended", edited[0])
+            self.assertIn("merged PR #7", self.slash("result"))  # a phone that lost the reply can still read it
             wait = 0.5  # nobody is told in a terminal
             told.clear()
             board.bind(Phone(choice="merge"))
@@ -395,9 +400,9 @@ class TwoSteps(MergeCase):
             def post_message(self, text):
                 posted.append(text)
 
-            def ask_choice(self, question, choices):
+            def _ask(self, question, choices):  # what FakeCtx.ask_choice is
                 time.sleep(3)  # the person thinks for longer than the notice waits
-                return super().ask_choice(question, choices)
+                return super()._ask(question, choices)
         board.bind(Phone(choice="cancel"))
         seconds, running.PHONE_SECONDS = running.PHONE_SECONDS, 2.5
         real, board.pr_verdict = board.pr_verdict, lambda *a: dict(verdict)
@@ -407,6 +412,22 @@ class TwoSteps(MergeCase):
         finally:
             running.PHONE_SECONDS, board.pr_verdict = seconds, real
         self.assertEqual(posted, [])
+
+    def test_after_an_answer_a_slow_command_says_so_again(self):
+        posted, told = [], threading.Event()
+        notice = running._Notice(lambda text: (posted.append(text), told.set()), "/foreman merge")
+        seconds, running.PHONE_SECONDS = running.PHONE_SECONDS, 0.3
+        token = running._NOTICE.set(notice)
+        try:
+            notice.wait()
+            self.assertEqual(running.asker(lambda q, c: time.sleep(1) or "cart")("Which?", []), "cart")
+            self.assertEqual(posted, [])  # not while the person decides
+            self.assertTrue(told.wait(30))
+        finally:
+            running._NOTICE.reset(token)
+            running.PHONE_SECONDS = seconds
+            notice.end("done")
+        self.assertEqual(len(posted), 1)
 
     def test_a_terminal_still_asks_in_place(self):
         board.bind(FakeCtx(choice="merge"))

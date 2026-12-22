@@ -208,34 +208,79 @@ def _on_phone(ctx: Any, platform: Optional[str]) -> bool:
         return False
 
 
-def in_place(work: Callable[[], str], command: str, ctx: Any, platform: Optional[str]) -> str:
-    """``work`` in the call itself. On the phone, a notice when it takes a while, unless it asks or answers first."""
+class _Notice:
+    """One notice of one command: that it is working, then how it ended."""
+
+    def __init__(self, post: Callable, command: str):
+        self.post, self.command = post, command
+        self.lock, self.timer, self.sent, self.over = threading.Lock(), None, None, False
+
+    def wait(self) -> None:
+        """Say that it is working, unless something is said within ``PHONE_SECONDS``."""
+        self.timer = threading.Timer(PHONE_SECONDS, contextvars.copy_context().run, args=(self._working,))
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _working(self) -> None:
+        with self.lock:
+            if self.over or self.sent is not None:
+                return
+            try:
+                self.sent = self.post("Foreman: `%s` is working. A review can take a minute or two; its question or its "
+                                      "answer comes here." % self.command)
+            except Exception:
+                logger.warning("foreman: cannot say that a command is working", exc_info=True)
+
+    def end(self, text: str) -> None:
+        self.timer.cancel()
+        with self.lock:  # a notice on its way is out before it is changed
+            self.over = True
+            edit = getattr(self.sent, "edit", None)
+        if callable(edit):
+            try:
+                edit("Foreman: `%s` ended: %s" % (self.command, headline(text)))
+            except Exception:
+                logger.warning("foreman: cannot change the notice of a command", exc_info=True)
+
+
+def in_place(work: Callable[[], str], command: str, sessions: list, ctx: Any, platform: Optional[str]) -> str:
+    """``work`` in the call itself. On the phone, one that takes a while says so, and its result is kept for
+    ``/foreman result``: a phone that lost its connection meanwhile never gets the reply."""
     post = getattr(ctx, "post_message", None)
     if not callable(post) or not _on_phone(ctx, platform):
         return work()
-
-    def say() -> None:
-        try:
-            post("Foreman: `%s` is working. A review can take a minute or two; its question or its answer comes here."
-                 % detector.one_line(command, 160))
-        except Exception:
-            logger.warning("foreman: cannot say that a command is working", exc_info=True)
-    timer = threading.Timer(PHONE_SECONDS, contextvars.copy_context().run, args=(say,))
-    timer.daemon = True
-    token = _NOTICE.set(timer)
-    timer.start()
+    job = _Job(None, detector.one_line(command, 160), sessions)
+    notice = _Notice(post, job.record["command"])
+    token = _NOTICE.set(notice)
+    notice.wait()
+    text, state = "Foreman failed.", "failed"
     try:
-        return work()
+        text, state = work(), "done"
+        return text
+    except Exception as e:
+        text = "Foreman failed: %s: %s" % (type(e).__name__, detector.one_line(e, 300))
+        raise
     finally:
-        timer.cancel()
         _NOTICE.reset(token)
+        notice.end(text)
+        if time.time() - job.record["started"] >= PHONE_SECONDS:
+            job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], background=True, delivered=True)
+            _save(job.record)
 
 
-def asking() -> None:
-    """The command is about to ask: the question is the news, not that it works."""
-    timer = _NOTICE.get()
-    if timer is not None:
-        timer.cancel()
+def asker(ask: Callable) -> Callable:
+    """``ask``, without a notice while the person decides: the question is the news. After it the wait starts again."""
+    notice = _NOTICE.get()
+    if notice is None:
+        return ask
+
+    def asked(question: str, choices: list) -> Optional[str]:
+        notice.timer.cancel()
+        try:
+            return ask(question, choices)
+        finally:
+            notice.wait()
+    return asked
 
 
 # ─── Records ─────────────────────────────────────────────────────────────────
