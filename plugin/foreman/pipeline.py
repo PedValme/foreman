@@ -59,6 +59,7 @@ DONE = ("merged", "rejected")
 LEVELS = ("merge", "finish", "off")
 DEFAULT_LEVEL = "merge"
 DEFAULT_MAX_BOUNCES = 3
+MOST_BOUNCES = 10  # the most the interface offers: each one may be a model call
 NOTIFY_KINDS = ("ready", "needs_owner", "merged", "rejected")
 
 # Tests replace these: the clock (epoch seconds), the settings and the notifier.
@@ -107,13 +108,17 @@ def hermes_nudge_bound() -> int:
         return 3
 
 
-def max_bounces() -> int:
-    """``max_bounces`` (default 3), at least 1 and never more than Hermes's own nudge bound."""
+def wanted_bounces() -> int:
+    """``max_bounces`` as it is set (default 3), at least 1."""
     try:
-        wanted = int(setting("max_bounces", DEFAULT_MAX_BOUNCES))
+        return max(1, int(setting("max_bounces", DEFAULT_MAX_BOUNCES)))
     except (TypeError, ValueError):
-        wanted = DEFAULT_MAX_BOUNCES
-    return max(1, min(wanted, hermes_nudge_bound()))
+        return DEFAULT_MAX_BOUNCES
+
+
+def max_bounces() -> int:
+    """``max_bounces``, never more than Hermes's own nudge bound."""
+    return min(wanted_bounces(), hermes_nudge_bound())
 
 
 # ─── Time ────────────────────────────────────────────────────────────────────

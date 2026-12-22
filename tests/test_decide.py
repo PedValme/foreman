@@ -232,6 +232,42 @@ class Marked(BoardCase):
         return other
 
 
+class AFindingWithoutAnId(ReadCase):
+    """The pane shows a marked finding of an open change before anything recorded it as waiting: ``verdict`` records it."""
+
+    def only(self, **change):
+        [reason] = self.ask("change", **change)["reasons"]
+        self.assertTrue(reason["marked"])
+        return reason["id"]
+
+    def checked(self, **change):
+        self.assertIsNone(self.only(**change))
+        self.assertIsNone(self.only(fresh=True, **change))  # reading never records it
+        got = act.rpc(dict(change, action="verdict", cwd=self.root), session_id=test_act.SID)
+        job = next(j for j in running._jobs.values() if j.record["id"] == got["id"])
+        self.assertTrue(job.done.wait(30))
+        [entry] = grants.pending()
+        self.assertEqual(self.only(**change), entry["id"])  # at once: the record makes the older answer stale
+        done = act.rpc({"action": "deny", "id": entry["id"], "path": entry["repo"]}, session_id=test_act.SID)
+        self.assertTrue(next(j for j in running._jobs.values() if j.record["id"] == done["id"]).done.wait(30))
+        self.assertEqual(self.ask("change", **change)["verdict"], "BLOCKED")
+
+    def test_a_pull_request(self):
+        self.one(diff=diff_adding_skip().replace(SKIP, SKIP + MARK))
+        self.checked(number=7, repo="acme/widgets")
+
+    def test_the_chats_branch_with_uncommitted_changes(self):
+        self.marked()
+        self.checked()
+
+    def test_another_branch(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.marked()
+        self.commit("mark it")
+        self.git("checkout", "-q", "main")
+        self.checked(branch="feature")
+
+
 class SayingNo(Marked):
     def test_no_then_another_line_then_yes_after_all(self):
         self.assertIn("run `/foreman allow <id>`", self.commits())
