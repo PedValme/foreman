@@ -457,6 +457,8 @@ const WHERE = 'Open the right side (Ctrl+J, ⌘J on a Mac) and pick the Foreman 
   'rail. No tab? Hermes Market → Installed, Foreman: turn its switch off and on (in the classic layout, Capabilities → Plugins, its Desktop switch).'
 
 function reveal(ctx) {
+  const wide = paneAtom(WIDE_KEY)
+  if (wide && $wideOpen.get() && paneOnScreen(wide)) return // it is in front already, at full width
   const visible = paneAtom()
   if (visible && paneOnScreen(visible)) return
   const revealed = safe(() => {
@@ -765,6 +767,7 @@ function Panel({ ctx, store, refresh, wide = false }) {
   // What this chat asked shows where it was asked: a merge's card, a result to read.
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
   const at = wide ? 'wide-' : ''
+  const elsewhere = useWideShown() && !wide // the same thing twice, side by side, is only confusing
   const change = open && focused ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
   if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
   else if (view === 'repository') {
@@ -782,6 +785,12 @@ function Panel({ ctx, store, refresh, wide = false }) {
           others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
         othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
   }
+  if (elsewhere) {
+    return h('div', { className: 'fm' }, h('div', { className: 'fm-empty' },
+      h('p', { className: 'fm-empty-title' }, 'Foreman is open in the main area'),
+      h('p', { className: 'fm-empty-text' }, 'There, what you open shows beside the list. This pane comes back when you close that tab or go to another one.'),
+      h(Button, { size: 'sm', variant: 'outline', onClick: () => void safe(() => closeWide(), null) }, 'Bring it back here')))
+  }
   return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full', 'data-wide': wide ? 'true' : undefined },
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
@@ -792,9 +801,9 @@ function Panel({ ctx, store, refresh, wide = false }) {
           !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
           canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
       h(Tabs, { ctx, at, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
-    wide ? h('div', { className: 'fm-sides' },
+    wide ? h('div', { className: 'fm-sides', 'data-open': change ? 'true' : undefined },
       h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
-      h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change || h('p', { className: 'fm-note' }, 'Pick a pull request or a change to see it here.')))
+      change ? h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change) : null)
       : h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
 }
 
@@ -1045,6 +1054,10 @@ const SHOWN = atom(true) // where the desktop cannot say
 const HIDDEN = atom(false)
 // The full-width tab was opened in this run: Hermes remembers its place after a restart, with nothing in it.
 const $wideOpen = atom(false)
+function useWideShown() {
+  const shown = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true
+  return useValue($wideOpen) && shown
+}
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
 const reading = new Map() // question -> { busy, again, fresh }
@@ -1098,8 +1111,7 @@ function useRead(sid, params, scope = '', inPane = true) {
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
   const narrow = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
-  const wideShown = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true
-  const visible = (useValue($wideOpen) && wideShown) || narrow
+  const visible = useWideShown() || narrow
   useEffect(() => {
     if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
   }, [key, changed, beat, visible])
@@ -1335,21 +1347,24 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
-    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, sid, number: d.number, repo: repo || str(d.path), slug: repo,
+    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, already: Boolean(line) && line.stage === 'rejected' && line.stale === false, sid, number: d.number, repo: repo || str(d.path), slug: repo,
       // An answer may come when the person has gone elsewhere.
       close: () => { if ($open.get() === open) $open.set({ ...open, reject: false }) } }) : null,
     h(Refresh, { read, at: d.read_at }))
 }
 
 const MAX_NOTE = 4000 // what Foreman takes
-const $notes = atom({}) // what is being written, by change: another tab, or a rejection that did not go out, loses nothing
+// What is being written, by change ({ note, closing, seen }): another tab, the other view, or a rejection that did not go
+// out, loses nothing.
+const $drafts = atom({})
 
 // A rejection posts in public, so its comment is read before it is sent, and it is held to the commit it was read for.
-function RejectForm({ ctx, open, at, sid, number, repo, slug, close }) {
+function RejectForm({ ctx, open, at, sid, number, repo, slug, close, already }) {
   const read = useRead(sid, { what: 'rejection', number, repo })
-  const notes = useValue($notes)
-  const [closing, setClosing] = useState(false)
-  const [seen, setSeen] = useState('')
+  const key = `${repo}#${number}`
+  const { note = '', closing = false, seen = '' } = useValue($drafts)[key] || {}
+  const keep = part => $drafts.set({ ...$drafts.get(), [key]: { ...$drafts.get()[key], ...part } })
+  const leave = () => { keep({ closing: false, seen: '' }); close() } // the note stays: what was sent may still fail
   const [sending, setSending] = useState(false)
   const box = useRef(null)
   const d = read.data
@@ -1357,10 +1372,8 @@ function RejectForm({ ctx, open, at, sid, number, repo, slug, close }) {
   const digest = d ? str(d.digest) : ''
   const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
-  useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
+  useEffect(() => { if (shown && !seen) keep({ seen: shown }) }, [shown])
   useEffect(() => { if (head) focusHere(box.current, open, at) }, [Boolean(head)])
-  const key = `${repo}#${number}`
-  const note = notes[key] || ''
   const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
   if (!head) {
     return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` }, h(Note, { read, what: 'the comment' }),
@@ -1372,21 +1385,22 @@ function RejectForm({ ctx, open, at, sid, number, repo, slug, close }) {
     setSending(true)
     const started = await perform(ctx, { form: true, command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head, digest } }, sid)
     setSending(false)
-    if (started) close()
+    if (started) leave()
   }
   return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` },
     h('span', { className: 'fm-box-title' }, `Reject #${number}`),
+    already ? h('p', { className: 'fm-reason-why', role: 'note' }, h('b', null, 'You already posted a rejection for this commit. '), 'This posts another comment. To only close the pull request, open it in GitHub.') : null,
     h('label', { className: 'fm-reason-why fm-label' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):',
     h('textarea', { ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
-      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) })),
+      onChange: e => keep({ note: e.target.value }) })),
     h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
     h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
-    h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
+    h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => keep({ closing: e.target.checked }) }), 'Also close the pull request'),
     moved ? h('p', { className: 'fm-reason-why', role: 'status' }, 'The comment changed while you were here: another commit, or a new review. Read it again. ',
-      h('button', { type: 'button', className: 'fm-run-show', onClick: () => setSeen(shown) }, 'I have read it')) : null,
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => keep({ seen: shown }) }, 'I have read it')) : null,
     h('div', { className: 'fm-actions' },
       h(Button, { size: 'sm', disabled: moved || missing || sending, onClick: () => void post() }, closing ? 'Post and close' : 'Post the comment'),
-      h(Button, { size: 'sm', variant: 'outline', onClick: close }, 'Cancel')))
+      h(Button, { size: 'sm', variant: 'outline', onClick: leave }, 'Cancel')))
 }
 
 // ── what waits for the person: the findings the agent marked, and the changes of other repositories ──
@@ -1668,11 +1682,11 @@ const CSS = `
 .fm-sides{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
 .fm-sides>.fm-scroll{flex:none;overflow:visible}
 .fm-sides>.fm-side{order:-1}
-.fm-sides>.fm-side:has(>.fm-note:only-child){display:none}
 @container (min-width: 720px){
-.fm-sides{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);overflow:hidden}
-.fm-sides>.fm-scroll{overflow-y:auto;overflow-x:hidden}
-.fm-sides>.fm-side,.fm-sides>.fm-side:has(>.fm-note:only-child){order:0;display:flex;border-left:1px solid var(--ui-stroke-tertiary)}
+.fm-sides>.fm-scroll{width:100%;max-width:760px;margin:0 auto;box-sizing:border-box}
+.fm-sides[data-open]{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);overflow:hidden}
+.fm-sides[data-open]>.fm-scroll{max-width:none;margin:0;overflow-y:auto;overflow-x:hidden}
+.fm-sides>.fm-side{order:0;border-left:1px solid var(--ui-stroke-tertiary)}
 .fm-side>.fm-view{max-width:760px}
 }
 .fm-head-row{display:flex;align-items:baseline;gap:8px;min-width:0}

@@ -527,6 +527,7 @@ async function readsAndWalks() {
   await sleep(150)
   check('reject: asks for what it would post, now', asked.some(p => p.what === 'rejection' && p.number === 6 && p.fresh === true), JSON.stringify(asked))
   check('reject: the comment as text, and where the person types', m.text().includes('### Changes requested ' + evil) && m.paneEl.querySelectorAll('img').length === 0 && w.document.activeElement === m.paneEl.querySelector('textarea'), m.text())
+  check('reject: no word of an earlier one', !m.text().includes('already posted a rejection'))
   check('reject: a note is needed', m.buttons('Post the comment')[0].disabled === true && m.text().includes('Say why you reject it'), m.text())
   await type('one\n--close @x')
   check('reject: the note is in the comment shown', m.paneEl.querySelector('pre[aria-label="The comment"]').textContent.endsWith('#### Note\n\none\n--close @x\n\nPosted with Foreman'), m.text())
@@ -569,6 +570,15 @@ async function readsAndWalks() {
   const sent = rejected().slice(-1)[0] || {}
   check('reject: posts what was shown', sent.number === 6 && sent.repo === 'acme/app' && sent.note === 'one\n--close @x' && sent.close === true && sent.head === 'b'.repeat(40) && sent.digest === '2'.repeat(64),JSON.stringify(sent))
   check('reject: the form closes', !m.paneEl.querySelector('textarea') && m.buttons('Reject…').length === 1, m.text())
+  for (const [stale, said] of [[false, true], [true, false], [null, false]]) {
+    answers.change = Object.assign({}, change, { number: 6, line: Object.assign({}, change.line, { stage: 'rejected', stale }) })
+    await again()
+    m.buttons('Reject…')[0].click()
+    await sleep(100)
+    check(`reject: says that this commit was rejected already (stale ${stale})`, m.text().includes('already posted a rejection') === said, m.text())
+    m.buttons('Cancel')[0].click()
+    await sleep(30)
+  }
   S.preview.read = p => { if (p.what === 'rejection') throw new Error('gone'); asked.push(p); return slow[p.what] || answers[p.what] }
   answers.change = Object.assign({}, change, { number: 8 })
   await again()
@@ -775,38 +785,45 @@ async function readsAndWalks() {
   press('Reject…')
   await sleep(150)
   check('wide: the form takes the focus where it was asked for', wideEl.querySelector('textarea') === w.document.activeElement, w.document.activeElement.outerHTML.slice(0, 80))
-  // Both on screen: what is opened in one takes the focus there, each thing is asked once, and no id is there twice.
+  // Both on screen: the side pane gives way, so nothing is there twice, and comes back with one press.
   S.preview.paneVisible.set(true)
   await sleep(100)
   asked.length = 0
   await again()
-  check('wide: both views ask once', asked.filter(p => p.what === 'change').length === 1 && asked.filter(p => p.what === 'repository').length === 1, JSON.stringify(asked))
-  m.buttons('Back')[0].click()
-  await sleep(50)
-  m.buttons('#7')[0].focus()
-  m.buttons('#7')[0].click()
-  await sleep(150)
-  check('wide: what the pane opens takes the focus in the pane', m.paneEl.contains(w.document.activeElement), w.document.activeElement.outerHTML.slice(0, 80))
-  ids = ['acme/app#pr:6']
-  await again()
-  ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('For you')).click()
-  m.buttons('Back')[0].click()
+  check('wide: each thing is asked once', asked.filter(p => p.what === 'change').length === 1 && asked.filter(p => p.what === 'repository').length === 1, JSON.stringify(asked))
+  check('wide: the pane says where it is, and nothing else', m.text().includes('Foreman is open in the main area') && m.paneEl.querySelectorAll('button').length === 1, m.text())
+  check('wide: and takes no focus', wideEl.querySelector('textarea') === w.document.activeElement)
+  wideEl.querySelector('input[type=checkbox]').click()
+  await sleep(30)
+  const revealed = () => kinds('action').filter(t => t.startsWith('revealPane')).length
+  const before = revealed()
+  S.preview.paneVisible.set(false)
+  m.chipEl.querySelector('button').click()
+  check('wide: the chip opens no pane that would only say where it is', revealed() === before)
+  S.preview.paneVisible.set(true)
+  S.preview.wideVisible.set(false) // the chat's tab is in front of it
   await sleep(100)
-  const twice = () => { const all = [...w.document.querySelectorAll('[id]')].map(e => e.id); return all.filter((id, i) => all.indexOf(id) !== i) }
-  check('wide: the same card in both has its own title', wideEl.querySelectorAll('.fm-card').length === 1 && m.paneEl.querySelectorAll('.fm-card').length === 1 && twice().length === 0, twice().join())
-  ids = []
+  check('wide: the form goes on where it was left', m.paneEl.querySelector('input[type=checkbox]').checked === true && m.buttons('Post and close').length === 1, m.text().slice(-300))
+  answers.rejection = Object.assign({}, answers.rejection, { digest: '9'.repeat(64) })
   await again()
-  await tab('Repository')
-  press('#7')
-  await sleep(150)
+  S.preview.wideVisible.set(true)
+  await sleep(100)
+  check('wide: a comment that changed is still to be read in the other view', wideEl.textContent.includes('The comment changed while you were here'), wideEl.textContent.slice(-400))
+  S.preview.wideVisible.set(false)
+  await sleep(50)
+  check('wide: behind another tab, the pane is back', m.buttons('Full width').length === 1, m.text().slice(0, 200))
+  S.preview.wideVisible.set(true)
+  await sleep(50)
   ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('Activity')).click()
   await sleep(50)
   check('wide: another tab leaves the change', wideEl.querySelector('.fm-side').textContent.includes('PASS WITH NOTES'))
   let closed = 0
-  const { onClose } = S.preview.wide
   S.preview.paneVisible.set(false)
   await sleep(50)
-  onClose() // its own Close
+  press('Back')
+  await sleep(50)
+  check('wide: no empty half when nothing is open', !wideEl.querySelector('.fm-side') && !wideEl.querySelector('.fm-sides').dataset.open, wideEl.innerHTML.slice(0, 300))
+  m.buttons('Bring it back')[0].click() // the shim's closer runs its onClose
   asked.length = 0
   await again()
   check('wide: a tab that is closed, or only remembered, reads nothing', asked.length === 0, JSON.stringify(asked))
@@ -820,8 +837,6 @@ async function readsAndWalks() {
   wideEl.remove()
   S.preview.wideVisible.set(false)
   S.preview.paneVisible.set(true)
-  await sleep(50)
-  m.buttons('Back')[0].click()
   await sleep(50)
   await tab('Activity')
   check('activity: says what it is for', m.text().includes('stays in this list with its result'), m.text())
