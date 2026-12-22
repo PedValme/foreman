@@ -353,6 +353,9 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
     """``/foreman use <number|path>`` while a command of this chat waits to know its repository: (what to say, the
     command to go on with or None). None when it is an ordinary ``use``."""
     choice, arg = running.open_choice(keys), rest.strip()
+    if arg.startswith("--pin "):  # the "Point to" button: this repository, and no older command goes on with it
+        running.close_choice(keys)
+        return _board.cmd_use(arg[len("--pin "):], keys, platform), None
     button = _ANSWER.fullmatch(arg)
     if button:
         arg = button.group(1)

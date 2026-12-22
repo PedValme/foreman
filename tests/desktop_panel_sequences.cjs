@@ -250,11 +250,13 @@ async function stripShowsTheChatsCommand() {
   const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands })))
   const React = M.react
   const strip = m.env.contributions.find(c => c.area === 'composer.top')
+  const strips = []
   const els = ['chat-1', 'chat-2'].map(sessionId => {
     const el = w.document.createElement('div')
     w.document.body.append(el)
-    createRoot(el, { onUncaughtError: e => uncaught.push(String(e && e.message)) }).render(
-      React.createElement(S.ComposerSession.Provider, { value: { sessionId, storedSessionId: null } }, strip.render()))
+    const root = createRoot(el, { onUncaughtError: e => uncaught.push(String(e && e.message)) })
+    strips.push(root)
+    root.render(React.createElement(S.ComposerSession.Provider, { value: { sessionId, storedSessionId: null } }, strip.render()))
     return el
   })
   await sleep(80)
@@ -284,6 +286,12 @@ async function stripShowsTheChatsCommand() {
   check('pane: opened there, it leaves the strip', els[0].textContent === '', els[0].textContent)
   check('pane: and stays in the pane', m.text().includes('/foreman review 7') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
   check('pane: what was read is remembered', JSON.stringify(m.env.ctx.storage.get('seen', [])) === '["abcdef012345"]')
+  commands = [{ id: '"><script>', command: '/x', state: 'running' }, null, { id: run.id, state: 'done' }]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  check('strip: a malformed record draws nothing', els[0].textContent === '', els[0].textContent)
+  strips.forEach(root => root.unmount())
+  m.unmount()
   const SDK = M['@hermes/plugin-sdk']
   const hook = SDK.useComposerSession
   delete SDK.useComposerSession
@@ -293,11 +301,6 @@ async function stripShowsTheChatsCommand() {
     !older.env.contributions.some(c => c.area === 'composer.top'), older.text().slice(0, 200))
   older.unmount()
   SDK.useComposerSession = hook
-  commands = [{ id: '"><script>', command: '/x', state: 'running' }, null, { id: run.id, state: 'done' }]
-  m.env.emit('plugin.foreman.pipeline.updated')
-  await sleep(80)
-  check('strip: a malformed record draws nothing', els[0].textContent === '', els[0].textContent)
-  m.unmount()
 }
 
 // A command that cannot tell its repository: a button per repository, answered in the chat that asked.
@@ -334,6 +337,7 @@ async function saysWhereForemanActs() {
   createRoot(stripEl, { onUncaughtError: e => uncaught.push(String(e && e.message)) }).render(m.env.contributions.find(c => c.area === 'composer.top').render())
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   await sleep(120)
+  check('where: asked once for the strip and the pane', asked.length === 1, String(asked.length))
   check('where: asked for this chat and its folder', JSON.stringify(asked[0]) === '["plugin.foreman.where","chat-1","/home/dev/app"]', JSON.stringify(asked[0]))
   check('where: the strip', stripEl.textContent.includes('Foreman → appfeat/x2 need your OK'), stripEl.textContent)
   check('where: the box', m.text().includes('This chat/w/appForeman acts on app · feat/x'), m.text().slice(0, 300))
@@ -348,7 +352,7 @@ async function saysWhereForemanActs() {
   host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
   ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Point to app').click()
   await sleep(30)
-  check('where: points back in its own chat', JSON.stringify(sent) === JSON.stringify(['chat-1', '/foreman use "/w/app"']), JSON.stringify(sent))
+  check('where: points back in its own chat', JSON.stringify(sent) === JSON.stringify(['chat-1', '/foreman use --pin "/w/app"']), JSON.stringify(sent))
   ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Stay').click()
   await sleep(50)
   check('where: stays when told', stripEl.textContent.includes('Foreman → billing') && !stripEl.textContent.includes('This chat is in'), stripEl.textContent)
@@ -358,9 +362,26 @@ async function saysWhereForemanActs() {
   answer = on('app', { target: null, differs: false, ids: [] })
   await again()
   check('where: none', m.text().includes('No repository here') && m.text().includes('Change 7') && stripEl.textContent === '', stripEl.textContent)
+  answer = on('app')
+  await again()
+  check('where: back', stripEl.textContent.includes('Foreman → app'), stripEl.textContent)
   answer = null
   await again()
-  check('where: a failed call keeps the last answer', m.text().includes('No repository here'))
+  check('where: a failed call leaves no old answer', stripEl.textContent === '' && !m.text().includes('This chat'), stripEl.textContent)
+  // A tile of a messaging chat, for which Hermes gives no folder: nothing is asked and nothing is said.
+  answer = on('app')
+  S.preview.info = params => (params.session_id === 'telegram-1' ? {} : { cwd: '/w/of/' + params.session_id })
+  const tiles = ['telegram-1', 'tile-2'].map(sessionId => {
+    const el = w.document.createElement('div')
+    w.document.body.append(el)
+    createRoot(el, { onUncaughtError: e => uncaught.push(String(e && e.message)) }).render(M.react.createElement(S.ComposerSession.Provider,
+      { value: { sessionId, storedSessionId: null } }, m.env.contributions.find(c => c.area === 'composer.top').render()))
+    return el
+  })
+  await sleep(120)
+  check('where: a chat without a folder is not told one', tiles[0].textContent === '' && !asked.some(a => a[1] === 'telegram-1'), tiles[0].textContent)
+  check('where: a tile is asked with its own folder', asked.some(a => a[1] === 'tile-2' && a[2] === '/w/of/tile-2') && tiles[1].textContent.includes('Foreman → app'), JSON.stringify(asked.slice(-2)))
+  delete S.preview.info
   delete S.preview.where
   m.unmount()
 }

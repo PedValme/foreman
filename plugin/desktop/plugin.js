@@ -370,7 +370,8 @@ function startData(ctx, store) {
   const wake = () => { if (!disposed) void refresh().then(schedule) }
 
   safe(() => ctx.onEvent(EVENT, () => { $changed.set($changed.get() + 1); void refresh() }), null)
-  safe(() => ctx.onEvent('message.complete', () => void refresh()), null)
+  // The agent may have moved to another folder in its turn.
+  safe(() => ctx.onEvent('message.complete', () => { $changed.set($changed.get() + 1); void refresh() }), null)
   if (typeof document !== 'undefined') {
     safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
   }
@@ -692,8 +693,8 @@ function Panel({ ctx, store, refresh }) {
 // Bumped when Foreman says something changed (a pin, a command, a change on the line).
 const $changed = atom(0)
 const NOTHING = atom('')
-const folders = new Map() // chat id -> the folder its window showed for it while it was the open one
 const WHERE_MS = 20000
+const FOLDER_MS = 300000 // session.info also lists the chat's tools: not asked for every answer
 
 // A piece of the app's state that this desktop may lack.
 function hostState(name) {
@@ -711,29 +712,68 @@ function whereOf(raw) {
     ids: Array.isArray(raw.ids) ? raw.ids.filter(id => typeof id === 'string') : [] }
 }
 
-// What Foreman answers for one chat (`plugin.foreman.where`, read-only); null until it does, or where it cannot.
-function useWhere(sid) {
-  const changed = useValue($changed)
-  const cwd = useValue(hostState('cwd'))
-  const active = useValue(hostState('activeSessionId'))
-  const beat = useNow(WHERE_MS)
-  const [answer, setAnswer] = useState({ sid: null, where: null })
-  if (sid && active === sid && typeof cwd === 'string' && cwd) folders.set(sid, cwd)
-  const folder = folders.get(sid) || ''
-  useEffect(() => {
-    if (!sid || typeof host.request !== 'function' || (typeof document !== 'undefined' && document.hidden)) return undefined
-    let current = true
-    Promise.resolve().then(() => host.request('plugin.foreman.where', { session_id: sid, cwd: folder }, 8000))
-      .then(raw => { if (current) setAnswer({ sid, where: whereOf(raw) }) }, () => {}) // the last answer stays
-    return () => { current = false }
-  }, [sid, folder, changed, beat])
-  return answer.sid === sid ? answer.where : null
+// What Foreman answers for each chat, asked once however many places show it. No answer, or a failed one, is nothing to
+// show: an old answer would read as today's.
+const $wheres = atom({})
+const asks = new Map() // chat id -> { busy, again, tick, at, folder, folderAt }
+
+// The chat's own folder, from Hermes: what the window shows may still be the previous chat's. A messaging chat has none
+// here, and there Foreman is not asked.
+async function folderOf(sid, ask) {
+  if (ask.folder && Date.now() - (ask.folderAt || 0) < FOLDER_MS) return ask.folder
+  const info = await host.request('session.info', { session_id: sid }, 8000)
+  ask.folder = str(info && info.cwd)
+  ask.folderAt = Date.now()
+  return ask.folder
 }
 
-// `/foreman use "<path>"`, or nothing for a path that could not be typed that way.
+function askWhere(sid) {
+  const ask = asks.get(sid) || {}
+  asks.set(sid, ask)
+  const tick = $changed.get()
+  const shown = hostState('cwd').get()
+  if (ask.shown !== shown) ask.folderAt = 0 // the window shows another folder: this chat's may have changed too
+  ask.shown = shown
+  if (ask.busy) {
+    ask.again = ask.again || ask.tick !== tick
+    return
+  }
+  if (ask.tick === tick && ask.folderAt && Date.now() - ask.at < WHERE_MS - 1000) return
+  ask.busy = true
+  ask.tick = tick
+  ;(async () => {
+    let where = null
+    try {
+      const cwd = await folderOf(sid, ask)
+      if (cwd) where = whereOf(await host.request('plugin.foreman.where', { session_id: sid, cwd }, 8000))
+    } catch {
+      ask.tick = null // a failure is not an answer: whoever looks next asks again
+    }
+    $wheres.set({ ...$wheres.get(), [sid]: where })
+    ask.busy = false
+    ask.at = Date.now()
+    if (ask.again) {
+      ask.again = false
+      askWhere(sid)
+    }
+  })()
+}
+
+function useWhere(sid) {
+  const changed = useValue($changed)
+  const wheres = useValue($wheres)
+  const beat = useNow(WHERE_MS)
+  const shown = useValue(hostState('cwd'))
+  useEffect(() => {
+    if (sid && typeof host.request === 'function' && !(typeof document !== 'undefined' && document.hidden)) askWhere(sid)
+  }, [sid, changed, beat, shown])
+  return (sid && wheres[sid]) || null
+}
+
+// `/foreman use --pin "<path>"`, or nothing for a path that could not be typed that way.
 function pointTo(path) {
   // eslint-disable-next-line no-control-regex
-  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use "${path}"`, mode: 'submit' } : null
+  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use --pin "${path}"`, mode: 'submit' } : null
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`

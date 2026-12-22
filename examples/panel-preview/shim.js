@@ -42,9 +42,12 @@
   function say(kind, text) { preview.chat.set(preview.chat.get().concat([{ kind: kind, text: text, at: Date.now() }]).slice(-8)) }
 
   var host = {
-    state: { busy: preview.busy, focusedSessionId: atom('chat-1'), activeSessionId: atom('chat-1'), cwd: atom('/home/dev/app') },
+    state: { busy: preview.busy, focusedSessionId: atom('chat-1'), activeSessionId: atom('chat-1') },
     // Foreman's own read-only method; a page or a test says what it answers.
-    request: function (method, params) { return preview.where ? Promise.resolve(preview.where(method, params)) : Promise.reject(new Error('no such method')) },
+    request: function (method, params) {
+      if (method === 'session.info') return Promise.resolve(preview.info ? preview.info(params) : { cwd: '/home/dev/app' })
+      return preview.where ? Promise.resolve(preview.where(method, params)) : Promise.reject(new Error('no such method'))
+    },
     composer: {
       submit: function (sessionId, text) { say('sent', text); preview.draft.set(''); return true },
       getDraft: function () { return Promise.resolve(preview.draft.get()) },

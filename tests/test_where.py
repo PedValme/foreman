@@ -1,6 +1,8 @@
 """What Desktop is told about a chat: the same repository a command typed there would act on, and "unknown" when there is
 none. Read-only."""
 import os
+import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -27,6 +29,7 @@ class WhereCase(GitRepoCase):
         self.nowhere = os.path.join(self.tmp, "nowhere")
         os.makedirs(self.nowhere)
         where._keys.clear()
+        where._asks.clear()
         running._jobs.clear()
         self._ctx = board._CTX
         self.found = []  # what gate.cwd_candidates answers outside the chat
@@ -64,16 +67,14 @@ class WhereCase(GitRepoCase):
         board.pin(self.root, ("agent:someone:local:dm:x" + SID,))
         self.assertIsNone(self.ask()["target"])
 
-    def test_the_agents_directory_comes_before_the_chats_and_the_profiles_after(self):
+    def test_the_agents_directory_comes_before_the_chats_and_the_process_after(self):
         self.found = [(self.root, gate.RECORDED)]
         got = self.ask(self.other)
         self.same(got["target"]["path"], self.root)
         self.assertTrue(got["differs"])
-        self.found = [(self.root, gate.SESSION)]  # outside the chat this is the profile's folder
+        self.found = [(self.root, gate.PROCESS)]
         self.same(self.ask(self.other)["target"]["path"], self.other)
-        got = self.ask(self.nowhere)
-        self.same(got["target"]["path"], self.root)
-        self.assertEqual(got["target"]["why"], board._how(gate.CONFIGURED))
+        self.same(self.ask(self.nowhere)["target"]["path"], self.root)
 
     def test_unknown_is_said_not_guessed(self):
         for cwd in (None, self.nowhere, "relative", os.path.join(self.tmp, "gone"), 7, "x" * 5000):
@@ -95,6 +96,52 @@ class WhereCase(GitRepoCase):
                                   source=types.SimpleNamespace(chat_id=SID))
             root, _how = board.resolve(("a key of another shape",), "local")
         self.same(self.ask(self.other)["target"]["path"], root)
+
+    def test_as_a_command_inside_the_chat_in_every_folder(self):
+        """Inside the chat Hermes answers with its folder; outside, with the profile's, which must never be said."""
+        mock.patch.stopall()
+        for folder in (self.root, self.other, self.nowhere):
+            with self.subTest(folder=folder):
+                def at(path):
+                    runtime = types.SimpleNamespace(resolve_agent_cwd=lambda: path)
+                    ctx = types.SimpleNamespace(session_cwd=lambda: path)
+                    return mock.patch.dict(sys.modules, {"agent": types.SimpleNamespace(runtime_cwd=runtime),
+                                                         "agent.runtime_cwd": runtime}), mock.patch.object(gate, "_CTX", ctx)
+                away = mock.patch.object(os, "getcwd", lambda: self.nowhere)
+                modules, ctx = at(folder)
+                with modules, ctx, away:
+                    inside, _how = board.resolve((KEY,), "local")
+                modules, ctx = at(self.root)
+                with modules, ctx, away:
+                    told = self.ask(folder)["target"]
+                self.assertEqual(os.path.realpath(told["path"]) if told else None, os.path.realpath(inside) if inside else None)
+
+    def test_a_folder_that_does_not_answer_is_unknown_and_asked_once(self):
+        gone, asked = threading.Event(), []
+
+        def slow(sid, cwd):
+            asked.append(sid)
+            gone.wait(20)
+            return {"here": {}, "late": True}
+        with mock.patch.object(where, "where", slow), mock.patch.object(where, "WAIT_SECONDS", 0.05):
+            self.assertEqual([self.ask(self.root) for _ in range(3)], [{"off": True}] * 3)
+            self.assertEqual(asked, [SID])
+            gone.set()
+            for t in threading.enumerate():
+                if t.name == "foreman-where":
+                    t.join(20)
+            self.assertTrue(self.ask(self.root)["late"])  # the late answer serves the next call
+        self.assertEqual(where._asks, {})
+
+    def test_pointing_here_does_not_go_on_with_an_older_command(self):
+        board._CTX = types.SimpleNamespace(session_viewers=lambda: [{"kind": "desktop"}])
+        with mock.patch.object(running, "GRACE_SECONDS", 60), mock.patch.object(running, "SLOW_GRACE_SECONDS", 60), \
+                mock.patch.object(board, "candidates", lambda *a, **k: [(self.root, "recent")]):
+            self.assertIn("Which repository", commands.handle_slash("review", session_key=KEY, platform="local"))
+            out = commands.handle_slash('use --pin "%s"' % self.other, session_key=KEY, platform="local")
+        self.assertTrue(out.startswith("Foreman: pinned "), out)
+        self.assertEqual(out.count("\n"), 0)
+        self.assertIsNone(running.open_choice((KEY,)))
 
     def test_what_waits_is_this_repositorys(self):
         repo = board.Repo(self.root, budget=5)
