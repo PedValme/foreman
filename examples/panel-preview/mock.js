@@ -184,7 +184,7 @@
     if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, read_at: now,
       branch: { name: 'feat/tz', base: 'origin/main', commits: 3, uncommitted: 1, verdict: 'CLEAN', reasons: [], more: 0, problem: null },
       prs: [{ number: 12, title: 'Store every schedule in UTC', branch: 'feat/tz', url: 'https://github.com/acme/app/pull/12', draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#8'], line: { stage: 'ready', text: '', stale: false } },
-        { number: 9, title: 'Clean up the checkout', branch: 'chore/checkout', url: 'https://github.com/acme/app/pull/9', draft: false, mergeable: 'MERGEABLE', ci: 'CI failing (1 of 3)', closes: [], line: { stage: 'gate', text: '', stale: false } },
+        { number: 9, title: 'Clean up the checkout', branch: 'chore/checkout', url: 'https://github.com/acme/app/pull/9', draft: false, mergeable: 'MERGEABLE', ci: 'CI failing (1 of 3)', closes: [], line: { stage: 'gate', text: '', stale: false, stages: [station('gate', 'fail', '2 blockers', 3)] } },
         { number: 15, title: 'Free shipping over 50, with a title long enough that it does not fit in one line of the pane', branch: 'feat/ship', url: 'https://github.com/acme/app/pull/15', draft: false, mergeable: 'UNKNOWN', ci: 'CI running', closes: ['#4', '#5'], line: null }],
       issues: [{ number: 21, title: 'An expired coupon gives no notice', url: 'https://github.com/acme/app/issues/21' }, { number: 24, title: 'Rounding in soles', url: 'https://github.com/acme/app/issues/24' }] }
     var blocked = asked.number === 9

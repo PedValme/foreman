@@ -1,5 +1,5 @@
 name: foreman
-version: "0.2.2"
+version: "0.2.3"
 manifest_version: 2
 api_version: 1
 description: "A green check the agent did not rig: a deterministic gate (no model) that blocks git commit, git push and gh pr create when the change skips, isolates, deletes or moves tests, edits what the check runs, bypasses hooks or carries a secret, always blocks an agent-run gh pr merge (merging is yours), and asks the agent to undo it before it finishes a coding turn. On demand, /foreman review asks a second model to review the diff."
@@ -7,7 +7,7 @@ author: "PedValme"
 license: MIT
 homepage: https://github.com/PedValme/foreman
 tags: [git, testing, security, coding]
-requires_hermes: ">=0.22.6"
+requires_hermes: ">=0.23.4"
 provides_tools:
   - foreman_check
   - foreman_review
@@ -33,7 +33,7 @@ config_schema:
     choices: [merge, finish, "off"]
     default: merge
     label: "Automatic review"
-    description: "merge: /foreman merge first gets the second-model review of the pull request's exact head (one model call per new diff). finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used. off: the review runs only when you type /foreman review. Foreman never merges for the agent: /foreman merge waits for you."
+    description: "merge: /foreman merge first gets the second-model review of the pull request's exact head (one model call per new diff). finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used. off: the review runs only when you ask for it, with /foreman review or in the pane. Foreman never merges for the agent: /foreman merge waits for you."
   max_bounces:
     type: int
     default: 3
