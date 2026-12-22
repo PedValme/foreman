@@ -369,7 +369,7 @@ function startData(ctx, store) {
   }
   const wake = () => { if (!disposed) void refresh().then(schedule) }
 
-  safe(() => ctx.onEvent(EVENT, () => void refresh()), null)
+  safe(() => ctx.onEvent(EVENT, () => { $changed.set($changed.get() + 1); void refresh() }), null)
   safe(() => ctx.onEvent('message.complete', () => void refresh()), null)
   if (typeof document !== 'undefined') {
     safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
@@ -621,13 +621,19 @@ function Panel({ ctx, store, refresh }) {
     safe(() => ctx.storage.set('doneOpen', next), null) // storage is a convenience
   }
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
-  const rows = sortItems(items)
-  const counts = countsOf(items)
+  const focused = useValue(hostState('focusedSessionId')) || null
+  const where = useWhere(focused)
+  const [othersOpen, setOthersOpen] = useState(false)
+  // With a repository to act on, its changes are the list; the others' are one line below, opened on request.
+  const mine = where && where.target ? items.filter(i => i && where.ids.includes(i.id)) : items
+  const others = mine === items ? [] : sortItems(items.filter(i => !(i && where.ids.includes(i.id))))
+  const rows = sortItems(mine)
+  const counts = countsOf(mine)
   const oneRepo = new Set(rows.map(r => r.item.repo)).size <= 1
   let body
   if (state.phase === 'loading') body = h(Loading, null)
   else if (state.phase === 'error') body = h(Failure, { error: state.error, onRetry: () => void refresh() })
-  else if (!rows.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
+  else if (!rows.length) body = others.length ? h('p', { className: 'fm-note' }, 'No changes of this repository on the line yet.') : h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
   else {
     // One flat, keyed list (group headings are rows too), so a card that changes group keeps its element and its
     // token travels instead of jumping. Finished changes stay in view for a while, then fold into "Done".
@@ -668,10 +674,116 @@ function Panel({ ctx, store, refresh }) {
       h('ul', { className: 'fm-counts', 'aria-live': 'polite', 'aria-label': ready ? summaryText(counts) || 'Nothing on the line' : 'Loading' },
         ready ? tally.map(t => h('li', { key: t.k, className: 'fm-count', 'data-tone': t.k === 'done' ? 'merged' : t.k }, t.text)) : null)),
     h('div', { className: 'fm-scroll' },
+      where ? h(ThisChat, { ctx, state, where, sid: focused }) : null,
       runs.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
         h('h2', { className: 'fm-group-label' }, 'Commands'),
         runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null,
-      body))
+      body,
+      others.length ? h('section', { className: 'fm-others' },
+        h('button', { type: 'button', className: 'fm-group-toggle', 'aria-expanded': othersOpen, onClick: () => setOthersOpen(!othersOpen) },
+          h('span', { className: 'fm-caret', 'data-open': othersOpen ? 'true' : 'false', 'aria-hidden': true }, '›'),
+          `Other repositories · ${others.length}`,
+          others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
+        othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null))
+}
+
+// ─── where: the folder a chat is in and the repository Foreman acts on ─────────────────────────────────────────────
+
+// Bumped when Foreman says something changed (a pin, a command, a change on the line).
+const $changed = atom(0)
+const NOTHING = atom('')
+const folders = new Map() // chat id -> the folder its window showed for it while it was the open one
+const WHERE_MS = 20000
+
+// A piece of the app's state that this desktop may lack.
+function hostState(name) {
+  const a = safe(() => host.state[name], null)
+  return a && typeof a.get === 'function' && typeof a.listen === 'function' ? a : NOTHING
+}
+
+function whereOf(raw) {
+  if (!raw || typeof raw !== 'object' || raw.off) return null
+  const here = raw.here && typeof raw.here === 'object' ? raw.here : {}
+  const t = raw.target && typeof raw.target === 'object' && str(raw.target.path) ? raw.target : null
+  return { here: { path: str(here.path), name: str(here.name), repository: str(here.repository) },
+    target: t && { path: str(t.path), name: str(t.name), branch: str(t.branch), why: str(t.why), pinned: t.pinned === true },
+    differs: raw.differs === true, allow: Number.isInteger(raw.allow) && raw.allow > 0 ? raw.allow : 0,
+    ids: Array.isArray(raw.ids) ? raw.ids.filter(id => typeof id === 'string') : [] }
+}
+
+// What Foreman answers for one chat (`plugin.foreman.where`, read-only); null until it does, or where it cannot.
+function useWhere(sid) {
+  const changed = useValue($changed)
+  const cwd = useValue(hostState('cwd'))
+  const active = useValue(hostState('activeSessionId'))
+  const beat = useNow(WHERE_MS)
+  const [answer, setAnswer] = useState({ sid: null, where: null })
+  if (sid && active === sid && typeof cwd === 'string' && cwd) folders.set(sid, cwd)
+  const folder = folders.get(sid) || ''
+  useEffect(() => {
+    if (!sid || typeof host.request !== 'function' || (typeof document !== 'undefined' && document.hidden)) return undefined
+    let current = true
+    Promise.resolve().then(() => host.request('plugin.foreman.where', { session_id: sid, cwd: folder }, 8000))
+      .then(raw => { if (current) setAnswer({ sid, where: whereOf(raw) }) }, () => {}) // the last answer stays
+    return () => { current = false }
+  }, [sid, folder, changed, beat])
+  return answer.sid === sid ? answer.where : null
+}
+
+// `/foreman use "<path>"`, or nothing for a path that could not be typed that way.
+function pointTo(path) {
+  // eslint-disable-next-line no-control-regex
+  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use "${path}"`, mode: 'submit' } : null
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
+
+// How many of the chat's repository's changes wait for the person's decision.
+const readyIn = (state, where) => state.snapshot && Array.isArray(state.snapshot.items)
+  ? sortItems(state.snapshot.items.filter(i => i && where.ids.includes(i.id))).filter(r => r.group === 'owner').length : 0
+
+function WaitingWords({ state, where }) {
+  const ready = readyIn(state, where)
+  return [ready ? h('span', { key: 'r', className: 'fm-where-wait' }, `${ready} ready for you`) : null,
+    where.allow ? h('span', { key: 'a', className: 'fm-where-wait' }, plural(where.allow, 'needs your OK', 'need your OK')) : null]
+}
+
+// The chat is in one repository and Foreman acts on another: say it, and offer to point Foreman here.
+function Differs({ ctx, where, sid, onStay }) {
+  const point = pointTo(where.here.repository)
+  return h('div', { className: 'fm-differs', role: 'status' },
+    h('span', null, 'This chat is in ', h('b', null, where.here.name), ', and Foreman acts on ', h('b', null, where.target.name),
+      where.target.pinned ? ' (chosen here with /foreman use)' : ` (${where.target.why})`, '.'),
+    point ? h('button', { type: 'button', className: 'fm-run-show', title: point.command,
+      onClick: () => void sendCommand(ctx, point, sid) }, `Point to ${where.here.name}`) : null,
+    onStay ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', onClick: onStay }, 'Stay') : null)
+}
+
+const $stayed = atom([])
+
+function StripWhere({ ctx, state, where, sid }) {
+  const stayed = useValue($stayed)
+  const pair = `${sid}|${where.here.repository}|${where.target.path}`
+  if (where.differs && !stayed.includes(pair)) return h(Differs, { ctx, where, sid, onStay: () => $stayed.set([...stayed, pair].slice(-50)) })
+  return h('div', { className: 'fm-where' },
+    h('span', { className: 'fm-where-on', title: `${where.target.path} (${where.target.why})` }, 'Foreman → ', h('b', null, where.target.name)),
+    where.target.branch ? h('span', { className: 'fm-where-branch', title: where.target.branch }, where.target.branch) : null,
+    h(WaitingWords, { state, where }),
+    h('button', { type: 'button', className: 'fm-run-show fm-run-close', onClick: () => reveal(ctx) }, 'Show'))
+}
+
+// The pane's first box: this chat, before everything else on the line.
+function ThisChat({ ctx, state, where, sid }) {
+  const { here, target } = where
+  return h('section', { className: 'fm-this', 'aria-label': 'This chat' },
+    h('h2', { className: 'fm-group-label' }, 'This chat'),
+    h('p', { className: 'fm-this-path', title: here.path }, here.path || 'No folder'),
+    !target ? h('p', { className: 'fm-this-line' }, 'No repository here: a command asks you which one. ',
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => void sendCommand(ctx, { command: '/foreman use', mode: 'submit' }, sid) }, 'Choose…'))
+      : where.differs ? h(Differs, { ctx, where, sid })
+        : h('p', { className: 'fm-this-line', 'data-ok': 'true', title: target.path }, 'Foreman acts on ', h('b', null, target.name),
+          target.branch ? ` · ${target.branch}` : '', target.pinned && !here.repository ? ' (chosen here)' : ''),
+    target ? h('p', { className: 'fm-this-waits' }, h(WaitingWords, { state, where })) : null)
 }
 
 const lastPart = path => path.split(/[\\/]/).filter(Boolean).pop() || path
@@ -728,8 +840,11 @@ function Strip({ ctx, store }) {
   const ids = [session.sessionId, session.storedSessionId].filter(id => typeof id === 'string' && id)
   const seen = useValue($seen)
   const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => ids.includes(s))).slice(0, 3)
-  if (!runs.length) return null
+  const where = useWhere(ids[0] || null)
+  const target = where && where.target
+  if (!runs.length && !target) return null
   return h('div', { className: 'fm-strip', role: 'group', 'aria-label': 'Foreman' },
+    target ? h(StripWhere, { ctx, state, where, sid: ids[0] }) : null,
     runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: session.sessionId || session.storedSessionId })))
 }
 
@@ -888,6 +1003,21 @@ const CSS = `
 .fm-chip[data-tone=owner] .fm-chip-text{color:var(--ui-text-secondary)}
 .fm-chip[data-tone=owner] .fm-chip-dot{animation:fm-blink 2.2s ease-in-out infinite}
 .fm-strip{display:flex;flex-direction:column;gap:4px;padding:4px 10px;font-size:12px;line-height:1.45;color:var(--ui-text-secondary)}
+.fm-where,.fm-differs{display:flex;align-items:center;gap:8px;min-width:0;font-size:11.5px;color:var(--ui-text-tertiary)}
+.fm-where b,.fm-differs b,.fm-this-line b{font-weight:600;color:var(--ui-text-primary)}
+.fm-where-on{flex-shrink:0}
+.fm-where-branch{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10.5px}
+.fm-where-wait{flex-shrink:0;padding:0 7px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:16px;letter-spacing:0;text-transform:none;color:var(--fm-act);background:color-mix(in srgb,var(--fm-act) 12%,transparent)}
+.fm-differs{flex-wrap:wrap;padding:7px 10px;border:1px solid color-mix(in srgb,var(--fm-bad) 42%,var(--ui-stroke-tertiary));border-radius:8px;color:var(--ui-text-secondary)}
+.fm-differs .fm-run-show{margin-left:0}
+.fm-this{display:flex;flex-direction:column;gap:4px;margin:8px 0 4px;padding:8px 12px 10px;border:1px solid var(--ui-stroke-tertiary);border-radius:8px;background:var(--ui-bg-quinary)}
+.fm-this .fm-group-label{margin:0}
+.fm-this-path{margin:0;overflow-wrap:anywhere;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;color:var(--ui-text-primary)}
+.fm-this-line,.fm-this-waits{margin:0;overflow-wrap:anywhere}
+.fm-this-line[data-ok=true]{color:color-mix(in srgb,var(--fm-ok) 82%,var(--ui-text-primary))}
+.fm-this-waits{display:flex;gap:6px}
+.fm-this-waits:empty{display:none}
+.fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
 .fm-run[data-state=done]{--fm-c:var(--ui-text-tertiary)}

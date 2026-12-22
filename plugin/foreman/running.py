@@ -54,9 +54,10 @@ _ASKING: contextvars.ContextVar = contextvars.ContextVar("foreman_may_ask", defa
 
 
 class Choice(str):
-    """A command's text that asks the person which repository it is for (``board.ask_repository``)."""
+    """A command's text that asks the person which repository it is for (``board.ask_repository``). ``typed`` is what
+    goes on once it is answered; None for ``/foreman use`` itself."""
 
-    def __new__(cls, text: str, typed: str, options: list, names: Optional[dict] = None):
+    def __new__(cls, text: str, typed: Optional[str], options: list, names: Optional[dict] = None):
         self = super().__new__(cls, text)
         self.typed, self.options, self.asked = typed, options, time.time()
         self.names = names or {}  # how each is shown where a whole path is not

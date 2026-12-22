@@ -297,6 +297,12 @@ def pinned(keys: tuple = ()) -> Optional[str]:
     return entry["path"]
 
 
+def pinned_keys(sid: str) -> list:
+    """The session keys with a pin that belong to the chat its window knows as ``sid``."""
+    with _lock:
+        return [k for k in _load_store()["pins"] if k == sid or k.endswith(":" + sid)]
+
+
 PROBE_SECONDS = 1.5          # how long one command waits for the filesystem of its remembered paths, at most
 _SLOW_FOR_SECONDS = 60.0     # a path that did not answer is not asked again for this long
 _slow: dict = {}             # path -> monotonic time it failed to answer
@@ -366,6 +372,8 @@ def _add_recent(root: str, pin_keys: Optional[tuple]) -> None:
 
 def pin(root: str, keys: tuple = ()) -> None:
     _add_recent(root, keys)
+    from . import panel_api
+    panel_api.notify_changed()  # the strip and the pane say which repository Foreman acts on
 
 
 def recent() -> list:
@@ -741,6 +749,9 @@ def cmd_use(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
         lines.append("  %d. %s" % (i, detector.one_line(root)))
         lines.append("     %s%s" % (trim(why, WIDTH - 20), mark))
     lines.append("Type `/foreman use <number>` or `/foreman use <path>`.")
+    from . import running
+    if ask is None and keys and not running.may_ask():  # a Desktop window: the list is buttons there
+        return running.Choice("\n".join(lines), None, [root for root, _why in options[:MAX_OFFERED]])
     return "\n".join(lines)
 
 

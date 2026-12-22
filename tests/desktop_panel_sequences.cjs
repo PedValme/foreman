@@ -319,6 +319,52 @@ async function asksWhichRepository() {
   m.unmount()
 }
 
+// Which repository Foreman acts on in this chat: its changes first, another one's below, and a way back when they differ.
+async function saysWhereForemanActs() {
+  reset()
+  const app = { path: '/w/app', name: 'app', repository: '/w/app' }
+  const on = (name, extra) => Object.assign({ here: app, target: { path: `/w/${name}`, name, branch: 'feat/x', why: 'this session', pinned: name !== 'app' },
+    differs: name !== 'app', ids: ['acme/app#pr:6'], allow: 2 }, extra)
+  let answer = on('app')
+  const asked = []
+  S.preview.where = (method, params) => { asked.push([method, params.session_id, params.cwd]); if (!answer) throw new Error('gone'); return answer }
+  const m = mount(() => Promise.resolve(TWO))
+  const stripEl = w.document.createElement('div')
+  w.document.body.append(stripEl)
+  createRoot(stripEl, { onUncaughtError: e => uncaught.push(String(e && e.message)) }).render(m.env.contributions.find(c => c.area === 'composer.top').render())
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
+  await sleep(120)
+  check('where: asked for this chat and its folder', JSON.stringify(asked[0]) === '["plugin.foreman.where","chat-1","/home/dev/app"]', JSON.stringify(asked[0]))
+  check('where: the strip', stripEl.textContent.includes('Foreman → appfeat/x2 need your OK'), stripEl.textContent)
+  check('where: the box', m.text().includes('This chat/w/appForeman acts on app · feat/x'), m.text().slice(0, 300))
+  check('where: this repository only', m.text().includes('Change 6') && !m.text().includes('Change 7') && m.text().includes('Other repositories · 1'), m.text())
+  m.buttons('Other repositories')[0].click()
+  await sleep(50)
+  check('where: the others on request', m.text().includes('Change 7'))
+  answer = on('billing')
+  await again()
+  check('where: says they differ', stripEl.textContent.includes('This chat is in app, and Foreman acts on billing'), stripEl.textContent)
+  let sent = null
+  host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
+  ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Point to app').click()
+  await sleep(30)
+  check('where: points back in its own chat', JSON.stringify(sent) === JSON.stringify(['chat-1', '/foreman use "/w/app"']), JSON.stringify(sent))
+  ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Stay').click()
+  await sleep(50)
+  check('where: stays when told', stripEl.textContent.includes('Foreman → billing') && !stripEl.textContent.includes('This chat is in'), stripEl.textContent)
+  answer = on('app', { here: { path: '/w/"x', name: 'x', repository: '/w/"x' }, differs: true })
+  await again()
+  check('where: no button for a path that cannot be typed', !stripEl.textContent.includes('Point to'), stripEl.textContent)
+  answer = on('app', { target: null, differs: false, ids: [] })
+  await again()
+  check('where: none', m.text().includes('No repository here') && m.text().includes('Change 7') && stripEl.textContent === '', stripEl.textContent)
+  answer = null
+  await again()
+  check('where: a failed call keeps the last answer', m.text().includes('No repository here'))
+  delete S.preview.where
+  m.unmount()
+}
+
 // The panel comes forward by itself once, the first time it is on, and never again.
 async function comesForwardOnce() {
   reset()
@@ -340,7 +386,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs]) {
     try {
       await run()
     } catch (err) {

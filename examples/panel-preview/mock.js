@@ -147,8 +147,18 @@
     { id: 5, name: 'Long text, corrupt file, backend off', steps: [0, 1, 2].map(edges) },
     { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) },
     { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) },
-    { id: 8, name: 'Which repository?', steps: [asks()] }
+    { id: 8, name: 'Which repository?', steps: [asks()] },
+    { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) }
   ]
+  // What `plugin.foreman.where` answers in scenario 9; elsewhere it is not there, as on an older Foreman.
+  window.__PREVIEW_WHERE__ = function (scenario, step) {
+    if (scenario !== 9) return null
+    var here = { path: '/home/dev/app', name: 'app', repository: '/home/dev/app' }
+    if (step === 2) return { here: { path: '/home/dev', name: 'dev', repository: '' }, target: null, differs: false, ids: [], allow: 0 }
+    if (step === 1) return { here: here, target: { path: '/home/dev/billing', name: 'billing', branch: 'main', why: 'pinned', pinned: true }, differs: true, ids: [], allow: 0 }
+    return { here: here, target: { path: '/home/dev/app', name: 'app', branch: 'feat/tz', why: 'this session', pinned: false }, differs: false,
+      ids: ['acme/app#pr:12', 'acme/app#pr:9'], allow: 1 }
+  }
   // Rebuilt on demand so relative times stay fresh.
   window.__PREVIEW_STEP__ = function (scenario, step) {
     if (scenario === 3) return story(step)
