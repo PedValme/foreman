@@ -264,7 +264,7 @@ def _ask_about(items: list) -> Optional[str]:
     from . import read
     e, line = _to_ask(items)
     where = " in %s" % _one(os.path.basename(os.path.normpath(e["repo"]))) if e.get("repo") else ""
-    lines = ["%d findings wait for you. The oldest:" % len(items)] if len(items) > 1 else []
+    lines = ["%d findings wait for you. The oldest still there:" % len(items)] if len(items) > 1 else []
     lines += ["The agent marked this `%s`%s. Allow it for 24 hours?" % (MARKER, where),
               "[%s] %s" % (_one(e.get("rule", "?")), _one(e.get("location", "?")))]
     if line:

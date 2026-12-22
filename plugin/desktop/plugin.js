@@ -343,6 +343,8 @@ async function perform(ctx, action, sessionId = null) {
   } catch (err) {
     const code = err && err.code
     // Hermes or Foreman without this method (an older one, or not reloaded yet): the command is what is left.
+    // Not for a form: the command would post something else than what it shows.
+    if (code === -32601 && action.form) return notify(`Foreman is not answering in this Hermes yet, so ${action.command} did not start. Try again in a moment.`)
     if (code === -32601) return sendCommand(ctx, { ...action, mode: 'submit' }, sid)
     // A refusal of Hermes's own comes before Foreman is asked.
     if (typeof code === 'number' && (err.data && err.data.reason) !== 'plugin_rpc_failed') {
@@ -1142,7 +1144,8 @@ function Reasons({ ctx, reasons, more, path }) {
   const list = listOf(reasons)
   if (!list.length) return null
   return h('ul', { className: 'fm-reasons' },
-    list.map((r, i) => h(Reason, { key: String(i), tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
+    // By its id: a row that took the place of the one just decided would keep the focus on its button.
+    list.map((r, i) => h(Reason, { key: (r.marked && str(r.id)) || String(i), tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
       fix: str(r.fix) }, r.marked ? h(Decide, { ctx, id: r.id, path, covers: r.covers, place: placeOf(r) }) : null)),
     whole(more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${more} more`) : null)
 }
@@ -1281,7 +1284,9 @@ function ChangeView({ ctx, sid, open, scope, current }) {
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
-    live && asPr && rejecting ? h(RejectForm, { ctx, sid, number: d.number, repo: repo || str(d.path), slug: repo, close: () => $open.set({ ...open, reject: false }) }) : null,
+    live && asPr && rejecting ? h(RejectForm, { ctx, sid, number: d.number, repo: repo || str(d.path), slug: repo,
+      // An answer may come when the person has gone elsewhere.
+      close: () => { if ($open.get() === open) $open.set({ ...open, reject: false }) } }) : null,
     h(Refresh, { read, at: d.read_at }))
 }
 
@@ -1314,7 +1319,7 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   const missing = d.needs_note === true && !note.trim()
   const post = async () => {
     setSending(true)
-    const started = await perform(ctx, { command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head, digest } }, sid)
+    const started = await perform(ctx, { form: true, command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head, digest } }, sid)
     setSending(false)
     if (started) close()
   }

@@ -207,6 +207,7 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
+    repo_tag(repo)  # it asks git, so before the lock: others wait less for it than git may take
     with _writing():
         data, now = _load(), time.time()
         _prune(data, now)
@@ -273,7 +274,7 @@ def _decide(short_id: str, repo: str, sources: tuple, to: str, stamp: dict) -> t
     with _writing():
         data = _load()
         _prune(data, time.time())
-        found ={k: v for name in sources for k, v in data[name].items()}
+        found = {k: v for name in sources for k, v in data[name].items()}
         matches = [k for k in found if k.partition(":")[0].startswith(want_fp)
                    and k.partition(":")[2].startswith(want_tag) and (not repo or k.partition(":")[2] == in_repo)]
         if not matches:

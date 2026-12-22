@@ -363,6 +363,15 @@ class Store(Marked):
         self.assertEqual((other.returncode, key in data["denied"], key in data["granted"], len(data["pending"])), (0, True, False, 1))
         self.assertIsNotNone(self.commits())
 
+    def test_git_is_not_waited_for_with_the_lock_held(self):
+        held = []
+        with mock.patch.dict(grants._TAGS, clear=True), mock.patch.object(
+                detector.Repo, "try_git", side_effect=lambda *_a, **_k: held.append(grants._lock.locked())):
+            grants.record_pending([detector.Finding("r", "f", 1, "m", "f", allowed=True, fingerprint="e" * 64)], self.root)
+            grants._TAGS.clear()
+            grants.deny("e" * 64, self.root)
+        self.assertEqual(held, [False, False])
+
     def test_a_lock_that_does_not_come_loses_no_answer(self):
         self.commits()
         [key] = grants._load()["pending"]
@@ -474,7 +483,7 @@ class AskedInPlace(Marked):
         grants._save(data)
         out = self.ask("allow")
         [(question, _choices)] = board._CTX.asked
-        self.assertIn("2 findings wait for you. The oldest:", question)
+        self.assertIn("2 findings wait for you. The oldest still there:", question)
         self.assertIn("in other. Allow it", question)
         self.assertIn("waiting for you", out)  # what is left
         self.assertIsNone(self.commits(other))

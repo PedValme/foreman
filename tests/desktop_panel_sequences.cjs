@@ -476,7 +476,7 @@ async function readsAndWalks() {
   let target = { path: '/w/app', name: 'app', branch: 'feat/x', why: 'this session', pinned: false }
   let ids = []
   S.preview.where = () => ({ here, target, differs: false, ids, allow: 0 })
-  const evil ='<img src=x onerror=boom>'
+  const evil = '<img src=x onerror=boom>'
   const change = { what: 'change', problem: null, age: 0, number: 7, branch: 'feat/7', title: evil, url: 'https://github.com/acme/app/pull/7', base: 'main', head: 'a'.repeat(40), state: 'OPEN',
     draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#3'], verdict: 'CLEAN', reasons: [], more: 0, waits: [], slug: 'acme/app', path: '/w/app', read_at: new Date().toISOString(),
     review: { verdict: 'PASS WITH NOTES', model: 'acme / big', same_model: false, at: new Date().toISOString(), stale: false, error: null, more: 0, findings: [{ severity: 'LOW', file: 'a.py', line: 2, title: 'Unused', why: 'w', fix: 'f' }] },
@@ -544,8 +544,26 @@ async function readsAndWalks() {
   m.buttons('Post and close')[0].click()
   await sleep(50)
   check('reject: one that did not start keeps the form and the note', toasts().includes('Foreman is off.') && m.paneEl.querySelector('textarea').value === 'one\n--close @x', toasts())
-  delete S.preview.act
   await sleep(1600)
+  S.preview.act = () => { throw Object.assign(new Error('no method'), { code: -32601 }) }
+  m.buttons('Post and close')[0].click()
+  await sleep(50)
+  check('reject: never the command in place of what the form shows', kinds('sent').length === 0 && kinds('draft').length === 0 && toasts().includes('did not start') && m.paneEl.querySelector('textarea'), JSON.stringify(S.preview.chat.get()))
+  await sleep(1600)
+  let answer
+  S.preview.act = () => new Promise(resolve => { answer = resolve })
+  m.buttons('Post and close')[0].click()
+  await sleep(50)
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  answer({ id: 'abcdefabcdef' })
+  await sleep(50)
+  check('reject: a late answer does not bring the person back', m.buttons('Back').length === 0, m.text())
+  delete S.preview.act
+  m.buttons('Reject…')[0].click()
+  await sleep(1600)
+  m.paneEl.querySelector('input[type=checkbox]').click()
+  await sleep(30)
   m.buttons('Post and close')[0].click()
   await sleep(50)
   const sent = rejected().slice(-1)[0] || {}
@@ -567,6 +585,13 @@ async function readsAndWalks() {
   await sleep(30)
   const no = JSON.parse(kinds('did').slice(-1)[0])
   check('change: by the id that names its repository', no.action === 'deny' && no.id === 'bf281514:d8233e' && no.path === '/w/app', JSON.stringify(no))
+  const marked = id => ({ rule: 'test-skipped', label: 'test skipped', file: id + '.py', line: 2, message: 'm', fix: '', marked: true, id, covers: 'c' })
+  answers.change = Object.assign({}, change, { verdict: 'NEEDS YOUR OK', reasons: [marked('aaaaaaaa'), marked('bbbbbbbb')] })
+  await again()
+  m.buttons('Allow for')[0].focus()
+  answers.change = Object.assign({}, answers.change, { reasons: [marked('bbbbbbbb')] })
+  await again()
+  check('change: the focus does not pass to the next finding\'s button', m.buttons('Allow for').length === 1 && w.document.activeElement !== m.buttons('Allow for')[0])
   answers.change = change
   ids = []
   S.preview.chat.set([])

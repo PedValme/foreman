@@ -392,8 +392,8 @@ through: **Merge** checks everything again. What is read from GitHub may be abou
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
 `/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
 spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
-would be posted, a place for your note and whether to close the pull request; if another commit is pushed meanwhile,
-nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
+would be posted, a place for your note and whether to close the pull request; if another commit is pushed
+or the comment changes meanwhile, nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
 allow**, with what your OK covers. An action belongs to the chat you are in, on screen or not; where
 there is none, the button copies the command instead and says so. The buttons never switch views, and a repeated click
 within a moment does nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
@@ -524,7 +524,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
   temporary copy of a SARIF report (below):
   `foreman-grants.json` (findings waiting for you, the exceptions you allowed and the ones you did not: rule, file, line,
-  message, no file contents), `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
+  message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
   finding summaries; at most 200 changes and 50 events each), `running/` (Desktop only: the last commands,
@@ -561,7 +561,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   a change or a rejection it runs your own `gh` (its open pull requests and issues, or one pull request), about once a
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
   and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
-  review, merge, confirm or cancel a merge, reject for the commit that was shown, allow or not a marked finding, choose a
+  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
   repository) exactly as its command does; Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
