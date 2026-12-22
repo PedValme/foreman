@@ -683,11 +683,6 @@ function Panel({ ctx, store, refresh }) {
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
   const focused = useValue(hostState('focusedSessionId')) || null
   const where = useWhere(focused)
-  const chatWas = useRef(focused)
-  useEffect(() => { // a change is open for its chat
-    if (chatWas.current !== focused) $open.set(null)
-    chatWas.current = focused
-  }, [focused])
   const [othersOpen, setOthersOpen] = useState(false)
   // With a repository to act on, its changes are the list; the others' are one line below, opened on request.
   const mine = where && where.target ? items.filter(i => i && where.ids.includes(i.id)) : items
@@ -734,7 +729,8 @@ function Panel({ ctx, store, refresh }) {
   const fresh = all.filter(r => !r.read)
   const held = useValue($reading)
   const view = useValue($view)
-  const open = useValue($open)
+  const opened = useValue($open)
+  const open = opened && opened.sid === focused ? opened : null // a change is open for its chat, not for another one
   const scope = where && where.target ? where.target.path : ''
   const waiting = useRead(where ? focused : null, { what: 'waiting' }, scope)
   const allows = listOf(waiting.data && waiting.data.allows)
@@ -747,7 +743,7 @@ function Panel({ ctx, store, refresh }) {
   let shown
   // What this chat asked shows where it was asked: a merge's card, a result to read.
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
-  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope }))
+  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }))
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
@@ -1076,7 +1072,7 @@ const VIEWS = [['you', 'For you'], ['repository', 'Repository'], ['activity', 'A
 const $view = atom('you')
 // The change open inside the pane, or null: { number | branch, repo }.
 const $open = atom(null)
-const openChange = (number, branch, repo) => $open.set(whole(number) ? { number, repo } : { branch: str(branch), repo })
+const openChange = (number, branch, repo) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }) })
 
 const tabs = {} // their elements, to give the focus back
 
@@ -1195,11 +1191,14 @@ function Refresh({ read, at }) {
 
 // ── one change ──
 
-function ChangeView({ ctx, sid, open, scope }) {
+function ChangeView({ ctx, sid, open, scope, current }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
   const back = useRef(null)
-  useEffect(() => { safe(() => back.current.focus({ preventScroll: true }), null) }, [])
+  useEffect(() => safe(() => { // never from where the person is typing: a pane that comes back draws this again
+    const at = document.activeElement
+    if (!at || at === document.body || back.current.closest('.fm').contains(at)) back.current.focus({ preventScroll: true })
+  }, undefined), [])
   const d = read.data
   const named = open.number ? `#${open.number}` : open.branch
   const url = d && str(d.url)
@@ -1227,7 +1226,8 @@ function ChangeView({ ctx, sid, open, scope }) {
   // when the chat acts on this very folder. Without a name, the action is the chat's repository's: the same condition.
   const here = str(d.path) === scope
   const asPr = whole(d.number) && (repo || here) ? { number: d.number } : null
-  const asBranch = here && argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
+  // The branch the chat is on goes without its name: by name only its commits would be read, not what is uncommitted.
+  const asBranch = !here ? null : d.branch && d.branch === current ? {} : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
   // What is shown is what is reviewed: the branch as it is here, not the pull request without it.
   const toReview = unpushed ? asBranch : asPr || asBranch
   // Not where the pull request lacks what is here: the verdict above is not about what a merge would take.
@@ -1264,7 +1264,7 @@ function ChangeView({ ctx, sid, open, scope }) {
       asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: add a note and press Enter.',
         onClick: () => void sendCommand(ctx, { command: `/foreman reject ${d.number}${where}`, mode: 'draft' }) }, 'Reject…') : null,
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
-        onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
+        onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
     h(Refresh, { read, at: d.read_at }))
 }
