@@ -113,6 +113,21 @@ class TwoSteps(BoardCase):
             board._merge_queue = real
         self.assertEqual(self.merges(), [])
 
+    def test_nor_when_only_the_missing_review_is_asked_about(self):
+        pipeline.SETTINGS_OVERRIDE = {"auto_review": "merge"}
+
+        def pick(_choices):
+            self.pr(baseRefName="other")
+            return "merge"
+        board.bind(FakeCtx(choice=pick))
+        self.assertIn("it now goes into other", self.slash("merge 7 --yes"))
+        self.assertEqual(self.merges(), [])
+
+    def test_a_merge_typed_instead_leaves_no_card(self):
+        self.slash("merge 7")
+        self.assertIn("merged PR #7", self.slash("merge 7 --yes --head " + OID[:12]))
+        self.assertEqual((self.cards(), running._cards), ([], {}))
+
     def test_an_answer_after_the_merge_began_says_so(self):
         self.slash("merge 7")
         [card] = self.cards()
@@ -136,8 +151,8 @@ class TwoSteps(BoardCase):
         running._save(record)
         [shown] = panel_api.read_commands(running._dir())
         self.assertEqual((shown["state"], shown["card"], shown["read"]), ("done", None, False))
-        self.assertIn("nothing was merged", shown["headline"])
-        self.assertIn("nothing was merged", running.cmd_result(card["id"], KEYS))
+        self.assertIn("merged nothing", shown["headline"])
+        self.assertIn("merged nothing", running.cmd_result(card["id"], KEYS))
 
     def test_nor_in_a_terminal_while_the_question_waits(self):
         def pick(_choices):

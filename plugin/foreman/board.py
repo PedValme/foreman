@@ -1649,7 +1649,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     # --match-head-commit: GitHub merges exactly the commit Foreman inspected, or nothing.
     command = "gh pr merge %d --%s --delete-branch --match-head-commit %s" % (number, method, v["head_oid"])
     # --yes was typed before anyone knew the review could not run; a card that said so was confirmed knowing it
-    if not yes or (unreviewed and not held["unreviewed"]):
+    asked = not yes or bool(unreviewed and not held["unreviewed"])
+    if asked:
         rerun = "/foreman merge %d%s%s --yes --head %s" % (number, "" if method == "squash" else " --" + method,
                                                            held["where"], v["head_oid"][:12])
         ci = v.get("ci") or "CI unknown"
@@ -1692,7 +1693,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                     "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
                     % (number, trim(unreviewed, 120), number))])
             return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
-    if not yes or held.get("base"):
+    if asked or held.get("base"):
         try:  # the question or the review may have taken minutes: the commit is held by gh, the base only by this
             now = gh_json(["pr", "view", str(number), "--json", "baseRefName"], root)
         except GhError:
@@ -1703,6 +1704,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
     if state == "done":
         _pipeline_call(pipeline.record_merged, ref, method)
+        from . import running
+        running.close_cards(root, number)  # typed or answered elsewhere: nothing is left to confirm
     else:
         _pipeline_refused(ref, "`gh pr merge` %s" % state)
     lines = pre + (["Review notes (you merged with them):"] + notes if notes and yes else []) + [

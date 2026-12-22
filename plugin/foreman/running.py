@@ -94,6 +94,16 @@ def keep_card(card: MergeCard) -> None:
         close_card(i)
 
 
+def close_cards(root: str, number: int) -> None:
+    """The pull request was merged: no card of it waits for an answer."""
+    with _lock:
+        old = [i for i, c in _cards.items() if (c.held["root"], c.held["number"]) == (root, number)]
+        for i in old:
+            del _cards[i]
+    for i in old:
+        close_card(i)
+
+
 def card(card_id: str) -> Optional[MergeCard]:
     """The open card ``card_id`` names, left open."""
     with _lock:
@@ -433,7 +443,7 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         _save(record)
         _changed()
     if state == "confirm" and card(record["id"]) is None:
-        return "Foreman: `%s` was not confirmed in time: nothing was merged." % command
+        return "Foreman: the confirmation `%s` asked for was not given in time, so it merged nothing." % command
     if state == "interrupted":
         return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "
                 "If it writes to GitHub (merge, reject), look at the pull request first; then type it again." % command)
