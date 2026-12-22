@@ -356,6 +356,7 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
     if button:
         arg = button.group(1)
         if choice is None or choice.id != button.group(2):  # never another question's number, nor a list's
+            running.close_card(button.group(2))
             return "Foreman: that question is no longer open, so nothing was changed. Type the command again.", None
     if choice is None:
         return None
@@ -375,11 +376,12 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
         root = _board.pinned(keys)
         if not root or said != _board._pinned_message(root) or not running.take_choice(keys, choice):
             return said, None
+    said = _board._using(root, lambda r: choice.names.get(r) or _one(r))
     # --yes was typed before the repository was known: the confirmation that names it is asked again.
     typed = _YES.sub("", choice.typed).strip()
-    if typed.split()[:1] == ["reject"]:  # it writes on GitHub without asking, and the question may be minutes old
-        return "%s To go on, type `/foreman %s`." % (_board._using(root), _one(typed)), None
-    return _board._using(root), typed
+    if typed.lower().split()[:1] == ["reject"]:  # it writes on GitHub without asking, and the question may be minutes old
+        return "%s To go on, type `/foreman %s`." % (said, _one(typed)), None
+    return said, typed
 
 
 # ─── foreman_check tool ──────────────────────────────────────────────────────

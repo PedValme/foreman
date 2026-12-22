@@ -56,9 +56,10 @@ _ASKING: contextvars.ContextVar = contextvars.ContextVar("foreman_may_ask", defa
 class Choice(str):
     """A command's text that asks the person which repository it is for (``board.ask_repository``)."""
 
-    def __new__(cls, text: str, typed: str, options: list):
+    def __new__(cls, text: str, typed: str, options: list, names: Optional[dict] = None):
         self = super().__new__(cls, text)
         self.typed, self.options, self.asked = typed, options, time.time()
+        self.names = names or {}  # how each is shown where a whole path is not
         self.id = uuid.uuid4().hex[:12]  # its record's, where it has one: the id a button answers with
         return self
 
@@ -95,6 +96,15 @@ def close_choice(keys: tuple) -> None:
             record.update(state="done", delivered=True)
             _save(record)
     _changed()
+
+
+def close_card(run_id: str) -> None:
+    """A button whose question is gone (a reload): its card leaves the screen."""
+    for record in records():
+        if record["id"] == run_id and record.get("state") == "choose":
+            record.update(state="done", delivered=True)
+            _save(record)
+            _changed()
 
 
 def keep_choice(choice: Choice, sessions: list) -> None:

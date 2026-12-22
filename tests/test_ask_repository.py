@@ -133,6 +133,7 @@ class AskRepositoryCase(GitRepoCase):
         running._choices.clear()  # what a reload does
         self.assertIn("no longer open", self.slash(click))
         self.assertIsNone(board.pinned(("key",)))
+        self.assertEqual([r for r in self.shown() if r["state"] == "choose"], [])  # the dead card goes
 
     def test_only_one_of_two_answers_goes_on(self):
         self.host("desktop")
@@ -150,12 +151,14 @@ class AskRepositoryCase(GitRepoCase):
 
     def test_the_answer_never_posts_a_rejection(self):
         self.host("desktop")
-        self.slash("reject 7 bad --yes")
-        seen = []
-        with mock.patch.dict(commands.SUBCOMMANDS, {"reject": (lambda *a: seen.append(a), "")}):
-            out = self.slash("use 1")
-        self.assertIn("type `/foreman reject 7 bad`", out)
-        self.assertEqual((seen, board.pinned(("key",))), ([], os.path.normpath(self.root)))
+        for word in ("reject", "Reject"):  # a phone's keyboard writes a capital
+            with self.subTest(word=word):
+                self.slash(word + " 7 bad --yes", word)
+                seen = []
+                with mock.patch.dict(commands.SUBCOMMANDS, {"reject": (lambda *a: seen.append(a), "")}):
+                    out = self.slash("use 1", word)
+                self.assertIn("type `/foreman %s 7 bad`" % word, out)
+                self.assertEqual((seen, board.pinned((word,))), ([], os.path.normpath(self.root)))
 
     def test_a_bare_use_shows_the_open_question(self):
         self.host("desktop")
@@ -179,7 +182,19 @@ class AskRepositoryCase(GitRepoCase):
         self.host(pick=None)
         out = commands.handle_slash("status", session_key="key", platform="telegram")
         self.assertIn("/other", out)
+        out += commands.handle_slash("use 2", session_key="key", platform="telegram").split("\n")[0]
+        self.assertIn("using ", out)
         self.assertNotIn(self.tmp, out)
+
+    def test_nor_two_that_read_alike(self):
+        roots = [os.path.join(self.tmp, *p) for p in (("one", "src", "app"), ("two", "src", "app"), ("x", "lib"))]
+        self.offered = [(r, "recent") for r in roots]
+        choices = []
+        self.host()
+        board._CTX.ask_choice = lambda question, given: choices.extend(given)
+        commands.handle_slash("status", session_key="key", platform="telegram")
+        self.assertEqual([c["label"] for c in choices], ["one/src/app", "two/src/app", "lib"])
+        self.assertNotIn(self.tmp, str([c["description"] for c in choices]))
 
     def test_the_newest_question_of_a_chat_is_the_one_open(self):
         self.host("desktop")
