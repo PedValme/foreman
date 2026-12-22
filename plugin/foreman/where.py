@@ -185,7 +185,10 @@ def run(typed: str, work: Callable[[], str], platform: Optional[str] = None) -> 
 def _line(root: str, how: Optional[str], platform: Optional[str], out: str) -> str:
     """The line that says it, or "" when the chat is in that very repository or ``out`` names it."""
     from . import board
-    here = repository(_folder_here(platform))
+    at = _folder_here(platform)
+    if at and not board._probe_all([at])[at][0]:  # a share that went away: the reply does not wait for it
+        return ""
+    here = repository(at)
     if here and board._same_place(here) == board._same_place(root):
         return ""
     told, slug = _described(root, how)

@@ -264,7 +264,8 @@ def act(params: Any, sid: str) -> dict:
     at = params["path"] if action in ("allow", "deny") else None if action in ("set", "notify_test") else \
         cwd if params.get("repo") is None and params.get("id") is None else None
     command = ("Setting: " if action == "set" else "/foreman ") + typed  # a setting has no command to type
-    return {"id": running.start(work, typed.split(None, 1)[0], command, sessions, board._CTX, at)}
+    return {"id": running.start(work, typed.split(None, 1)[0], command, sessions, board._CTX, at,
+                                setting=action == "set")}
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:

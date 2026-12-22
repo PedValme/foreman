@@ -105,6 +105,12 @@ class Replies(BoardCase):
             line = where._line(self.root, board.PINNED, "telegram", "")
         self.assertEqual((line.count("\n"), "\x1b" in line, "\u202e" in line), (0, False, False))
 
+    def test_a_folder_that_does_not_answer_is_not_waited_for(self):
+        real = board._probe_all
+        with mock.patch.object(board, "_probe_all", lambda paths: dict(real(paths), **{p: (False, None) for p in paths if p == self.other})), \
+                mock.patch.object(where, "repository", side_effect=AssertionError("asked")):
+            self.assertTrue(self.slash("verdict 7").startswith("Foreman verdict for PR #7"))
+
     def test_a_reply_is_never_lost_for_it(self):
         with mock.patch.object(where, "_line", side_effect=RuntimeError("boom")), self.assertLogs("foreman", "WARNING"):
             self.assertTrue(self.slash("verdict 7").startswith("Foreman verdict for PR #7"))

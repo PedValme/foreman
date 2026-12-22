@@ -1428,6 +1428,9 @@ function learnChat(stored, live, where) {
   $chats.set(chats)
 }
 
+// The marked findings that wait for the person's yes or no.
+const asksOf = state => listOf(state.snapshot && state.snapshot.asks).filter(a => str(a.id))
+
 function ChatBadge({ store, sessionId }) {
   const state = useValue(store)
   const chat = useValue($chats)[sessionId]
@@ -1435,7 +1438,8 @@ function ChatBadge({ store, sessionId }) {
   const own = [sessionId, chat && chat.live].filter(Boolean)
   const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => own.includes(s)))
   const items = chat && state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items.filter(i => i && (chat.ids.includes(i.id) || str(i.root) === chat.path)) : []
-  const waits = sortItems(items).filter(r => r.group === 'owner').length + runs.filter(r => r.state === 'choose' || r.state === 'confirm').length
+  const waits = sortItems(items).filter(r => r.group === 'owner').length + runs.filter(r => r.state === 'choose' || r.state === 'confirm').length +
+    (chat ? asksOf(state).filter(a => str(a.root) === chat.path).length : 0)
   if (waits) {
     const words = `Foreman: ${waits} ${waits === 1 ? 'waits' : 'wait'} for you${chat ? ` in ${chat.name}` : ''}`
     return h('span', { className: 'fm-badge', title: words, role: 'img', 'aria-label': words }, String(waits))
@@ -1449,7 +1453,8 @@ const $notices = atom(false) // off until the person turns it on, on this comput
 
 const waitingIds = state => (state.snapshot
   ? [...sortItems(Array.isArray(state.snapshot.items) ? state.snapshot.items : []).filter(r => r.group === 'owner').map(r => r.item.id),
-    ...runsOf(state).filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).map(r => r.id)] : null)
+    ...runsOf(state).filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).map(r => r.id),
+    ...asksOf(state).map(a => str(a.id))] : null)
 
 // One notice when something new waits. It names nothing: it may show on a locked screen. Hermes shows it only while the
 // person is away from it, and only if its own setting for plugins' notices is on.
@@ -1460,7 +1465,7 @@ function watchNotices(ctx, store) {
     if (!now) return
     const news = known ? now.filter(id => !known.includes(id)).length : 0
     known = now
-    if (!news || !$notices.get()) return
+    if (!news || ctx.storage.get('notices', false) !== true) return // asked again: another window may have turned them off
     safe(() => ctx.os.notify({ title: 'Foreman', body: news === 1 ? 'Something waits for your decision.' : `${news} things wait for your decision.`,
       onActivate: () => { $open.set(null); $view.set('you'); reveal(ctx) } }), null)
   }
@@ -1474,6 +1479,7 @@ function watchNotices(ctx, store) {
 const canOpenSettings = ctx => typeof ctx.registerSettingsPage === 'function' && typeof host.navigate === 'function' && typeof sdk.pluginSettingsHref === 'function'
 const openSettings = () => void safe(() => host.navigate(sdk.pluginSettingsHref(ID)), null)
 
+const LOST_MS = 20000
 const LEVELS = [['merge', 'Before a merge'], ['finish', 'Every turn'], ['off', 'By hand']]
 
 // Hermes's own settings row where this desktop has it, so the page lines up with the others.
@@ -1494,8 +1500,14 @@ function SettingsPage({ ctx, store }) {
   const notices = useValue($notices)
   const [last, setLast] = useState('')
   const run = last && runsOf(state).find(r => r.id === last)
-  const working = Boolean(last) && (!run || run.state === 'running')
-  const done = run && run.state !== 'running' ? run.headline : ''
+  const [lost, setLost] = useState('')
+  const working = Boolean(last) && last !== lost && (!run || run.state === 'running')
+  const done = run && run.state !== 'running' ? run.headline : last && last === lost ? 'Foreman did not say how it went. What you see is what is saved now.' : ''
+  useEffect(() => { // its record may never come: the gateway restarted, or the chat on screen is another profile's
+    if (!last) return undefined
+    const t = setTimeout(() => { setLost(last); read.again() }, LOST_MS)
+    return () => clearTimeout(t)
+  }, [last])
   useEffect(() => { if (done) { read.again(); markSeen(last) } }, [done]) // it is read here
   const local = h(Row, { key: 'here', title: 'Notify me on this computer',
     description: 'A system notice when something waits for your decision and you are not looking at Hermes. It never names the repository. Hermes’s own setting for plugin notices has to be on too.',
@@ -1506,34 +1518,43 @@ function SettingsPage({ ctx, store }) {
       sid ? h(Note, { read: read.data && !read.data.problem ? { ...read, failed: true, why: 'This Foreman does not have a settings page yet: update it.' } : read, what: 'its settings' })
         : h('p', { className: 'fm-note' }, 'Open a chat to see the settings of its profile.'))
   }
-  const off = !d.can_save || working
-  const start = async (command, act) => { const id = await perform(ctx, { form: true, quiet: true, command, act }, sid); if (id) setLast(id) }
+  const fixed = !d.can_save || read.failed === true // what is shown may not be what is saved
+  const off = fixed || working
+  const profile = str(hostState('profile').get())
+  const start = async (command, act) => {
+    if (working) return
+    const id = await perform(ctx, { form: true, quiet: true, command, act }, sid)
+    if (id) setLast(id)
+  }
   const set = (key, value) => start(`the change of ${key}`, { action: 'set', key, value })
   const b = d.max_bounces
   const who = d.reviewer
   const n = d.notify
   const reviewer = !who.name ? 'There is none now.' : `Now: ${who.name}${who.same_model === true ? ', the same model that writes the code: another one finds more' : who.same_model === false ? ', not the one that writes the code' : ''}.`
   return h('div', { className: 'fm fm-page' },
-    h('p', { className: 'fm-note' }, 'These are the settings of the profile of the chat you have open.'),
+    h('p', { className: 'fm-note' }, `These are the settings of the profile of the chat you have open${profile ? `: ${profile}` : ''}.`),
+    read.failed ? h(Note, { read, what: 'its settings' }) : null,
     h(Row, { title: 'When a second model reviews', description: 'Each review spends tokens of the reviewer. The same change is not paid twice.',
-      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'When a second model reviews' }, LEVELS.map(([id, label]) => h(Button, { key: id, size: 'sm', disabled: off,
+      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'When a second model reviews' }, LEVELS.map(([id, label]) => h(Button, { key: id, size: 'sm', ...hold(off, fixed),
         variant: d.auto_review.value === id ? 'default' : 'outline', 'aria-pressed': d.auto_review.value === id, onClick: () => { if (d.auto_review.value !== id) void set('auto_review', id) } }, label))) }),
     h(Row, { title: 'Times a change goes back to the agent', description: `With a review every turn: how many times before it is handed to you.${b.hermes && b.used < b.value ? ` Hermes stops at ${b.hermes}, so that is what counts.` : ''}`,
       action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Times a change goes back to the agent' },
-        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', disabled: off || b.value <= b.min, onClick: () => void set('max_bounces', Math.min(b.value - 1, b.max)) }, '−'),
+        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
-        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', disabled: off || b.value >= b.max, onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
+        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
     h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), 'Choose it with Hermes’s other models: Settings → Models → Auxiliary → Foreman review.'].join(' ') }),
     local,
     h(Row, { title: 'Notify me on my phone', description: [n.valid ? `A message from your Hermes bot to ${n.destination} when a pull request waits for you, is merged or is rejected.`
       : 'A message from your Hermes bot. First say where: type /foreman notify on telegram in a chat, or fill in “Notify where” in this plugin’s agent settings.',
     n.last ? `Last one: ${n.last.sent ? 'sent' : `not sent (${str(n.last.why_not)})`}, ${agoSeconds(n.last.age)}.` : ''].filter(Boolean).join(' '),
     action: h('div', { className: 'fm-actions' },
-      n.valid ? h(Button, { size: 'sm', variant: 'outline', disabled: working, onClick: () => void start('the test notice', { action: 'notify_test' }) }, 'Send a test') : null,
-      h(Toggle, { label: 'Notify me on my phone', checked: n.on === true, disabled: off || (!n.valid && !n.on), onChange: on => void set('notify', on ? 'on' : 'off') })) }),
+      n.valid ? h(Button, { size: 'sm', variant: 'outline', ...hold(working, false), onClick: () => void start('the test notice', { action: 'notify_test' }) }, 'Send a test') : null,
+      h(Toggle, { label: 'Notify me on my phone', checked: n.on === true, disabled: fixed || (!n.valid && !n.on), onChange: on => void set('notify', on ? 'on' : 'off') })) }),
     h('p', { className: 'fm-note', role: 'status' }, working ? 'Working…' : done || (d.can_save ? '' : 'This Hermes cannot save a plugin’s settings from here: use its own form, in this plugin’s agent settings.')))
 }
 
+// While it works a button only looks off: one that is disabled loses the keyboard's focus, and it is pressed again.
+const hold = (off, disabled) => ({ disabled, 'aria-disabled': off || undefined, className: off && !disabled ? 'fm-held' : undefined })
 const listOfText = v => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
 const agoSeconds = s => ago(new Date(Date.now() - (Number.isFinite(s) ? s : 0) * 1000).toISOString(), Date.now()) || 'just now'
 
@@ -1750,6 +1771,7 @@ const CSS = `
 .fm-part .fm-run-output{margin:0}
 .fm-guide{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;text-align:left;font-size:12px;color:var(--ui-text-secondary)}
 .fm-page{height:auto;gap:4px}
+.fm-held{opacity:.55}
 .fm-set{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-top:1px solid var(--ui-stroke-tertiary)}
 .fm-set>:first-child{flex:1 1 260px;min-width:0}
 .fm-set-title{margin:0 0 2px;font-size:13px;font-weight:500;color:var(--ui-text-primary)}

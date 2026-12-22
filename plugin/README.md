@@ -402,7 +402,7 @@ of the chat you have open; the reviewer's model and where notices go stay in Her
 computer** is off until you turn it on, for that computer only: one system notice when something new waits for your
 decision while you are not looking at Hermes, without naming the repository. In the chat list, a number says how many
 decisions wait in the repository of that chat, and a dot that Foreman is working there; a chat you have not opened since
-Foreman was installed shows nothing.
+Foreman was installed shows nothing, and one that Hermes compacted may stop showing it.
 
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
 `/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which

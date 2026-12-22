@@ -9,7 +9,7 @@ import unittest
 
 import test_act
 from test_notify import NotifyCtx
-from foreman import act, board, commands, gate, grants, notify, pipeline, read, review, running
+from foreman import act, board, commands, gate, grants, notify, panel_api, pipeline, read, review, running
 
 SID = test_act.SID
 CONFIG = {"model": {"provider": "acme", "default": "writer-1"},
@@ -155,7 +155,7 @@ class Reading(SettingsCase):
 class Changing(SettingsCase):
     def test_each_setting_is_saved_and_read_back_at_once(self):
         record = self.set("auto_review", "finish")
-        self.assertEqual((record["command"], record["state"], record["delivered"]), ("Setting: auto_review finish", "done", False))
+        self.assertEqual((record["command"], record["state"], record["delivered"]), ("Setting: auto_review finish", "done", True))
         self.assertTrue(record["text"].startswith("Foreman: automatic review is now `finish`"))
         self.assertEqual(self.ask()["auto_review"]["value"], "finish")
         self.assertEqual(self.set("max_bounces", 2)["text"], "Foreman: a change now goes back to the agent at most 2 times.")
@@ -198,6 +198,15 @@ class Changing(SettingsCase):
                 self.assertLogs("foreman", "WARNING"):
             self.assertEqual(self.set("auto_review", "off")["text"],
                              "Foreman: cannot save it: PermissionError: managed install")
+
+    def test_a_change_is_never_news_nor_the_last_result(self):
+        self.click("verdict", number=7, repo="acme/widgets")
+        for value in range(1, 11):
+            self.set("max_bounces", value)
+        shown = panel_api.read_commands(running._dir())
+        self.assertIn("/foreman verdict 7", [c["command"].split(" --repo")[0] for c in shown if not c["read"]])
+        self.assertEqual([c for c in shown if c["command"].startswith("Setting") and not c["read"]], [])
+        self.assertIn("/foreman verdict 7", running.cmd_result("", (test_act.SID,)).splitlines()[0])
 
     def test_a_setting_leaves_the_open_question_alone(self):
         running.keep_choice(running.Choice("which?", "merge 7", [self.root]), [test_act.KEYS[0], SID])

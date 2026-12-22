@@ -768,12 +768,16 @@ async function settingsBadgesAndNotices() {
   press('Every turn').click()
   await sleep(50)
   check('settings: one key and its value', lastDid().action === 'set' && lastDid().key === 'auto_review' && lastDid().value === 'finish', JSON.stringify(lastDid()))
-  check('settings: one change at a time', press('By hand').disabled && press('One more').disabled)
+  check('settings: one change at a time', press('By hand').getAttribute('aria-disabled') === 'true' && !press('One more').disabled)
+  const before = kinds('did').length
+  press('One more').click()
+  await sleep(50)
+  check('settings: and none is started meanwhile', kinds('did').length === before)
   answer = Object.assign({}, settings, { auto_review: { value: 'finish', choices: [] } })
   const ran = headline => [{ id: 'abcdefabcdef', command: 'Setting: x', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: false }]
   snapshot = Object.assign(snap([]), { commands: ran('Foreman: automatic review is now `finish`: x.') })
   await again()
-  check('settings: shows what was saved', press('Every turn').getAttribute('aria-pressed') === 'true' && page.textContent.includes('is now `finish`') && !press('One more').disabled, page.textContent)
+  check('settings: shows what was saved', press('Every turn').getAttribute('aria-pressed') === 'true' && page.textContent.includes('is now `finish`') && !press('One more').hasAttribute('aria-disabled'), page.textContent)
   check('settings: and it is not news in the pane', !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
   const phone = page.querySelector('input[aria-label="Notify me on my phone"]')
   check('settings: no phone notice without a place', phone.disabled && !press('Send a test') && page.textContent.includes('First say where'), page.textContent)
@@ -787,6 +791,13 @@ async function settingsBadgesAndNotices() {
   check('settings: never a command in its place', kinds('sent').length === 0 && kinds('draft').length === 0 && toasts().includes('did not start'), JSON.stringify(S.preview.chat.get()))
   delete S.preview.act
 
+  answer = settings
+  await again()
+  S.preview.read = p => { throw new Error('gone') }
+  await again()
+  check('settings: an old answer cannot be changed', press('Every turn').disabled && page.textContent.includes('Try again'), page.textContent)
+  S.preview.read = p => (p.what === 'settings' ? answer : { what: p.what, problem: null, allows: [], changes: [] })
+
   const strip = m.env.contributions.find(c => c.area === 'composer.top')
   await draw(strip.render())
   const Row = m.env.contributions.find(c => c.area === 'sessionRow.trailing').data.render
@@ -796,6 +807,9 @@ async function settingsBadgesAndNotices() {
   snapshot = snap([ready(6)])
   await again()
   check('badge: what waits, in its chat only', mine.textContent === '1' && other.textContent === '', `${mine.textContent}|${other.textContent}`)
+  snapshot = Object.assign(snap([ready(6)]), { asks: [{ id: 'aa:bb', root: '/w/app' }, { id: 'cc:dd', root: '/w/other' }] })
+  await again()
+  check('badge: with what asks for an OK there', mine.textContent === '2', mine.textContent)
   check('badge: remembered for the next time', (m.env.ctx.storage.get('chats', {})['chat-1'] || {}).path === '/w/app', JSON.stringify(m.env.ctx.storage.get('chats', {})))
   snapshot = Object.assign(snap([]), { commands: [{ id: 'abcdef012345', command: '/foreman review', sessions: ['key', 'chat-1'], state: 'running', elapsed: 1, headline: '', read: false }] })
   await again()
@@ -812,7 +826,14 @@ async function settingsBadgesAndNotices() {
   snapshot = snap([ready(6), ready(7)])
   await again()
   await again()
-  const said = S.preview.noticed
+  const said = S.preview.noticed.slice()
+  snapshot = Object.assign(snap([ready(6), ready(7)]), { asks: [{ id: 'aa:bb', root: '/w/app' }] })
+  await again()
+  check('notices: for a finding that asks for an OK too', S.preview.noticed.length === 2, JSON.stringify(S.preview.noticed))
+  m.env.ctx.storage.set('notices', false) // another window
+  snapshot = snap([ready(6), ready(7), ready(8)])
+  await again()
+  check('notices: turned off in another window', S.preview.noticed.length === 2)
   check('notices: once, and it names nothing', said.length === 1 && said[0].body === 'Something waits for your decision.' && !JSON.stringify(said).includes('acme'), JSON.stringify(said))
   page.querySelector('input[aria-label="Notify me on this computer"]').click()
   S.preview.paneVisible.set(true)
