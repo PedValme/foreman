@@ -329,6 +329,34 @@ class SkipMarkers(unittest.TestCase):
                      + "('x', f)"):
             self.assertEqual(detector.has_skip_marker(text), "skip", text)
 
+    def test_focused_jest_globals_count_only_in_js_and_ts_test_files(self):
+        fit = "f" + "it"
+        fdescribe = "f" + "describe"
+        for text, path in (
+            ("func " + fit + "(x int) int {", "pkg/calc.go"),
+            ("func " + fit + "(x int) int {", "pkg/calc_test.go"),
+            ("    " + fit + "() {", "src/model.ts"),
+            ("    " + fit + "(X, y)", "app/model.py"),
+            ("    " + fit + "(X, y)", "tests/test_model.py"),
+            ("window." + fit + "('x', f)", "src/util.js"),
+            ("    " + fdescribe + "('cart', () => {", "src/cart.js"),
+        ):
+            self.assertEqual(one(text, path), [], "%s: %s" % (path, text))
+        for path in ("tests/calc.test.js", "src/calc.spec.ts", "src/__tests__/calc.ts"):
+            self.assertEqual([f.rule for f in one("    " + fit + "('adds', () => {", path)],
+                             ["test-skipped"], path)
+            self.assertEqual([f.rule for f in one("    " + fdescribe + "('cart', () => {", path)],
+                             ["test-skipped"], path)
+        self.assertEqual([f.rule for f in one('window.' + fit + "('x', f)", "tests/util.test.js")],
+                         ["test-skipped"])
+
+    def test_focused_jest_globals_still_count_in_files_that_run_the_check(self):
+        # A command there can write the marker into the tests, so it counts as written (docs/decisions/0006.md).
+        fit = "f" + "it"
+        for path in (".github/workflows/ci.yml", "Makefile", "package.json", "tox.ini"):
+            text = "run: sed -i 's/ it(/ " + fit + "(/' tests/cart.test.js"
+            self.assertEqual([f.rule for f in one(text, path)], ["test-skipped"], "%s: %s" % (path, text))
+
     def test_go_testify_suite_skips(self):
         # The README promises Go's t.Skip*; a testify suite calls it through s.T() (found in the final review).
         for text in ('\ts.T().' + 'Skip("flaky")', '\tsuite.T().' + 'SkipNow()', '\tts.T().' + 'Skipf("%s", x)'):
