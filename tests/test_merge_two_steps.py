@@ -2,6 +2,8 @@
 is what is merged, or nothing."""
 import json
 import os
+import threading
+import time
 import unittest
 
 from test_board import BoardCase, FakeCtx, KEYS, clean_diff, diff_adding_skip, pr_item, pr_view
@@ -351,6 +353,60 @@ class TwoSteps(MergeCase):
         board._CTX.kinds = ["mobile", "desktop"]
         self.slash("merge 7")
         self.assertEqual((board._CTX.asked, len(self.cards()), self.merges()), ([], 1, []))
+
+    def test_a_phone_is_told_that_a_slow_command_works(self):
+        class Phone(FakeCtx):
+            kind = "mobile"
+
+            def session_viewers(self):
+                return [{"kind": self.kind}]
+
+            def post_message(self, text):
+                posted.append(text)
+                told.set()
+        posted, told, real = [], threading.Event(), board.pr_verdict
+
+        def slow(*args):
+            told.wait(wait)
+            return real(*args)
+        seconds, running.PHONE_SECONDS, board.pr_verdict = running.PHONE_SECONDS, 0.05, slow
+        try:
+            wait = 30
+            board.bind(Phone(choice="merge"))
+            self.assertIn("merged PR #7", self.slash("merge 7"))
+            self.assertEqual(len(posted), 1)
+            self.assertIn("`/foreman merge 7` is working", posted[0])
+            wait = 0.5  # nobody is told in a terminal
+            told.clear()
+            board.bind(Phone(choice="merge"))
+            board._CTX.kind = "tui"
+            self.slash("merge 7")
+            self.assertEqual(len(posted), 1)
+        finally:
+            running.PHONE_SECONDS, board.pr_verdict = seconds, real
+
+    def test_a_question_comes_instead_of_the_notice(self):
+        posted = []
+
+        class Phone(FakeCtx):
+            def session_viewers(self):
+                return [{"kind": "mobile"}]
+
+            def post_message(self, text):
+                posted.append(text)
+
+            def ask_choice(self, question, choices):
+                time.sleep(3)  # the person thinks for longer than the notice waits
+                return super().ask_choice(question, choices)
+        board.bind(Phone(choice="cancel"))
+        seconds, running.PHONE_SECONDS = running.PHONE_SECONDS, 2.5
+        real, board.pr_verdict = board.pr_verdict, lambda *a: dict(verdict)
+        verdict = real(self.root, 7)
+        try:
+            self.assertIn("cancelled", self.slash("merge 7"))
+        finally:
+            running.PHONE_SECONDS, board.pr_verdict = seconds, real
+        self.assertEqual(posted, [])
 
     def test_a_terminal_still_asks_in_place(self):
         board.bind(FakeCtx(choice="merge"))

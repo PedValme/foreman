@@ -656,7 +656,10 @@ def _asker():
     that a Desktop window is waiting for (``running.may_ask``)."""
     from . import running
     ask = getattr(_CTX, "ask_choice", None)
-    return ask if callable(ask) and running.may_ask() else None
+    if not callable(ask) or not running.may_ask():
+        return None
+    running.asking()
+    return ask
 
 
 MAX_OFFERED = 9

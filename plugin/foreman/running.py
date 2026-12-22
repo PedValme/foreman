@@ -192,6 +192,52 @@ def in_window(ctx: Any, platform: Optional[str]) -> bool:
         return False
 
 
+# ─── On the phone ────────────────────────────────────────────────────────────
+
+PHONE_SECONDS = 3.0  # a command there that takes longer says that it is working: the app shows nothing meanwhile
+_NOTICE: contextvars.ContextVar = contextvars.ContextVar("foreman_notice", default=None)
+
+
+def _on_phone(ctx: Any, platform: Optional[str]) -> bool:
+    if platform != "local" or not callable(getattr(ctx, "session_viewers", None)):
+        return False
+    try:
+        return any(isinstance(v, dict) and v.get("kind") == "mobile" for v in ctx.session_viewers() or [])
+    except Exception:
+        logger.debug("foreman: cannot read the session's viewers", exc_info=True)
+        return False
+
+
+def in_place(work: Callable[[], str], command: str, ctx: Any, platform: Optional[str]) -> str:
+    """``work`` in the call itself. On the phone, a notice when it takes a while, unless it asks or answers first."""
+    post = getattr(ctx, "post_message", None)
+    if not callable(post) or not _on_phone(ctx, platform):
+        return work()
+
+    def say() -> None:
+        try:
+            post("Foreman: `%s` is working. A review can take a minute or two; its question or its answer comes here."
+                 % detector.one_line(command, 160))
+        except Exception:
+            logger.warning("foreman: cannot say that a command is working", exc_info=True)
+    timer = threading.Timer(PHONE_SECONDS, contextvars.copy_context().run, args=(say,))
+    timer.daemon = True
+    token = _NOTICE.set(timer)
+    timer.start()
+    try:
+        return work()
+    finally:
+        timer.cancel()
+        _NOTICE.reset(token)
+
+
+def asking() -> None:
+    """The command is about to ask: the question is the news, not that it works."""
+    timer = _NOTICE.get()
+    if timer is not None:
+        timer.cancel()
+
+
 # ─── Records ─────────────────────────────────────────────────────────────────
 
 def _dir() -> str:
