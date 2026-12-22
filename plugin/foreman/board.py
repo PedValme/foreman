@@ -85,6 +85,9 @@ def host_label() -> str:
 
 # Tests replace this with a fake: fn(args: list, cwd: str, timeout: float) -> (returncode, stdout, stderr).
 GH_RUNNER: Optional[Callable] = None
+# What gh said for one question of the pane (``read``): a dict it fills, so its answer can be worked out again without
+# asking GitHub again. Unset for a command, which always asks.
+REPLIES: contextvars.ContextVar = contextvars.ContextVar("foreman_gh_replies", default=None)
 
 
 class GhError(Exception):
@@ -121,6 +124,21 @@ def _classify(message: str, args: list) -> GhError:
 
 
 def gh(args: list, cwd: str, timeout: float = GH_TIMEOUT) -> str:
+    replies, key = REPLIES.get(), tuple(args)
+    if replies is None:
+        return _ask_gh(args, cwd, timeout)
+    if key not in replies:
+        try:
+            replies[key] = _ask_gh(args, cwd, timeout)
+        except GhError as e:
+            replies[key] = e
+    said = replies[key]
+    if isinstance(said, GhError):
+        raise GhError(said.reason, said.missing)
+    return said
+
+
+def _ask_gh(args: list, cwd: str, timeout: float) -> str:
     runner = GH_RUNNER or _default_runner
     try:
         rc, out, err = runner(list(args), cwd, timeout)
@@ -790,7 +808,7 @@ def snapshot(root: str) -> dict:
     }
     results, errors = {}, []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {name: pool.submit(gh_json, args, root) for name, args in calls.items()}
+        futures = {name: pool.submit(contextvars.copy_context().run, gh_json, args, root) for name, args in calls.items()}
         for name, fut in futures.items():
             try:
                 results[name] = fut.result()
@@ -1338,7 +1356,7 @@ def open_pr_of(root: str, branch: str) -> tuple:
     if reason:
         return None, "GitHub: %s." % reason
     try:
-        found = gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS + ",isCrossRepository"], root)
+        found = gh_json(["pr", "list", "--head", branch, "--state", "open", "--json", PR_FIELDS + ",baseRefName,isCrossRepository"], root)
     except GhError as e:
         return None, "GitHub: %s." % e.reason
     pr = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else None
