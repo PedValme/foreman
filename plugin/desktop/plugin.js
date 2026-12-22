@@ -743,10 +743,10 @@ function Panel({ ctx, store, refresh, wide = false }) {
     for (const r of runs.filter(settled)) {
       if ($seen.get().includes(r.id)) continue // read already, or said by the other view
       markSeen(r.id)
-      if (DECIDED.test(r.headline)) notify(r.headline)
+      if (DECIDED.test(r.headline)) notify(capital(r.headline.replace(/^Foreman: /, ''))) // the notice is titled Foreman
     }
   }, [state, quiet])
-  const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running')))
+  const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running' && !r.command.startsWith('/foreman verdict')))) // a check may take a while: that it works is seen
   const fresh = all.filter(r => !r.read)
   const held = useValue($reading)
   const view = useValue($view)
