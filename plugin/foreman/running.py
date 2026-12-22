@@ -462,7 +462,7 @@ def _took(seconds: float) -> str:
 
 
 PANEL_OFF = ("Foreman's panel is off in this Desktop. Keep it on to see what every command is doing, and its result, while "
-             "you work on something else: Capabilities → Plugins → Foreman → Desktop.")
+             "you work on something else: Hermes Market → Installed → Foreman (classic layout: Capabilities → Plugins, Desktop).")
 
 
 def panel_on() -> bool:

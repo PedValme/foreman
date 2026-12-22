@@ -87,12 +87,12 @@ board shows local branches only.
   needs no extra permission. The optional `reviewer_model` setting overrides it; that one needs the
   `llm.model_override` capability (and `llm.provider_override` for another provider), which Hermes asks for only when
   you run `hermes plugins enable foreman` in an interactive terminal.
-- **Turning it off** (Capabilities → Plugins, or `hermes plugins disable foreman`) takes effect at once: Foreman
+- **Turning it off** (Hermes Market → Installed, or `hermes plugins disable foreman`) takes effect at once: Foreman
   reads the switch on every command it watches and then blocks nothing and runs no review. A running Hermes gateway
   keeps a turned-off plugin's `/foreman` command listed until it restarts; meanwhile it answers that Foreman is off.
 - **Desktop panel: keep it on.** It is where you see what every command is doing, and its result, while you work on
   something else. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
-  terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
+  terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Hermes Market → Installed** and switch **Foreman** on. In the classic layout, open **Capabilities → Plugins**, find **Foreman** and switch on its
   **Desktop** column (click **Rescan** if the row does not show it). The
   **Foreman** pane joins the right side as a tab; click the status-bar chip **Foreman · …** (or **Ctrl/⌘ K → Foreman:
   show the line**) to bring it forward. If the pane does not appear, reload the app and switch the **Desktop** column

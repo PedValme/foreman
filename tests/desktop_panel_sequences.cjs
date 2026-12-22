@@ -715,6 +715,21 @@ async function readsAndWalks() {
   commands = pick('Foreman: pinned /w/shop for this session.')
   await again()
   check('menu: one that went well is not news', !m.text().includes('Foreman: pinned') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  // What is seen where it was pressed: said once, and not left in the way of the next thing.
+  answers.waiting = Object.assign({}, answers.waiting)
+  S.preview.act = () => ({ id: 'abcdefabc001' })
+  await tab('For you')
+  m.buttons('Do not allow')[0].click()
+  await sleep(50)
+  const decided = id => [{ id, command: '/foreman allow --deny bf281514', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline: 'Foreman: you did not allow bf281514 [test-skipped] tests/t.py:2.', output: 'x', read: false }]
+  commands = decided('abcdefabc001')
+  await again()
+  await again()
+  check('decided: said once, not kept as news', toasts().split('you did not allow').length === 2 && !m.text().includes('allow --deny') && !m.chipEl.textContent.includes('to read'), toasts() + m.text().slice(0, 300))
+  commands = decided('abcdefabc002') // typed in the chat, by whoever is in it
+  await again()
+  check('decided: one from elsewhere is news', m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  delete S.preview.act
   commands = []
   target = { path: '/w/shop', name: 'shop', branch: 'main', why: 'pinned', pinned: true }
   asked.length = 0
