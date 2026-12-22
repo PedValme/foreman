@@ -251,6 +251,8 @@ const RUN_WORDS = { choose: 'needs an answer', confirm: 'waits for you', done: '
 const $seen = atom([])
 // What was started from this window's buttons: its result opens by itself in the pane.
 const $started = atom([])
+// What the person opened and has not hidden: it is read, and stays where they are reading it.
+const $reading = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
 
 // A merge to confirm: nothing to press without its number and its whole commit.
@@ -348,6 +350,7 @@ async function perform(ctx, action, sessionId = null) {
   }
   const id = answer && str(answer.id)
   if (!RUN_ID.test(id)) return notify((answer && str(answer.refused)) || `Foreman did not start ${action.command}.`)
+  if (action.quiet) return markSeen(id) // the pane itself shows what it did
   $started.set([...$started.get(), id].slice(-50))
 }
 
@@ -610,7 +613,10 @@ function Card({ ctx, row, now, oneRepo, compact }) {
       h('span', { className: 'fm-repo', title: item.repo || '' }, item.repo || 'local repository'),
       ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null,
       h('span', { key: item.stage, className: 'fm-pill', 'data-tone': tone }, pillText(item, st))),
-    h('h3', { id: titleId, className: 'fm-name', title: titleOf(item) }, titleOf(item)),
+    h('h3', { id: titleId, className: 'fm-name', title: titleOf(item) },
+      ref && str(hostState('focusedSessionId').get()) && typeof host.request === 'function'
+        ? h('button', { type: 'button', className: 'fm-name-open', onClick: () => openChange((item.target || {}).number, (item.target || {}).branch, repoOf(item.repo, item.root)) }, titleOf(item))
+        : titleOf(item)),
     h(Line, { item, st, tone }),
     compact ? null : h('div', { className: 'fm-body' },
       h(Details, { st }),
@@ -713,29 +719,44 @@ function Panel({ ctx, store, refresh }) {
   const ready = state.phase === 'ready'
   const seen = useValue($seen)
   const all = runsOf(state, seen)
-  const runs = [...all.filter(r => !r.read), ...all.filter(r => r.read)]
-  const tally = [['owner', 'waiting for you'], ['blocked', 'blocked'], ['moving', 'on the line'], ['done', 'done']]
-    .filter(([k]) => counts[k]).map(([k, word]) => ({ k, text: `${counts[k]} ${word}` }))
-  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
-    h('header', { className: 'fm-head' },
-      h('div', { className: 'fm-head-row' },
-        h('h1', { className: 'fm-title' }, 'Foreman'),
-        h('p', { className: 'fm-sub' }, 'Gate → Review → Owner → Merge'),
-        state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null),
-      h('ul', { className: 'fm-counts', 'aria-live': 'polite', 'aria-label': ready ? summaryText(counts) || 'Nothing on the line' : 'Loading' },
-        ready ? tally.map(t => h('li', { key: t.k, className: 'fm-count', 'data-tone': t.k === 'done' ? 'merged' : t.k }, t.text)) : null)),
-    h('div', { className: 'fm-scroll' },
-      where ? h(ThisChat, { ctx, state, where, sid: focused }) : null,
-      runs.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
-        h('h2', { className: 'fm-group-label' }, 'Commands'),
-        runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null,
-      body,
-      others.length ? h('section', { className: 'fm-others' },
+  const fresh = all.filter(r => !r.read)
+  const held = useValue($reading)
+  const view = useValue($view)
+  const open = useValue($open)
+  const scope = where && where.target ? where.target.path : ''
+  const waiting = useRead(where ? focused : null, { what: 'waiting' }, scope)
+  const allows = listOf(waiting.data && waiting.data.allows)
+  const asking = fresh.filter(r => r.state === 'choose' || r.state === 'confirm').length
+  const forYou = counts.owner + others.filter(r => r.group === 'owner').length + allows.length + asking
+  const commands = list => (list.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
+    h('h2', { className: 'fm-group-label' }, 'Commands'),
+    list.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null)
+  const chat = where ? h(ThisChat, { ctx, state, where, sid: focused }) : null
+  let shown
+  if (open && focused) shown = h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope })
+  else if (view === 'repository') {
+    shown = h('div', { className: 'fm-view' }, chat,
+      focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
+  } else if (view === 'activity') {
+    shown = h('div', { className: 'fm-view' }, commands([...fresh, ...all.filter(r => r.read)]) || h('p', { className: 'fm-note' }, 'What you ask Foreman today, here or with /foreman in a chat, stays in this list with its result.'))
+  } else {
+    shown = h('div', { className: 'fm-view' }, chat, commands(all.filter(r => !r.read || held.includes(r.id))),
+      allows.length ? h('div', { className: 'fm-list' }, h(Allows, { ctx, list: allows })) : null,
+      body, others.length ? h('section', { className: 'fm-others' },
         h('button', { type: 'button', className: 'fm-group-toggle', 'aria-expanded': othersOpen, onClick: () => setOthersOpen(!othersOpen) },
           h('span', { className: 'fm-caret', 'data-open': othersOpen ? 'true' : 'false', 'aria-hidden': true }, '›'),
           `Other repositories · ${others.length}`,
           others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
-        othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null))
+        othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
+  }
+  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
+    h('header', { className: 'fm-head' },
+      h('div', { className: 'fm-head-row' },
+        h('h1', { className: 'fm-title' }, 'Foreman'),
+        h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
+        state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null),
+      h(Tabs, { ctx, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+    h('div', { className: 'fm-scroll', role: 'tabpanel' }, shown))
 }
 
 // ─── where: the folder a chat is in and the repository Foreman acts on ─────────────────────────────────────────────
@@ -881,12 +902,12 @@ function ThisChat({ ctx, state, where, sid }) {
   return h('section', { className: 'fm-this', 'aria-label': 'This chat' },
     h('h2', { className: 'fm-group-label' }, 'This chat'),
     h('p', { className: 'fm-this-path', title: here.path }, here.path || 'No folder'),
-    !target ? h('p', { className: 'fm-this-line' }, 'No repository here: a command asks you which one. ',
-      h('button', { type: 'button', className: 'fm-run-show', onClick: () => void perform(ctx, { command: '/foreman use', act: { action: 'repositories' } }, sid) }, 'Choose…'))
+    !target ? h('p', { className: 'fm-this-line' }, 'No repository here: a command asks you which one.')
       : where.differs ? h(Differs, { ctx, where, sid })
         : h('p', { className: 'fm-this-line', 'data-ok': 'true', title: target.path }, 'Foreman acts on ', h('b', null, target.name),
           target.branch ? ` · ${target.branch}` : '', target.pinned && !here.repository ? ' (chosen here)' : ''),
-    target ? h('p', { className: 'fm-this-waits' }, h(WaitingWords, { state, where })) : null)
+    target ? h('p', { className: 'fm-this-waits' }, h(WaitingWords, { state, where })) : null,
+    h(RepoMenu, { ctx, sid, label: target ? 'Another repository' : 'Choose…', scope: target ? target.path : '' }))
 }
 
 const lastPart = path => path.split(/[\\/]/).filter(Boolean).pop() || path
@@ -950,7 +971,11 @@ function Run({ ctx, run, at, sessionId, pane }) {
     running ? null : h('span', { className: 'fm-run-text', title: run.headline }, run.headline),
     running ? null : pane
       ? h('button', { type: 'button', className: 'fm-run-show', 'aria-expanded': open,
-        onClick: () => { setOpen(!open); markSeen(run.id) } }, open ? 'Hide' : 'Show')
+        onClick: () => {
+          setOpen(!open)
+          $reading.set(open ? $reading.get().filter(id => id !== run.id) : [...$reading.get(), run.id])
+          markSeen(run.id)
+        } }, open ? 'Hide' : 'Show')
       : h('button', { type: 'button', className: 'fm-run-show', title: read.command,
         onClick: () => void sendCommand(ctx, read, sessionId) }, 'Show in chat'),
     running || pane ? null : h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: 'Dismiss (the pane keeps it)',
@@ -959,6 +984,299 @@ function Run({ ctx, run, at, sessionId, pane }) {
   return h('div', { className: 'fm-run-item' }, row,
     h('pre', { className: 'fm-run-output', tabIndex: 0 }, run.output || 'No output: the command did not finish.'),
     run.cut ? h('p', { className: 'fm-note' }, `Cut here; ${read.command} prints all of it in a chat.`) : null)
+}
+
+// ─── reads: what the pane asks Foreman about (plugin.foreman.read) ────────────────────────────────────────────────
+
+const READ_MS = 60000
+const PENDING_MS = 3000 // Foreman says when an answer lands; this is for a word that got lost
+const MAX_READS = 40
+// What was answered to each question, asked once however many places show it: { data, pending, failed }.
+const $reads = atom({})
+const reading = new Map() // question -> { busy, again, fresh }
+
+function askRead(key, sid, params, fresh) {
+  const r = reading.get(key) || {}
+  reading.set(key, r)
+  if (r.busy) {
+    r.again = true
+    r.fresh = r.fresh || fresh
+    return
+  }
+  r.busy = true
+  ;(async () => {
+    let answer = null
+    try {
+      const ask = asks.get(sid) || {}
+      asks.set(sid, ask)
+      const cwd = await folderOf(sid, ask).catch(() => '')
+      answer = await host.request(`plugin.${ID}.read`, { ...params, session_id: sid, cwd, ...(fresh ? { fresh: true } : {}) }, 8000)
+    } catch {
+      answer = null
+    }
+    const last = ($reads.get()[key] || {}).data || null
+    const ok = answer && typeof answer === 'object' && !answer.off && !answer.refused
+    const next = !ok ? { data: last, pending: false, failed: true, why: (answer && str(answer.refused)) || '' }
+      : answer.pending ? { data: last || (answer.last && typeof answer.last === 'object' ? answer.last : null), pending: true, failed: false }
+        : { data: answer, pending: false, failed: false }
+    const all = { ...$reads.get() }
+    delete all[key] // the newest goes last, so what is cut is what nobody asked for in a while
+    all[key] = next
+    for (const old of Object.keys(all).slice(0, Math.max(0, Object.keys(all).length - MAX_READS))) delete all[old]
+    r.busy = false
+    $reads.set(all)
+    if (r.again) {
+      const again = r.fresh === true
+      r.again = r.fresh = false
+      askRead(key, sid, params, again)
+    }
+  })()
+}
+
+// The answer to a question, asked again when Foreman says that something changed. `scope`: what the answer depends on
+// that the question does not say (the repository the chat acts on).
+function useRead(sid, params, scope = '') {
+  const reads = useValue($reads)
+  const changed = useValue($changed)
+  const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
+  const got = (key && reads[key]) || null
+  const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
+  useEffect(() => {
+    if (key && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
+  }, [key, changed, beat])
+  return { ...(got || { data: null, pending: Boolean(key), failed: false }), again: () => key && askRead(key, sid, params, true) }
+}
+
+const listOf = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [])
+const whole = n => (Number.isInteger(n) && n > 0 ? n : null)
+// How a question names a repository: its folder, which two clones do not share; an action names it owner/name.
+const slugOf = slug => (SAFE_REPO.test(str(slug)) && !str(slug).includes('..') && !str(slug).startsWith('local/') ? str(slug) : undefined)
+const repoOf = (slug, path) => str(path) || slugOf(slug) || null
+const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
+
+// ─── the views ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const VIEWS = [['you', 'For you'], ['repository', 'Repository'], ['activity', 'Activity']]
+const $view = atom('you')
+// The change open inside the pane, or null: { number | branch, repo }.
+const $open = atom(null)
+const openChange = (number, branch, repo) => $open.set(whole(number) ? { number, repo } : { branch: str(branch), repo })
+
+function Tabs({ ctx, counts }) {
+  const view = useValue($view)
+  const tabs = useRef({})
+  const pick = id => {
+    $open.set(null)
+    $view.set(id)
+    safe(() => ctx.storage.set('view', id), null)
+  }
+  const move = e => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+    if (!step) return
+    const next = VIEWS[(VIEWS.findIndex(([id]) => id === view) + step + VIEWS.length) % VIEWS.length][0]
+    pick(next)
+    safe(() => tabs.current[next].focus(), null)
+  }
+  return h('div', { className: 'fm-tabs', role: 'tablist', 'aria-label': 'Foreman', onKeyDown: move },
+    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', ref: el => { tabs.current[id] = el }, className: 'fm-tab', 'aria-selected': view === id,
+      tabIndex: view === id ? 0 : -1, onClick: () => pick(id) }, label, counts[id] ? h('span', { className: 'fm-tab-n' }, String(counts[id])) : null)))
+}
+
+const Pill = ({ tone, children }) => h('span', { className: 'fm-pill', 'data-tone': tone }, children)
+const VERDICT_TONE = { CLEAN: 'merged', BLOCKED: 'blocked', INCOMPLETE: 'bounced', 'NEEDS YOUR OK': 'bounced' }
+const VERDICT_WORD = { CLEAN: 'Clean', BLOCKED: 'Blocked', INCOMPLETE: 'Incomplete', 'NEEDS YOUR OK': 'Needs your OK' }
+const placeOf = r => (r.file ? `${r.file}${whole(r.line) ? ':' + r.line : ''}` : '')
+
+function Note({ read, what }) {
+  if (read.failed) return h('p', { className: 'fm-note', role: 'status' }, read.why || `Foreman did not answer about ${what}.`)
+  if (read.data && read.data.problem && !read.data.verdict && !read.data.branch) return h('p', { className: 'fm-note', role: 'status' }, str(read.data.problem))
+  if (read.pending && !read.data) return h('p', { className: 'fm-note', role: 'status' }, `Reading ${what}…`)
+  return null
+}
+
+// One reason, or one finding of the review: where, what, and how to fix it.
+function Reason({ ctx, tone, label, place, message, why, fix, allow }) {
+  return h('li', { className: 'fm-reason' },
+    h('div', { className: 'fm-meta' }, h('span', { className: 'fm-repo', title: place }, place), h(Pill, { tone }, label)),
+    message && message !== label ? h('p', { className: 'fm-reason-what' }, message) : null,
+    why ? h('p', { className: 'fm-reason-why' }, why) : null,
+    fix ? h('p', { className: 'fm-reason-why' }, h('b', null, 'Fix: '), fix) : null,
+    allow ? h('button', { type: 'button', className: 'fm-run-show', title: 'Puts the command in the chat box: read it and press Enter.',
+      onClick: () => void sendCommand(ctx, { command: `/foreman allow ${allow}`, mode: 'draft' }) }, 'Allow…') : null)
+}
+
+const SAFE_ID = /^[0-9a-f]{8}(:[0-9a-f]{1,20})?$/
+const allowId = id => (SAFE_ID.test(str(id)) ? id : null)
+
+function Reasons({ ctx, reasons, more }) {
+  const list = listOf(reasons)
+  if (!list.length) return null
+  return h('ul', { className: 'fm-reasons' },
+    list.map((r, i) => h(Reason, { key: String(i), ctx, tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
+      fix: str(r.fix), allow: r.marked ? allowId(r.id) : null })),
+    whole(more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${more} more`) : null)
+}
+
+// ── the repository ──
+
+function prState(pr) {
+  if (pr.draft) return ['rejected', 'Draft']
+  if (pr.mergeable === 'CONFLICTING') return ['blocked', 'Conflicts']
+  if (!pr.line || pr.line.stale) return ['rejected', pr.line ? 'New commits' : 'Not checked yet']
+  const item = shapeOf({ stage: pr.line.stage, stages: pr.line.stages, bounces: 0 }, 0)
+  const st = stationsOf(item)
+  return [toneOf(item, groupOf(item, st)), item.stage === 'gate' ? 'At the gate' : item.stage === 'bounced' ? 'Bounced back' : pillText(item, st)]
+}
+
+function RepositoryView({ ctx, sid, scope }) {
+  const read = useRead(sid, { what: 'repository', repo: scope })
+  const d = read.data
+  const branch = d && d.branch && typeof d.branch === 'object' ? d.branch : null
+  if (!branch) return h(Note, { read, what: 'the repository' })
+  const repo = repoOf(d.slug, d.path)
+  const commits = whole(branch.commits)
+  const files = whole(branch.uncommitted)
+  const prs = listOf(d.prs).filter(p => whole(p.number))
+  const issues = listOf(d.issues).filter(i => whole(i.number))
+  return h('div', { className: 'fm-view' },
+    h('section', { className: 'fm-box', 'aria-label': 'Your branch' },
+      h('div', { className: 'fm-meta' },
+        h('span', { className: 'fm-box-title', title: str(branch.name) }, str(branch.name) || 'No branch'),
+        branch.verdict ? h(Pill, { tone: VERDICT_TONE[branch.verdict] || 'rejected' }, VERDICT_WORD[branch.verdict] || str(branch.verdict)) : null),
+      h('p', { className: 'fm-reason-why' }, [commits ? plural(commits, 'commit', 'commits') + (branch.base ? ` over ${str(branch.base)}` : '') : 'No commits of its own',
+        files ? plural(files, 'uncommitted file', 'uncommitted files') : ''].filter(Boolean).join(' · ')),
+      branch.verdict ? null : h('p', { className: 'fm-reason-why' }, str(branch.problem) || 'No verdict.'),
+      h(Reasons, { ctx, reasons: branch.reasons, more: branch.more }),
+      h('div', { className: 'fm-actions' },
+        h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads this branch; it spends model tokens.',
+          onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review' } }, sid) }, 'Review'),
+        h('span', { className: 'fm-hint' }, 'Spends model tokens'))),
+    d.github ? h('p', { className: 'fm-note', role: 'status' }, `Pull requests and issues: ${str(d.github)}.`) : [
+      h('h2', { key: 'p', className: 'fm-group-label' }, `Pull requests · ${prs.length}`),
+      prs.length ? h('ul', { key: 'pl', className: 'fm-rows' }, prs.map(pr => {
+        const [tone, word] = prState(pr)
+        return h('li', { key: String(pr.number) }, h('button', { type: 'button', className: 'fm-row', onClick: () => openChange(pr.number, '', repo) },
+          h('span', { className: 'fm-meta' }, h('span', { className: 'fm-ref', 'data-pr': 'true' }, `#${pr.number}`), h('span', { className: 'fm-row-title', title: str(pr.title) }, str(pr.title)), h(Pill, { tone }, word)),
+          h('span', { className: 'fm-row-sub' }, [str(pr.ci), Array.isArray(pr.closes) && pr.closes.length ? `closes ${pr.closes.map(str).join(', ')}` : ''].filter(Boolean).join(' · '))))
+      })) : h('p', { key: 'pn', className: 'fm-note' }, 'None open.'),
+      h('h2', { key: 'i', className: 'fm-group-label' }, `Issues without a pull request · ${issues.length}`),
+      issues.length ? h('ul', { key: 'il', className: 'fm-rows' }, issues.map(issue => h('li', { key: String(issue.number) },
+        h('button', { type: 'button', className: 'fm-row', title: 'Open in the browser', disabled: !str(issue.url),
+          onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(issue.url), null)).catch(() => null) },
+        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-ref', 'data-pr': 'true' }, `#${issue.number}`), h('span', { className: 'fm-row-title' }, str(issue.title))))))) : null],
+    h(Refresh, { read, at: d.read_at }))
+}
+
+function Refresh({ read, at }) {
+  const now = useNow(30000)
+  return h('p', { className: 'fm-refresh', role: 'status' }, read.failed ? 'Showing the last answer. ' : read.pending ? 'Reading again… ' : `Read ${ago(at, now) || 'just now'} `,
+    h('button', { type: 'button', className: 'fm-run-show', disabled: read.pending, onClick: read.again }, 'Refresh'))
+}
+
+// ── one change ──
+
+function ChangeView({ ctx, sid, open, scope }) {
+  const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
+  const now = useNow(30000)
+  const d = read.data
+  const named = open.number ? `#${open.number}` : open.branch
+  const url = d && str(d.url)
+  const head = h('div', { className: 'fm-crumb' },
+    h('button', { type: 'button', className: 'fm-run-show fm-run-close', 'aria-label': 'Back', onClick: () => $open.set(null) }, '‹ Back'),
+    h('span', { className: 'fm-box-title', title: named }, `${open.repo ? lastPart(open.repo) + ' ' : ''}${named}`),
+    url ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: url,
+      onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'GitHub ↗') : null)
+  if (!d || !('verdict' in d)) return h('div', { className: 'fm-view' }, head, h(Note, { read, what: named }))
+  const line = d.line && typeof d.line === 'object' ? d.line : null
+  const item = shapeOf({ ...(line || { stage: 'gate' }), id: 'open', repo: d.slug, target: { kind: d.number ? 'pr' : 'branch', number: d.number, branch: d.branch, title: d.title, url: d.url } }, 0)
+  const st = stationsOf(item)
+  const tone = toneOf(item, groupOf(item, st))
+  const review = d.review && typeof d.review === 'object' ? d.review : null
+  const findings = review ? listOf(review.findings) : []
+  const live = d.state !== 'MERGED' && d.state !== 'CLOSED'
+  const repo = slugOf(d.slug)
+  // Without a name to give, an action would act on the chat's repository: only when that is this one.
+  const what = !repo && str(d.path) !== scope ? null : whole(d.number) ? { number: d.number } : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
+  const where = repo ? ` --repo ${repo}` : ''
+  const waits = listOf(d.waits).filter(x => x.kind !== 'verdict') // the gate above says that one
+  const mergeable = live && whole(d.number) && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING'
+  const reviewed = review && review.stale === false
+  return h('div', { className: 'fm-view' }, head,
+    h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),
+    h('p', { className: 'fm-this-path' }, `${str(d.branch)}${d.base ? ` → ${str(d.base)}` : ''}`),
+    line ? h(Line, { item, st, tone }) : null,
+    line && line.stale ? h('p', { className: 'fm-note' }, 'The line above is about an earlier commit.') : null,
+    h('section', { className: 'fm-part', 'aria-label': 'Gate' },
+      h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Gate'),
+        d.verdict ? h(Pill, { tone: VERDICT_TONE[d.verdict] || 'rejected' }, VERDICT_WORD[d.verdict] || str(d.verdict)) : h(Pill, { tone: 'rejected' }, 'No verdict')),
+      d.verdict === 'CLEAN' ? h('p', { className: 'fm-reason-why' }, 'No skipped, deleted or moved tests, no change to the check, no secrets.') : null,
+      d.verdict ? null : h('p', { className: 'fm-reason-why' }, str(d.problem) || 'Foreman could not compute one.'),
+      h(Reasons, { ctx, reasons: d.reasons, more: d.more })),
+    h('section', { className: 'fm-part', 'aria-label': 'Review' },
+      h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
+        h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
+          !review ? 'Not reviewed' : review.stale !== false ? 'Of an earlier version' : review.error ? 'Could not run' : str(review.verdict))),
+      review ? h('p', { className: 'fm-reason-why' }, [str(review.model), ago(review.at, now), review.same_model === true ? 'the same model that wrote it' : '', str(review.error)].filter(Boolean).join(' · ')) : null,
+      findings.length ? h('ul', { className: 'fm-reasons' }, findings.map((f, i) => h(Reason, { key: String(i), ctx, tone: str(f.severity) === 'BLOCKING' ? 'blocked' : 'rejected', label: str(f.severity),
+        place: placeOf(f), message: str(f.title), why: str(f.why), fix: str(f.fix) })), whole(review.more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${review.more} more`) : null) : null),
+    whole(d.number) ? h('section', { className: 'fm-part', 'aria-label': 'GitHub' },
+      h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'GitHub'),
+        h(Pill, { tone: !live ? 'merged' : d.draft || d.mergeable !== 'MERGEABLE' ? 'rejected' : 'merged' }, !live ? (d.state === 'MERGED' ? 'Merged' : 'Closed') : d.draft ? 'Draft' : d.mergeable === 'MERGEABLE' ? 'Can be merged' : d.mergeable === 'CONFLICTING' ? 'Conflicts' : 'Not known')),
+      h('p', { className: 'fm-reason-why' }, [str(d.ci), Array.isArray(d.closes) && d.closes.length ? `closes ${d.closes.map(str).join(', ')}` : ''].filter(Boolean).join(' · '))) : null,
+    waits.length ? h('section', { className: 'fm-part', 'aria-label': 'Before it can merge' }, h('span', { className: 'fm-box-title' }, 'Before it can merge'),
+      h('ul', { className: 'fm-waits' }, waits.map((x, i) => h('li', { key: String(i) }, capital(str(x.text)))))) : null,
+    h(Timeline, { events: item.events, now }),
+    live && what ? h('div', { className: 'fm-actions' },
+      mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it and reviews it first; then you confirm the exact commit.',
+        onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo } }, sid) }, `Merge #${d.number}`) : null,
+      whole(d.number) ? h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: add a note and press Enter.',
+        onClick: () => void sendCommand(ctx, { command: `/foreman reject ${d.number}${where}`, mode: 'draft' }) }, 'Reject…') : null,
+      h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
+        onClick: () => void perform(ctx, { command: `/foreman review ${d.number || d.branch}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...what, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
+      reviewed ? 'Review again' : 'Review')) : null,
+    h(Refresh, { read, at: d.read_at }))
+}
+
+// ── what waits for the person: the findings the agent marked, and the changes of other repositories ──
+
+function Allows({ ctx, list, now }) {
+  return list.map(a => h('article', { key: `${str(a.path)}|${str(a.id)}`, className: 'fm-box', 'data-tone': 'bounced' },
+    h('div', { className: 'fm-meta' }, h('span', { className: 'fm-repo' }, str(a.repository)), h(Pill, { tone: 'bounced' }, 'Asks for your OK')),
+    h('p', { className: 'fm-name' }, capital(str(a.label))),
+    h('p', { className: 'fm-this-path' }, placeOf(a)),
+    a.marked_line ? h('pre', { className: 'fm-run-output' }, str(a.marked_line)) : null,
+    h('p', { className: 'fm-reason-why' }, `${str(a.covers)} It lasts 24 hours.`),
+    allowId(a.id) ? h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: read it and press Enter.',
+      onClick: () => void sendCommand(ctx, { command: `/foreman allow ${a.id}`, mode: 'draft' }) }, 'Allow…')) : null))
+}
+
+// ── the repository's menu ──
+
+function RepoMenu({ ctx, sid, label, scope }) {
+  const [open, setOpen] = useState(false)
+  const [typed, setTyped] = useState('')
+  const read = useRead(open ? sid : null, { what: 'repositories' }, scope)
+  const list = listOf(read.data && read.data.repositories)
+  const found = typed.trim().toLowerCase()
+  const shown = found ? list.filter(r => `${str(r.name)} ${str(r.path)}`.toLowerCase().includes(found)) : list
+  const isPath = /^(~|\/|[A-Za-z]:[\\/])/.test(typed.trim())
+  const use = (path, known) => {
+    setOpen(false)
+    setTyped('')
+    void perform(ctx, { command: `/foreman use ${path}`, act: { action: 'use', path }, quiet: known }, sid)
+  }
+  return h('div', { className: 'fm-menu-wrap', onKeyDown: e => { if (e.key === 'Escape') setOpen(false) } },
+    h('button', { type: 'button', className: 'fm-run-show fm-menu-button', 'aria-expanded': open, 'aria-label': 'Choose the repository of this chat', onClick: () => setOpen(!open) },
+      label, h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›')),
+    open ? h('div', { className: 'fm-menu' },
+      h('input', { className: 'fm-input', type: 'text', value: typed, placeholder: 'Search, or paste a path…', 'aria-label': 'Search a repository, or type its path', autoFocus: true, spellCheck: false,
+        onChange: e => setTyped(e.target.value), onKeyDown: e => { if (e.key === 'Enter' && (isPath || shown.length === 1)) use(isPath ? typed.trim() : str(shown[0].path), !isPath) } }),
+      shown.map(r => h('button', { key: str(r.path), type: 'button', className: 'fm-row', 'aria-current': r.current === true ? 'true' : undefined, title: str(r.why), onClick: () => use(str(r.path), true) },
+        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
+        h('span', { className: 'fm-row-sub' }, str(r.path)))),
+      isPath ? h('button', { type: 'button', className: 'fm-row', onClick: () => use(typed.trim(), false) }, h('span', { className: 'fm-row-title' }, `Use ${typed.trim()}`)) : null,
+      !shown.length && !isPath ? (read.data ? h('p', { className: 'fm-note' }, 'None found. Paste its path.') : h(Note, { read, what: 'your repositories' })) : null,
+      h('p', { className: 'fm-note' }, 'It counts for this chat; other chats keep theirs.')) : null)
 }
 
 // Above a chat box (composer.top), for that chat only: tiled chats each get their own.
@@ -1145,6 +1463,45 @@ const CSS = `
 .fm-this-line[data-ok=true]{color:color-mix(in srgb,var(--fm-ok) 82%,var(--ui-text-primary))}
 .fm-this-waits{display:flex;gap:6px}
 .fm-this-waits:empty{display:none}
+.fm-tabs{display:flex;gap:2px;padding:2px;border-radius:6px;background:var(--ui-bg-quaternary)}
+.fm-tab{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;height:26px;padding:0 8px;border:0;border-radius:4px;background:none;font:inherit;font-size:12px;color:var(--ui-text-secondary);white-space:nowrap;cursor:pointer}
+.fm-tab[aria-selected=true]{background:var(--ui-bg-editor);color:var(--ui-text-primary);font-weight:600;box-shadow:0 0 0 1px var(--ui-stroke-tertiary)}
+.fm-tab-n{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--fm-act)}
+.fm-tab:focus-visible,.fm-row:focus-visible,.fm-name-open:focus-visible,.fm-input:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
+.fm-view{display:flex;flex-direction:column;gap:8px;padding-top:6px}
+.fm-box{--fm-tone:var(--ui-text-tertiary);display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--ui-stroke-tertiary);border-radius:8px;background:var(--ui-bg-quinary)}
+.fm-box p,.fm-part p{margin:0}
+.fm-box .fm-run-output{margin:0}
+.fm-box-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:600;color:var(--ui-text-primary)}
+.fm-part{display:flex;flex-direction:column;gap:6px;padding-top:10px;border-top:1px solid var(--ui-stroke-tertiary)}
+.fm-crumb{display:flex;align-items:center;gap:6px;min-width:0}
+.fm-crumb .fm-run-show{margin-left:0}
+.fm-crumb .fm-box-title{flex:1}
+.fm-open-title{margin:0;font-size:15px;font-weight:600;line-height:1.3;color:var(--ui-text-primary);overflow-wrap:anywhere}
+.fm-rows,.fm-reasons,.fm-waits{display:flex;flex-direction:column;margin:0;padding:0;list-style:none}
+.fm-rows>li+li{border-top:1px solid var(--ui-stroke-tertiary)}
+.fm-row{display:flex;flex-direction:column;gap:2px;width:100%;min-width:0;padding:8px 4px;border:0;border-radius:4px;background:none;font:inherit;text-align:left;color:var(--ui-text-secondary);cursor:pointer}
+.fm-row:hover:not(:disabled){background:var(--ui-control-hover-background)}
+.fm-row:disabled{cursor:default}
+.fm-row-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;font-weight:500;color:var(--ui-text-primary)}
+.fm-row-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--ui-text-tertiary)}
+.fm-reasons{gap:8px}
+.fm-reason{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border-radius:6px;background:var(--ui-bg-quaternary)}
+.fm-reason p{margin:0;overflow-wrap:anywhere}
+.fm-reason .fm-run-show{align-self:flex-start;margin-left:0}
+.fm-reason-what{color:var(--ui-text-primary)}
+.fm-reason-why{font-size:11.5px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
+.fm-waits{gap:4px;padding-left:16px;list-style:disc;font-size:11.5px;overflow-wrap:anywhere}
+.fm-refresh{display:flex;align-items:center;gap:8px;margin:6px 0 0;font-size:11px;color:var(--ui-text-tertiary)}
+.fm-refresh .fm-run-show{margin-left:0}
+.fm-name-open{padding:0;border:0;border-radius:3px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.fm-name-open:hover{text-decoration:underline}
+.fm-menu-wrap{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.fm-menu-wrap .fm-menu-button{display:inline-flex;align-items:center;gap:6px;margin-left:0}
+.fm-menu{align-self:stretch;display:flex;flex-direction:column;gap:2px;max-height:340px;overflow:auto;padding:6px;border:1px solid var(--ui-stroke-secondary);border-radius:8px;background:var(--ui-bg-editor)}
+.fm-menu .fm-note{margin:4px}
+.fm-row[aria-current=true]{background:color-mix(in srgb,var(--fm-act) 10%,transparent)}
+.fm-input{width:100%;height:28px;padding:0 8px;border:1px solid var(--ui-stroke-secondary);border-radius:4px;background:var(--ui-bg-editor);font:inherit;color:var(--ui-text-primary)}
 .fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
@@ -1214,6 +1571,8 @@ export default {
     }, null)
 
     safe(() => { // what was read or dismissed stays so after a reload
+      const last = str(ctx.storage.get('view', ''))
+      if (VIEWS.some(([id]) => id === last)) $view.set(last)
       const kept = ctx.storage.get('seen', [])
       $seen.set(Array.isArray(kept) ? kept.filter(id => RUN_ID.test(str(id))) : [])
       ctx.onDispose($seen.listen(ids => safe(() => ctx.storage.set('seen', ids), null)))

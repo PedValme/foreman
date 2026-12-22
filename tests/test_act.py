@@ -163,6 +163,23 @@ class Actions(MergeCase):
         self.assertIn("pinned", self.click("point", root=self.root)[1]["text"])
         self.assertEqual(where.target(None, where.keys_of(SID))[1], board.PINNED)
 
+    def test_use_pins_the_repository_around_a_path(self):
+        self.unpinned()
+        self.assertIn("not inside a git repository", self.click("use", path=self.tmp)[1]["text"])
+        self.assertIsNone(where.target(None, where.keys_of(SID))[0])
+        _got, record = self.click("use", path=self.root, cwd=None)
+        self.assertEqual(record["command"], "/foreman use " + self.root)
+        self.assertEqual(where.target(None, where.keys_of(SID))[1], board.PINNED)
+        for bad in (None, "", 3, "app", "../app", "2", self.root + "\n--yes", "/x" * 3000):
+            with self.subTest(path=bad):
+                self.assertIn("whole path", self.refused("use", path=bad))
+
+    def test_use_closes_a_question_that_waited(self):
+        running.keep_choice(running.Choice("which?", "merge 7", [self.root]), [KEYS[0], SID])
+        self.click("use", path=self.root)
+        self.assertIsNone(running.open_choice(where.keys_of(SID)))
+        self.assertEqual(self.cards(), [])
+
     def test_choosing_goes_on_with_the_command_that_waited(self):
         choice = running.Choice("which?", "merge 7", [self.root])
         running.keep_choice(choice, [KEYS[0], SID])

@@ -50,6 +50,7 @@
         say('did', JSON.stringify(params))
         return Promise.resolve(preview.act ? preview.act(params) : { id: 'abcdefabcdef' })
       }
+      if (method === 'plugin.foreman.read') return preview.read ? Promise.resolve(preview.read(params)) : Promise.reject(new Error('no such method'))
       return preview.where ? Promise.resolve(preview.where(method, params)) : Promise.reject(new Error('no such method'))
     },
     composer: {

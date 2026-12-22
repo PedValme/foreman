@@ -158,11 +158,46 @@
     { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) },
     { id: 8, name: 'Which repository?', steps: [asks()] },
     { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) },
-    { id: 10, name: 'Merge: confirm, without review', steps: [0, 1].map(confirms) }
+    { id: 10, name: 'Merge: confirm, without review', steps: [0, 1].map(confirms) },
+    { id: 11, name: 'The views: for you, repository, one change', steps: [several()] }
   ]
+  // What `plugin.foreman.read` answers in scenario 11; elsewhere it is not there.
+  window.__PREVIEW_READ__ = function (scenario, asked) {
+    if (scenario !== 11) return null
+    var now = new Date().toISOString()
+    function reason(rule, label, file, line, message, fix) {
+      return { rule: rule, label: label, file: file, line: line, message: message, fix: fix, marked: false, id: null }
+    }
+    var deleted = reason('test-deleted', 'test file deleted', 'tests/test_checkout.py', null, 'The branch deletes this test file.', 'Restore it, or move its tests to another file under tests/.')
+    var check = reason('check-changed', 'check entry point changed', 'package.json', 12, '"test" now runs vitest --passWithNoTests', 'Put the command back as it is on main.')
+    if (asked.what === 'repositories') return { what: 'repositories', problem: null, age: 0, repositories: [
+      { path: '/home/dev/app', name: 'app', why: 'this session', current: true, waiting: 2 },
+      { path: '/home/dev/billing', name: 'billing', why: 'recent', current: false, waiting: 1 },
+      { path: '/home/dev/cart', name: 'cart', why: 'recent', current: false, waiting: 0 }] }
+    if (asked.what === 'waiting') return { what: 'waiting', problem: null, age: 0, more: 0, changes: [], allows: [
+      { id: 'bf281514', rule: 'test-skipped', label: 'test skipped or isolated', file: 'tests/test_sync.py', line: 41, message: '', marked_line: '@skip("needs a live gateway")  # foreman:' + 'allow',
+        covers: 'It covers that marked line above that same test only: the line changed, or copied above another test, is checked again.', repository: 'app', slug: 'acme/app', path: '/home/dev/app', age: 360, current: true }] }
+    if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, read_at: now,
+      branch: { name: 'feat/tz', base: 'origin/main', commits: 3, uncommitted: 1, verdict: 'CLEAN', reasons: [], more: 0, problem: null },
+      prs: [{ number: 12, title: 'Store every schedule in UTC', branch: 'feat/tz', url: 'https://github.com/acme/app/pull/12', draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#8'], line: { stage: 'ready', text: '', stale: false } },
+        { number: 9, title: 'Clean up the checkout', branch: 'chore/checkout', url: 'https://github.com/acme/app/pull/9', draft: false, mergeable: 'MERGEABLE', ci: 'CI failing (1 of 3)', closes: [], line: { stage: 'gate', text: '', stale: false } },
+        { number: 15, title: 'Free shipping over 50, with a title long enough that it does not fit in one line of the pane', branch: 'feat/ship', url: 'https://github.com/acme/app/pull/15', draft: false, mergeable: 'UNKNOWN', ci: 'CI running', closes: ['#4', '#5'], line: null }],
+      issues: [{ number: 21, title: 'An expired coupon gives no notice', url: 'https://github.com/acme/app/issues/21' }, { number: 24, title: 'Rounding in soles', url: 'https://github.com/acme/app/issues/24' }] }
+    var blocked = asked.number === 9
+    return { what: 'change', problem: null, age: 0, number: asked.number || 12, branch: blocked ? 'chore/checkout' : 'feat/tz', title: blocked ? 'Clean up the checkout' : 'Store every schedule in UTC',
+      url: 'https://github.com/acme/app/pull/' + (asked.number || 12), base: 'main', head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', state: 'OPEN', draft: false, mergeable: 'MERGEABLE',
+      ci: blocked ? 'CI failing (1 of 3)' : 'CI passing', closes: blocked ? [] : ['#8'], verdict: blocked ? 'BLOCKED' : 'CLEAN', reasons: blocked ? [deleted, check] : [], more: 0, slug: 'acme/app', path: '/home/dev/app', read_at: now,
+      review: blocked ? null : { verdict: 'PASS WITH NOTES', detail: '1 note', model: 'openrouter / qwen3-coder', same_model: false, at: now, stale: false, error: null, more: 0,
+        findings: [{ severity: 'LOW', file: 'src/schedule.py', line: 12, title: 'Unused import', why: 'pytz is imported and not used since the change to zoneinfo.', fix: 'Remove the import.' }] },
+      line: { stage: blocked ? 'gate' : 'ready', text: '', stale: false, bounces: blocked ? 0 : 1, max_bounces: 3, updated: now,
+        stages: blocked ? [station('gate', 'fail', '2 blockers', 3), station('review', 'pending'), station('owner', 'pending'), station('merge', 'pending')]
+          : [station('gate', 'pass', 'Clean', 30), station('review', 'pass', '1 note', 12), station('owner', 'pending'), station('merge', 'pending')],
+        events: blocked ? [{ at: now, text: 'Gate blocked the push: 2 blockers' }] : [{ at: now, text: 'Gate passed' }, { at: now, text: 'Review passed with 1 note' }] },
+      waits: blocked ? [{ kind: 'verdict', text: 'it is BLOCKED.' }] : [] }
+  }
   // What `plugin.foreman.where` answers in scenario 9; elsewhere it is not there, as on an older Foreman.
   window.__PREVIEW_WHERE__ = function (scenario, step) {
-    if (scenario !== 9) return null
+    if (scenario !== 9 && scenario !== 11) return null
     var here = { path: '/home/dev/app', name: 'app', repository: '/home/dev/app' }
     if (step === 2) return { here: { path: '/home/dev', name: 'dev', repository: '' }, target: null, differs: false, ids: [], allow: 0 }
     if (step === 1) return { here: here, target: { path: '/home/dev/billing', name: 'billing', branch: 'main', why: 'pinned', pinned: true }, differs: true, ids: [], allow: 0 }

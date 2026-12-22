@@ -1,6 +1,6 @@
 // The preview page: loads the real panel (out/plugin.classic.js, generated from plugin/desktop/plugin.js), feeds it the
 // scripted snapshots from mock.js through a fake ctx.rest, and plays them. URL hash options, for screenshots:
-//   #s=3&step=4&theme=dark&w=360&motion=reduce&still=1&open=1&shot=1&go=5&delay=1500
+//   #s=3&step=4&theme=dark&w=360&motion=reduce&still=1&open=1&shot=1&go=5&delay=1500&click=Repository
 (function () {
   'use strict'
   if (!window.__PREVIEW_MODULES__ || !window.__FOREMAN_PLUGIN__) {
@@ -54,6 +54,19 @@
     return answer
   }
   var env = S.createContext(backend)
+  S.preview.read = function (asked) {
+    var answer = window.__PREVIEW_READ__(state.scenario, asked)
+    if (!answer) throw new Error('no such method')
+    return answer
+  }
+  // #...&click=Repository|Clean up: presses those buttons of the pane, by a piece of their text, one after another.
+  ;(params.get('click') || '').split('|').filter(Boolean).forEach(function (text, i) {
+    setTimeout(function () {
+      var all = Array.prototype.slice.call(document.querySelectorAll('.fm button'))
+      var found = all.filter(function (b) { return b.textContent.indexOf(text) >= 0 })[0]
+      if (found) found.click()
+    }, 500 + i * 400)
+  })
   if (params.get('open') === '1') env.ctx.storage.set('doneOpen', true)
   current = window.__PREVIEW_STEP__(state.scenario, state.step)
   window.__FOREMAN_PLUGIN__.register(env.ctx)
