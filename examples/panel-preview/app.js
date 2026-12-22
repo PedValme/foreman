@@ -75,6 +75,8 @@
   var chip = env.contributions.find(function (c) { return c.area === 'statusBar.right' })
   var paneRoot = createRoot(document.getElementById('pane'))
   paneRoot.render(pane.render())
+  // Hermes opens it as a tab of the main area; here it takes the pane's place.
+  S.preview.onWorkspace = function (options) { S.preview.wideVisible.set(true); paneRoot.render(options.render()) }
   // Hermes shows a plugin's settings page under Settings; here it takes the pane's place.
   S.preview.onNavigate = function () {
     var page = env.contributions.find(function (c) { return c.area === 'settings.plugins' })

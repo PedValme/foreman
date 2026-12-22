@@ -87,12 +87,12 @@ board shows local branches only.
   needs no extra permission. The optional `reviewer_model` setting overrides it; that one needs the
   `llm.model_override` capability (and `llm.provider_override` for another provider), which Hermes asks for only when
   you run `hermes plugins enable foreman` in an interactive terminal.
-- **Turning it off** (Capabilities → Plugins, or `hermes plugins disable foreman`) takes effect at once: Foreman
+- **Turning it off** (Hermes Market → Installed, or `hermes plugins disable foreman`) takes effect at once: Foreman
   reads the switch on every command it watches and then blocks nothing and runs no review. A running Hermes gateway
   keeps a turned-off plugin's `/foreman` command listed until it restarts; meanwhile it answers that Foreman is off.
 - **Desktop panel: keep it on.** It is where you see what every command is doing, and its result, while you work on
   something else. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
-  terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Capabilities → Plugins**, find **Foreman** and switch on its
+  terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Hermes Market → Installed** and switch **Foreman** on. In the classic layout, open **Capabilities → Plugins**, find **Foreman** and switch on its
   **Desktop** column (click **Rescan** if the row does not show it). The
   **Foreman** pane joins the right side as a tab; click the status-bar chip **Foreman · …** (or **Ctrl/⌘ K → Foreman:
   show the line**) to bring it forward. If the pane does not appear, reload the app and switch the **Desktop** column
@@ -395,6 +395,9 @@ The pane has three views:
 A change opens inside the pane: its place on the line, the gate's reasons with file, line and fix, the stored review
 with its findings, what GitHub says and what is missing before it can merge. Nothing there claims that a merge will go
 through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
+
+**Full width** opens the same pane as a tab of the main area, with the list and the change you open side by side.
+It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Desktop half off, and this one closes too.
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
 a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
@@ -773,6 +776,7 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **Foreman at full width**, in a tab of the main area, with the list and a change side by side.
 - **A settings page of its own**, a number in the chat list for what waits in each chat, and system notices of this
   computer when you turn them on. An empty pane explains in three steps how Foreman works.
 - **The pane has three views**, For you, Repository and Activity, a menu to choose the repository, and opens each change

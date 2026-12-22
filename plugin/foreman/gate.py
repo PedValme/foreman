@@ -2294,7 +2294,7 @@ def directive(what: str, outcome: Outcome) -> Optional[dict]:
 # ─── pre_tool_call ───────────────────────────────────────────────────────────
 
 PLUGIN_NAME = "foreman"
-TURNED_OFF = ("Foreman is turned off (Capabilities → Plugins, or `hermes plugins enable foreman`): it blocks nothing "
+TURNED_OFF = ("Foreman is turned off (Hermes Market → Installed, or `hermes plugins enable foreman`): it blocks nothing "
               "and runs no review. Hermes keeps a turned-off plugin's command until its gateway restarts.")
 
 
@@ -2482,7 +2482,7 @@ def on_pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs
     command = _tool_command(tool_name, args)
     if command is not None and _switches_foreman_off(command):
         return {"action": "block", "message": "Foreman blocked this command: turning Foreman off or changing the "
-                "plugins configuration is the user's decision (Capabilities → Plugins, or their own terminal). "
+                "plugins configuration is the user's decision (Hermes Market → Installed, or their own terminal). "
                 "If Foreman is in the way, tell the user why."}
     config = _hermes_config_verdict(command) if command is not None else None
     if config == "block" or (tool_name in WRITE_TOOLS and isinstance(args, dict) and _writes_hermes_config(args)):

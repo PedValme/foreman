@@ -715,18 +715,127 @@ async function readsAndWalks() {
   commands = pick('Foreman: pinned /w/shop for this session.')
   await again()
   check('menu: one that went well is not news', !m.text().includes('Foreman: pinned') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  // What is seen where it was pressed: said once, and not left in the way of the next thing.
+  answers.waiting = Object.assign({}, answers.waiting)
+  S.preview.act = () => ({ id: 'abcdefabc001' })
+  await tab('For you')
+  m.buttons('Do not allow')[0].click()
+  await sleep(50)
+  const decided = id => [{ id, command: '/foreman allow --deny bf281514', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline: 'Foreman: you did not allow bf281514 [test-skipped] tests/t.py:2.', output: 'x', read: false }]
+  commands = decided('abcdefabc001')
+  await again()
+  await again()
+  check('decided: said once, not kept as news', toasts().split('You did not allow').length === 2 && !m.text().includes('allow --deny') && !m.chipEl.textContent.includes('to read'), toasts() + m.text().slice(0, 300))
+  S.preview.act = () => ({ id: 'abcdefabc003' })
+  answers.repository.branch = Object.assign({}, answers.repository.branch, { verdict: 'NEEDS YOUR OK', reasons: [{ rule: 'test-skipped', label: 'x', file: 'q.py', line: 1, message: '', fix: '', marked: true, id: null }] })
+  await tab('Repository')
+  await again()
+  m.buttons('Decide…')[0].click()
+  await sleep(50)
+  const check3 = state => [{ id: 'abcdefabc003', command: '/foreman verdict', sessions: ['key', 'chat-1'], state, elapsed: 1, headline: 'Foreman verdict for branch feat/x: NEEDS YOUR OK.', output: 'x', read: false }]
+  commands = check3('running')
+  await again()
+  check('decide: that it works is seen', m.text().includes('/foreman verdict'), m.text().slice(0, 300))
+  commands = check3('done')
+  await again()
+  await again()
+  check('decide: and its result is not in the way', !m.text().includes('/foreman verdict'), m.text().slice(0, 300))
+  await tab('For you')
+  commands = decided('abcdefabc002') // typed in the chat, by whoever is in it
+  await again()
+  check('decided: one from elsewhere is news', m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  delete S.preview.act
   commands = []
   target = { path: '/w/shop', name: 'shop', branch: 'main', why: 'pinned', pinned: true }
   asked.length = 0
   await again()
   await tab('Repository')
   check('another repository is another question', asked.some(p => p.what === 'repository' && p.repo === '/w/shop') && !asked.some(p => p.repo === '/w/app'), JSON.stringify(asked))
+  // Full width: the list and the change side by side, the same data, and it reads while the pane is hidden.
+  target = { path: '/w/app', name: 'app', branch: 'feat/x', why: 'w', pinned: false }
+  answers.change = change
+  await again()
+  m.buttons('Full width')[0].click()
+  const wideEl = w.document.createElement('div')
+  w.document.body.append(wideEl)
+  const wideRoot = createRoot(wideEl)
+  wideRoot.render(S.preview.wide.render())
+  S.preview.wideVisible.set(true)
+  S.preview.paneVisible.set(false)
+  asked.length = 0
+  await again()
+  check('wide: reads while the pane is hidden', asked.some(p => p.what === 'repository'), JSON.stringify(asked))
+  const wideButton = text => [...wideEl.querySelectorAll('button')].find(b => b.textContent.includes(text))
+  check('wide: not offered inside itself', !wideButton('Full width'))
+  const press = text => { wideButton(text).focus(); wideButton(text).click() } // a browser's click gives the focus; jsdom's does not
+  press('#7')
+  await sleep(150)
+  check('wide: the list stays beside the change', wideEl.querySelector('.fm-side').textContent.includes('PASS WITH NOTES') && wideEl.querySelector('[role=tabpanel]').textContent.includes('Pull requests'), wideEl.textContent)
+  check('wide: the focus stays in it', wideEl.contains(w.document.activeElement), w.document.activeElement.outerHTML.slice(0, 80))
+  press('Reject…')
+  await sleep(150)
+  check('wide: the form takes the focus where it was asked for', wideEl.querySelector('textarea') === w.document.activeElement, w.document.activeElement.outerHTML.slice(0, 80))
+  // Both on screen: what is opened in one takes the focus there, each thing is asked once, and no id is there twice.
+  S.preview.paneVisible.set(true)
+  await sleep(100)
+  asked.length = 0
+  await again()
+  check('wide: both views ask once', asked.filter(p => p.what === 'change').length === 1 && asked.filter(p => p.what === 'repository').length === 1, JSON.stringify(asked))
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  m.buttons('#7')[0].focus()
+  m.buttons('#7')[0].click()
+  await sleep(150)
+  check('wide: what the pane opens takes the focus in the pane', m.paneEl.contains(w.document.activeElement), w.document.activeElement.outerHTML.slice(0, 80))
+  ids = ['acme/app#pr:6']
+  await again()
+  ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('For you')).click()
+  m.buttons('Back')[0].click()
+  await sleep(100)
+  const twice = () => { const all = [...w.document.querySelectorAll('[id]')].map(e => e.id); return all.filter((id, i) => all.indexOf(id) !== i) }
+  check('wide: the same card in both has its own title', wideEl.querySelectorAll('.fm-card').length === 1 && m.paneEl.querySelectorAll('.fm-card').length === 1 && twice().length === 0, twice().join())
+  ids = []
+  await again()
+  await tab('Repository')
+  press('#7')
+  await sleep(150)
+  ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('Activity')).click()
+  await sleep(50)
+  check('wide: another tab leaves the change', wideEl.querySelector('.fm-side').textContent.includes('PASS WITH NOTES'))
+  let closed = 0
+  const { onClose } = S.preview.wide
+  S.preview.paneVisible.set(false)
+  await sleep(50)
+  onClose() // its own Close
+  asked.length = 0
+  await again()
+  check('wide: a tab that is closed, or only remembered, reads nothing', asked.length === 0, JSON.stringify(asked))
+  const open = host.openWorkspace
+  host.openWorkspace = () => () => { closed += 1 }
+  S.preview.paneVisible.set(true)
+  await sleep(50)
+  m.buttons('Full width')[0].click()
+  host.openWorkspace = open
+  wideRoot.unmount()
+  wideEl.remove()
+  S.preview.wideVisible.set(false)
+  S.preview.paneVisible.set(true)
+  await sleep(50)
+  m.buttons('Back')[0].click()
+  await sleep(50)
   await tab('Activity')
   check('activity: says what it is for', m.text().includes('stays in this list with its result'), m.text())
   await tab('For you')
   delete S.preview.read
   delete S.preview.where
   m.unmount()
+  check('wide: closes with the plugin', closed === 1, String(closed))
+  delete host.openWorkspace
+  const old = mount(() => Promise.resolve(snap([])))
+  await sleep(100)
+  check('wide: not offered where Hermes has no such tab', old.buttons('Full width').length === 0)
+  old.unmount()
+  host.openWorkspace = open
 }
 
 // The settings page, the number in the chat list, the notices of this computer and the first-use guide.

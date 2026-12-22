@@ -21,12 +21,14 @@
 import { atom, Button, host, PALETTE_AREA, PANES_AREA, STATUSBAR_AREAS, useValue } from '@hermes/plugin-sdk'
 // What an older Desktop may lack is read from here: importing a name it does not export would lose the whole panel.
 import * as sdk from '@hermes/plugin-sdk'
-import { Component, useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useId, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'foreman'
 const PANE_ID = 'pane'
 const PANE_KEY = `${ID}:${PANE_ID}` // the contribution-scoped id the host knows the pane by
+const WIDE_ID = ID // the full-width tab's own id; Hermes knows its pane by the one below
+const WIDE_KEY = `plugin-workspace:${WIDE_ID}`
 const STYLE_ID = 'foreman-plugin-style'
 const EVENT = `plugin.${ID}.pipeline.updated`
 const POLL_VISIBLE_MS = 2000
@@ -254,7 +256,9 @@ const $started = atom([])
 // The repository picked from the menu: when it went well the pane already shows it, so its result is not news.
 const $quiet = atom([])
 // What went well and is seen where it was pressed: a repository picked, a setting changed. Anything else is news.
-const SETTLED = /^Foreman: (pinned |automatic review is now |a change now goes back |notifications are )/
+const SETTLED = /^Foreman(: (pinned |automatic review is now |a change now goes back |notifications are |allowed |you did not allow )| verdict for .*: NEEDS YOUR OK)/
+// Of those, what is said once in passing: the finding it was about is gone from where it was pressed.
+const DECIDED = /^Foreman: (allowed |you did not allow )/
 // What the person opened and has not hidden: it is read, and stays where they are reading it.
 const $reading = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
@@ -374,8 +378,8 @@ function describeError(err) {
 
 // Is the pane on screen? host.paneVisibility is a memoized atom per pane id (safe to keep for the plugin's life); an
 // older desktop without it, or one that throws, counts as "on screen" so polling never stops.
-function paneAtom() {
-  return safe(() => (typeof host.paneVisibility === 'function' ? host.paneVisibility(PANE_KEY) : null), null)
+function paneAtom(key = PANE_KEY) {
+  return safe(() => (typeof host.paneVisibility === 'function' ? host.paneVisibility(key) : null), null)
 }
 
 function paneOnScreen(visible) {
@@ -389,6 +393,7 @@ function startData(ctx, store) {
   // A poll can still be in flight when the plugin is disabled or reloaded: nothing may write or re-arm after that.
   let disposed = false
   const visible = paneAtom()
+  const wide = paneAtom(WIDE_KEY)
   const put = value => { if (!disposed) store.set(value) }
 
   const refresh = () => {
@@ -418,7 +423,7 @@ function startData(ctx, store) {
   const schedule = () => {
     if (disposed) return
     safe(() => cancel?.(), null)
-    const ms = paneOnScreen(visible) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
+    const ms = paneOnScreen(visible) || (wide && $wideOpen.get() && paneOnScreen(wide)) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
     cancel = safe(() => ctx.setTimeout(tick, ms), null)
   }
   const tick = async () => {
@@ -435,8 +440,9 @@ function startData(ctx, store) {
   if (typeof document !== 'undefined') {
     safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
   }
-  if (visible && typeof visible.listen === 'function') {
-    const stop = safe(() => visible.listen(on => { if (on) wake() }), null)
+  for (const pane of [visible, wide, $wideOpen]) {
+    if (!pane || typeof pane.listen !== 'function') continue
+    const stop = safe(() => pane.listen(on => { if (on) wake() }), null)
     if (typeof stop === 'function') safe(() => ctx.onDispose(stop), null)
   }
   void tick()
@@ -448,7 +454,7 @@ function startData(ctx, store) {
 // without it, say where the pane is instead of guessing with a sidebar toggle (view.toggleRightSidebar is the file
 // browser's ⌘J and acts on whichever column sits outermost on the right, not on this pane).
 const WHERE = 'Open the right side (Ctrl+J, ⌘J on a Mac) and pick the Foreman tab; if its zone is folded, click the ' +
-  'rail. No tab? Capabilities → Plugins (Capacidades → Plugins), Foreman: turn its Desktop switch off and on.'
+  'rail. No tab? Hermes Market → Installed, Foreman: turn its switch off and on (in the classic layout, Capabilities → Plugins, its Desktop switch).'
 
 function reveal(ctx) {
   const visible = paneAtom()
@@ -614,7 +620,7 @@ function Actions({ ctx, item, st, group, oneRepo }) {
 
 function Card({ ctx, row, now, oneRepo, compact }) {
   const { item, st, group, tone } = row
-  const titleId = `fm-t-${item.id.replace(/[^A-Za-z0-9_-]/g, '_')}`
+  const titleId = useId() // the same card may be in the pane and at full width
   const ref = refOf(item)
   return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': compact ? 'true' : 'false', 'aria-labelledby': titleId },
     h('div', { className: 'fm-meta' },
@@ -674,12 +680,12 @@ function Failure({ error, onRetry }) {
   return h('div', { className: 'fm-empty', role: 'alert' },
     h('p', { className: 'fm-empty-title' }, off ? 'Foreman is not running for this profile' : 'Foreman’s line is unreachable'),
     h('p', { className: 'fm-empty-text' }, off
-      ? 'Turn Foreman on in Capabilities → Plugins (the Agent column, for this profile), then retry.'
+      ? 'Turn Foreman on in Hermes Market → Installed (in the classic layout, Capabilities → Plugins, the Agent column), then retry.'
       : 'The gateway did not answer. It may be restarting.'),
     h(Button, { size: 'sm', variant: 'outline', onClick: onRetry }, 'Retry'))
 }
 
-function Panel({ ctx, store, refresh }) {
+function Panel({ ctx, store, refresh, wide = false }) {
   const state = useValue(store)
   const reduced = useReducedMotion()
   const now = useNow(30000)
@@ -733,8 +739,14 @@ function Panel({ ctx, store, refresh }) {
   const quiet = useValue($quiet)
   const runs = runsOf(state, seen)
   const settled = r => quiet.includes(r.id) && r.state === 'done' && SETTLED.test(r.headline)
-  useEffect(() => { runs.filter(settled).forEach(r => markSeen(r.id)) }, [state, quiet])
-  const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running')))
+  useEffect(() => {
+    for (const r of runs.filter(settled)) {
+      if ($seen.get().includes(r.id)) continue // read already, or said by the other view
+      markSeen(r.id)
+      if (DECIDED.test(r.headline)) notify(capital(r.headline.replace(/^Foreman: /, ''))) // the notice is titled Foreman
+    }
+  }, [state, quiet])
+  const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running' && !r.command.startsWith('/foreman verdict')))) // a check may take a while: that it works is seen
   const fresh = all.filter(r => !r.read)
   const held = useValue($reading)
   const view = useValue($view)
@@ -752,7 +764,9 @@ function Panel({ ctx, store, refresh }) {
   let shown
   // What this chat asked shows where it was asked: a merge's card, a result to read.
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
-  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }))
+  const at = wide ? 'wide-' : ''
+  const change = open && focused ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
+  if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
@@ -768,15 +782,31 @@ function Panel({ ctx, store, refresh }) {
           others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
         othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
   }
-  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
+  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full', 'data-wide': wide ? 'true' : undefined },
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
         h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
-        canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null),
-      h(Tabs, { ctx, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
-    h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
+        h('span', { className: 'fm-head-do' },
+          !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
+          canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
+      h(Tabs, { ctx, at, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+    wide ? h('div', { className: 'fm-sides' },
+      h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
+      h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change || h('p', { className: 'fm-note' }, 'Pick a pull request or a change to see it here.')))
+      : h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
+}
+
+let closeWide = null
+
+// The same pane as a tab of the main area. Hermes brings an open one forward instead of opening another.
+function openWide(ctx, store, refresh) {
+  safe(() => {
+    closeWide = host.openWorkspace(WIDE_ID, { title: 'Foreman', minWidth: '30rem', onClose: () => { closeWide = null; $wideOpen.set(false) },
+      render: () => jsx(Guard, { children: jsx(Panel, { ctx, store, refresh, wide: true }) }) })
+    $wideOpen.set(true)
+  }, null)
 }
 
 // ─── where: the folder a chat is in and the repository Foreman acts on ─────────────────────────────────────────────
@@ -1012,6 +1042,9 @@ const READ_MS = 60000
 const PENDING_MS = 3000 // Foreman says when an answer lands; this is for a word that got lost
 const MAX_READS = 40
 const SHOWN = atom(true) // where the desktop cannot say
+const HIDDEN = atom(false)
+// The full-width tab was opened in this run: Hermes remembers its place after a restart, with nothing in it.
+const $wideOpen = atom(false)
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
 const reading = new Map() // question -> { busy, again, fresh }
@@ -1020,11 +1053,13 @@ function askRead(key, sid, params, fresh) {
   const r = reading.get(key) || {}
   reading.set(key, r)
   if (r.busy) {
+    if (!fresh && r.tick === $changed.get()) return // the other view asked the same
     r.again = true
     r.fresh = r.fresh || fresh
     return
   }
   r.busy = true
+  r.tick = $changed.get()
   ;(async () => {
     let answer = null
     try {
@@ -1062,7 +1097,9 @@ function useRead(sid, params, scope = '', inPane = true) {
   const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
-  const visible = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
+  const narrow = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
+  const wideShown = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true
+  const visible = (useValue($wideOpen) && wideShown) || narrow
   useEffect(() => {
     if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
   }, [key, changed, beat, visible])
@@ -1080,17 +1117,24 @@ const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
 
 const VIEWS = [['you', 'For you'], ['repository', 'Repository'], ['activity', 'Activity']]
 const $view = atom('you')
-// The change open inside the pane, or null: { number | branch, repo, reject: its form is open too }.
+// The change open inside the pane, or null: { number | branch, repo, reject: its form is open too, from: where it was
+// pressed, the pane ('') or the full-width tab }.
 const $open = atom(null)
-const openChange = (number, branch, repo, reject = false) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }), ...(reject ? { reject } : {}) })
+const openChange = (number, branch, repo, reject = false) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }), ...(reject ? { reject } : {}),
+  from: safe(() => (document.activeElement.closest('.fm[data-wide]') ? 'wide-' : ''), '') })
+// Focus follows the person: inside the view they are in, or, when what they pressed is gone, in the one they pressed it in.
+const focusHere = (el, open, at) => safe(() => {
+  const now = document.activeElement
+  if (el.closest('.fm').contains(now) || ((!now || now === document.body) && (open.from || '') === at)) el.focus({ preventScroll: true })
+}, undefined)
 const canRead = () => typeof host.request === 'function' && Boolean(str(hostState('focusedSessionId').get()))
 
 const tabs = {} // their elements, to give the focus back
 
-function Tabs({ ctx, counts }) {
+function Tabs({ ctx, counts, at }) {
   const view = useValue($view)
   const pick = id => {
-    $open.set(null)
+    if (!at) $open.set(null) // side by side, the change stays
     $view.set(id)
     safe(() => ctx.storage.set('view', id), null)
   }
@@ -1099,10 +1143,10 @@ function Tabs({ ctx, counts }) {
     if (!step) return
     const next = VIEWS[(VIEWS.findIndex(([id]) => id === view) + step + VIEWS.length) % VIEWS.length][0]
     pick(next)
-    safe(() => tabs[next].focus(), null)
+    safe(() => tabs[at + next].focus(), null)
   }
   return h('div', { className: 'fm-tabs', role: 'tablist', 'aria-label': 'Foreman', onKeyDown: move },
-    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', id: `fm-tab-${id}`, 'aria-controls': 'fm-view', ref: el => { tabs[id] = el }, className: 'fm-tab', 'aria-selected': view === id,
+    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', id: `${at}fm-tab-${id}`, 'aria-controls': `${at}fm-view`, ref: el => { tabs[at + id] = el }, className: 'fm-tab', 'aria-selected': view === id,
       tabIndex: view === id ? 0 : -1, onClick: () => pick(id) }, label, counts[id] ? h('span', { className: 'fm-tab-n' }, String(counts[id])) : null)))
 }
 
@@ -1139,7 +1183,7 @@ function Decide({ ctx, id, path, covers, place, check }) {
   // Without an id nothing recorded yet that it waits for the person: checking the change does.
   if (!id && check) return h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Decide, ${place}`, title: 'Foreman checks the change again, and then you can allow this or not.', onClick: check }, 'Decide…'))
   if (!SAFE_ID.test(str(id)) || !str(path)) return null
-  const say = (action, option) => () => void perform(ctx, { command: `/foreman allow ${option}${id}`, act: { action, id, path } })
+  const say = (action, option) => () => void perform(ctx, { command: `/foreman allow ${option}${id}`, act: { action, id, path }, quiet: true })
   return [
     h('p', { key: 'covers', className: 'fm-reason-why' }, `Your OK lasts 24 hours. ${str(covers)}`),
     h('div', { key: 'actions', className: 'fm-actions' },
@@ -1188,7 +1232,7 @@ function RepositoryView({ ctx, sid, scope }) {
         files ? plural(files, 'uncommitted file', 'uncommitted files') : ''].filter(Boolean).join(' · ')),
       branch.verdict ? null : h('p', { className: 'fm-reason-why' }, str(branch.problem) || 'No verdict.'),
       h(Reasons, { ctx, reasons: branch.reasons, more: branch.more, path: d.path,
-        check: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict', repo: slugOf(d.slug) } }, sid) }),
+        check: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict', repo: slugOf(d.slug) }, quiet: true }, sid) }),
       h('div', { className: 'fm-actions' },
         h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads this branch; it spends model tokens.',
           onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review', repo: slugOf(d.slug) } }, sid) }, 'Review'),
@@ -1217,21 +1261,18 @@ function Refresh({ read, at }) {
 
 // ── one change ──
 
-function ChangeView({ ctx, sid, open, scope, current }) {
+function ChangeView({ ctx, at, sid, open, scope, current }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
   const back = useRef(null)
-  useEffect(() => safe(() => { // never from where the person is typing: a pane that comes back draws this again
-    const at = document.activeElement
-    if (!at || at === document.body || back.current.closest('.fm').contains(at)) back.current.focus({ preventScroll: true })
-  }, undefined), [])
+  useEffect(() => focusHere(back.current, open, at), []) // never from where the person is typing: a pane that comes back draws this again
   const d = read.data
   const named = open.number ? `#${open.number}` : open.branch
   const url = d && str(d.url)
   const head = h('div', { className: 'fm-crumb' },
     h('button', { type: 'button', className: 'fm-run-show fm-run-close', 'aria-label': 'Back', ref: back, onClick: () => {
       $open.set(null)
-      safe(() => tabs[$view.get()].focus(), null) // what was pressed to open it is drawn again
+      safe(() => tabs[at + $view.get()].focus(), null) // what was pressed to open it is drawn again
     } }, '‹ Back'),
     h('span', { className: 'fm-box-title', title: named }, `${open.repo ? lastPart(open.repo) + ' ' : ''}${named}`),
     url ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: url,
@@ -1271,7 +1312,7 @@ function ChangeView({ ctx, sid, open, scope, current }) {
       d.verdict === 'CLEAN' ? h('p', { className: 'fm-reason-why' }, 'No skipped, deleted or moved tests, no change to the check, no secrets.') : null,
       d.verdict ? null : h('p', { className: 'fm-reason-why' }, str(d.problem) || 'Foreman could not compute one.'),
       h(Reasons, { ctx, reasons: d.reasons, more: d.more, path: d.path, check: toReview && live
-        ? () => void perform(ctx, { command: `/foreman verdict ${toReview.number || toReview.branch || ''}${where}`, act: { action: 'verdict', ...toReview, repo } }, sid) : null })),
+        ? () => void perform(ctx, { command: `/foreman verdict ${toReview.number || toReview.branch || ''}${where}`, act: { action: 'verdict', ...toReview, repo }, quiet: true }, sid) : null })),
     h('section', { className: 'fm-part', 'aria-label': 'Review' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
         h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
@@ -1294,7 +1335,7 @@ function ChangeView({ ctx, sid, open, scope, current }) {
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
-    live && asPr && rejecting ? h(RejectForm, { ctx, sid, number: d.number, repo: repo || str(d.path), slug: repo,
+    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, sid, number: d.number, repo: repo || str(d.path), slug: repo,
       // An answer may come when the person has gone elsewhere.
       close: () => { if ($open.get() === open) $open.set({ ...open, reject: false }) } }) : null,
     h(Refresh, { read, at: d.read_at }))
@@ -1304,7 +1345,7 @@ const MAX_NOTE = 4000 // what Foreman takes
 const $notes = atom({}) // what is being written, by change: another tab, or a rejection that did not go out, loses nothing
 
 // A rejection posts in public, so its comment is read before it is sent, and it is held to the commit it was read for.
-function RejectForm({ ctx, sid, number, repo, slug, close }) {
+function RejectForm({ ctx, open, at, sid, number, repo, slug, close }) {
   const read = useRead(sid, { what: 'rejection', number, repo })
   const notes = useValue($notes)
   const [closing, setClosing] = useState(false)
@@ -1317,7 +1358,7 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
   useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
-  useEffect(() => { if (head) safe(() => box.current.focus(), undefined) }, [Boolean(head)])
+  useEffect(() => { if (head) focusHere(box.current, open, at) }, [Boolean(head)])
   const key = `${repo}#${number}`
   const note = notes[key] || ''
   const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
@@ -1335,9 +1376,9 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   }
   return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` },
     h('span', { className: 'fm-box-title' }, `Reject #${number}`),
-    h('label', { className: 'fm-reason-why', htmlFor: 'fm-note-text' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):'),
-    h('textarea', { id: 'fm-note-text', ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
-      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) }),
+    h('label', { className: 'fm-reason-why fm-label' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):',
+    h('textarea', { ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
+      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) })),
     h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
     h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
     h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
@@ -1375,20 +1416,20 @@ function RepoMenu({ ctx, sid, label, scope }) {
     setTyped('')
     safe(() => button.current.focus(), null)
   }
-  const use = (path, known) => {
+  const use = path => {
     close()
-    void perform(ctx, { command: `/foreman use ${path}`, act: { action: 'use', path }, quiet: known }, sid)
+    void perform(ctx, { command: `/foreman use ${path}`, act: { action: 'use', path }, quiet: true }, sid)
   }
   return h('div', { className: 'fm-menu-wrap', onKeyDown: e => { if (e.key === 'Escape') close() } },
     h('button', { type: 'button', ref: button, className: 'fm-run-show fm-menu-button', 'aria-expanded': open, 'aria-label': 'Choose the repository of this chat', onClick: () => setOpen(!open) },
       label, h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›')),
     open ? h('div', { className: 'fm-menu' },
       h('input', { className: 'fm-input', type: 'text', value: typed, placeholder: 'Search, or paste a path…', 'aria-label': 'Search a repository, or type its path', autoFocus: true, spellCheck: false,
-        onChange: e => setTyped(e.target.value), onKeyDown: e => { if (e.key === 'Enter' && (isPath || shown.length === 1)) use(isPath ? typed.trim() : str(shown[0].path), !isPath) } }),
-      shown.map(r => h('button', { key: str(r.path), type: 'button', className: 'fm-row', 'aria-current': r.current === true ? 'true' : undefined, title: str(r.why), onClick: () => use(str(r.path), true) },
+        onChange: e => setTyped(e.target.value), onKeyDown: e => { if (e.key === 'Enter' && (isPath || shown.length === 1)) use(isPath ? typed.trim() : str(shown[0].path)) } }),
+      shown.map(r => h('button', { key: str(r.path), type: 'button', className: 'fm-row', 'aria-current': r.current === true ? 'true' : undefined, title: str(r.why), onClick: () => use(str(r.path)) },
         h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
         h('span', { className: 'fm-row-sub' }, str(r.path)))),
-      isPath ? h('button', { type: 'button', className: 'fm-row', onClick: () => use(typed.trim(), false) }, h('span', { className: 'fm-row-title' }, `Use ${typed.trim()}`)) : null,
+      isPath ? h('button', { type: 'button', className: 'fm-row', onClick: () => use(typed.trim()) }, h('span', { className: 'fm-row-title' }, `Use ${typed.trim()}`)) : null,
       !shown.length && !isPath ? (read.data ? h('p', { className: 'fm-note' }, 'None found. Paste its path.') : h(Note, { read, what: 'your repositories' })) : null,
       h('p', { className: 'fm-note' }, 'It counts for this chat; other chats keep theirs.')) : null)
 }
@@ -1621,6 +1662,19 @@ const CSS = `
 .fm [data-tone=merged]{--fm-tone:var(--fm-ok)}
 .fm [data-tone=rejected],.fm-chip[data-tone=idle]{--fm-tone:var(--ui-text-quaternary)}
 .fm-head{display:flex;flex-direction:column;gap:6px;padding:11px 14px 10px;border-bottom:1px solid var(--ui-stroke-tertiary)}
+.fm-head-do{display:flex;gap:6px;margin-left:auto}
+.fm-head-do .fm-run-show{margin-left:0}
+.fm-label{display:flex;flex-direction:column;gap:6px}
+.fm-sides{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
+.fm-sides>.fm-scroll{flex:none;overflow:visible}
+.fm-sides>.fm-side{order:-1}
+.fm-sides>.fm-side:has(>.fm-note:only-child){display:none}
+@container (min-width: 720px){
+.fm-sides{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);overflow:hidden}
+.fm-sides>.fm-scroll{overflow-y:auto;overflow-x:hidden}
+.fm-sides>.fm-side,.fm-sides>.fm-side:has(>.fm-note:only-child){order:0;display:flex;border-left:1px solid var(--ui-stroke-tertiary)}
+.fm-side>.fm-view{max-width:760px}
+}
 .fm-head-row{display:flex;align-items:baseline;gap:8px;min-width:0}
 .fm-title{margin:0;font-size:13px;font-weight:600;line-height:1.2;color:var(--ui-text-primary)}
 .fm-sub{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:var(--ui-text-quaternary);white-space:nowrap}
@@ -1769,7 +1823,7 @@ const CSS = `
 .fm-textarea{height:auto;min-height:72px;padding:6px 8px;line-height:1.4;resize:vertical}
 .fm-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ui-text-primary)}
 .fm-part .fm-run-output{margin:0}
-.fm-guide{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;text-align:left;font-size:12px;color:var(--ui-text-secondary)}
+.fm-guide{margin:0;padding-left:18px;list-style:decimal;display:flex;flex-direction:column;gap:6px;text-align:left;font-size:12px;color:var(--ui-text-secondary)}
 .fm-page{height:auto;gap:4px}
 .fm-held{opacity:.55}
 .fm-set{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-top:1px solid var(--ui-stroke-tertiary)}
@@ -1906,6 +1960,7 @@ export default {
     safe(() => (typeof ctx.registerSettingsPage === 'function'
       ? ctx.registerSettingsPage({ id: 'main', title: 'Foreman', icon: 'shield', render: () => jsx(Guard, { children: jsx(SettingsPage, { ctx, store }) }) }) : null), null)
     safe(() => watchNotices(ctx, store), null)
+    ctx.onDispose(() => safe(() => closeWide?.(), null))
 
     const run = safe(() => startData(ctx, store), null)
     if (typeof run === 'function') refreshNow = run
