@@ -82,5 +82,39 @@ class LongScripts(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)  # about 2 s; it was a minute
 
 
+class CompositeActions(unittest.TestCase):
+    """Composite actions (action.yml / action.yaml with runs.using: composite) are scanned like workflows (#151)."""
+
+    def _detect_action(self, path, lines):
+        diff = "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (
+            path, path, path, len(lines), "\n".join("+" + t for t in lines))
+        return [f.rule for f in detector.detect(diff, text_of=lambda p: "\n".join(lines) + "\n")]
+
+    def test_composite_action_flags_weakened_test_steps(self):
+        for path in (".github/actions/run-tests/action.yml", "action.yaml"):
+            with self.subTest(path=path):
+                base = ["name: test", "runs:", "  using: composite", "  steps:"]
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      run: pytest || true"]),
+                    ["check-weakened"],
+                )
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      continue-on-error: true", "      run: pytest"]),
+                    ["check-weakened"],
+                )
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      if: false", "      run: pytest"]),
+                    ["check-weakened"],
+                )
+
+    def test_composite_action_ignores_non_test_commands(self):
+        lines = ["name: clean", "runs:", "  using: composite", "  steps:", "    - shell: bash", "      run: rm -rf build || true"]
+        self.assertEqual(self._detect_action(".github/actions/clean/action.yml", lines), [])
+
+    def test_non_composite_action_is_not_scanned_as_workflow(self):
+        lines = ["name: js-action", "runs:", "  using: node20", "  main: dist/index.js", "  steps:", "    - run: pytest || true"]
+        self.assertEqual(self._detect_action("action.yml", lines), [])
+
+
 if __name__ == "__main__":
     unittest.main()

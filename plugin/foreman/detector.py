@@ -151,6 +151,29 @@ COLLECTED_NAME = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go|rb|exs)|[^
 NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snapshots|testdata|__mocks__)/")
 # Lines that neutralise a check, in well-known places only.
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
+ACTION_MANIFEST = re.compile(r"(^|/)action\.ya?ml$", re.I)
+_RUNS_KEY = re.compile(r"""^(["']?)runs\1\s*:\s*(?:#.*)?$""")
+_COMPOSITE_USING = re.compile(r"""^\s+(["']?)using\1\s*:\s*(["']?)composite\2\s*(?:#.*)?$""", re.I)
+
+
+def _is_composite_action(lines: Iterable[str]) -> bool:
+    """True when an ``action.yml``/``action.yaml`` declares ``runs.using: composite``."""
+    in_runs = False
+    for raw in lines:
+        if raw == FILE_EDGE:
+            continue
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not raw[0].isspace():
+            in_runs = bool(_RUNS_KEY.match(raw))
+        elif in_runs and _COMPOSITE_USING.match(raw):
+            return True
+    return False
+
+
+def _is_workflow_like(path: Optional[str]) -> bool:
+    return bool(path and (WORKFLOW.search(path) or ACTION_MANIFEST.search(path)))
 # A failing command made to succeed: `|| true`, `|| :`, `|| exit 0`, `|| echo …`, `; true`, `; exit 0`.
 WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
                            r"|\bcontinue-on-error:\s*true\b")
@@ -471,7 +494,9 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
     if not path:
         return False
     before, after = list(before), list(after)
-    if WORKFLOW.search(path):
+    if WORKFLOW.search(path) or (
+        ACTION_MANIFEST.search(path) and _is_composite_action(list(reversed(before)) + [text] + after)
+    ):
         verdict = _workflow_weakens(text, before, after)
         if verdict is None and on_unresolved is not None:
             on_unresolved()
@@ -1614,7 +1639,7 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
-        if path and WORKFLOW.search(path):
+        if _is_workflow_like(path):
             # Every workflow line is read with the value, step or job it belongs to, which may reach further than
             # the diff's context shows: the whole file when it is known, else the whole hunk.
             if path not in texts:
