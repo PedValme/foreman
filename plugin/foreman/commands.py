@@ -13,7 +13,7 @@ import re
 import time
 from typing import Callable, Optional
 
-from . import detector, gate, grants, review
+from . import detector, gate, grants, review, where
 from .detector import MARKER, GitError, Repo
 from .gate import HOW, NO_REPOSITORY_HERE, RECORDED, cwd_candidates, locate, no_repository_message
 from .verdicts import CLEAN, INCOMPLETE, NEEDS_OK, verdict_of
@@ -335,6 +335,7 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
             return out
         chat = getattr(kwargs.get("source"), "chat_id", None)  # a local chat's own id, the one its window knows
         sessions = list(dict.fromkeys(keys + ((chat,) if isinstance(chat, str) and chat else ())))
+        where.remember(sessions, keys)
         out = running.run(work, name, ("/foreman " + (raw_args or "").strip()).strip(), sessions, ctx)
         if name == "board" and running.PANEL_OFF not in out and not running.panel_on():
             out += "\n\n" + running.PANEL_OFF
@@ -352,6 +353,9 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
     """``/foreman use <number|path>`` while a command of this chat waits to know its repository: (what to say, the
     command to go on with or None). None when it is an ordinary ``use``."""
     choice, arg = running.open_choice(keys), rest.strip()
+    if arg.startswith("--pin "):  # the "Point to" button: this repository, and no older command goes on with it
+        running.close_choice(keys)
+        return _board.cmd_use(arg[len("--pin "):], keys, platform), None
     button = _ANSWER.fullmatch(arg)
     if button:
         arg = button.group(1)
@@ -377,6 +381,8 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
         if not root or said != _board._pinned_message(root) or not running.take_choice(keys, choice):
             return said, None
     said = _board._using(root, lambda r: choice.names.get(r) or _one(r))
+    if choice.typed is None:
+        return said, None
     # --yes was typed before the repository was known: the confirmation that names it is asked again.
     typed = _YES.sub("", choice.typed).strip()
     if typed.lower().split()[:1] == ["reject"]:  # it writes on GitHub without asking, and the question may be minutes old

@@ -48,6 +48,9 @@ SHOTS = [
     ("08-command-to-read-light", "s=7&step=1&theme=light&w=400", 1000, 700),
     ("08-command-opened-dark", "s=7&step=2&show=1&theme=dark&w=400", 1000, 800),
     ("09-which-repository-dark", "s=8&theme=dark&w=400", 1000, 600),
+    ("10-where-here-light", "s=9&step=0&theme=light&w=400", 1000, 800),
+    ("10-where-another-dark", "s=9&step=1&theme=dark&w=400", 1000, 700),
+    ("10-where-none-light", "s=9&step=2&theme=light&w=400", 1000, 700),
     # Mid-animation: the snapshot changes at 1.5 s and the shot is taken about 0.3 s later.
     ("06-motion-bounce-midway-light", "s=3&step=1&go=2&delay=1500&theme=light&w=400", 1000, 700, 1850),
     ("06-motion-to-owner-midway-dark", "s=3&step=3&go=4&delay=1500&theme=dark&w=400", 1000, 700, 1800),

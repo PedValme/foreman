@@ -48,6 +48,11 @@
     return new Promise(function (resolve) { setTimeout(function () { resolve(JSON.parse(JSON.stringify(current))) }, 40) })
   }
 
+  S.preview.where = function () {
+    var answer = window.__PREVIEW_WHERE__(state.scenario, state.step)
+    if (!answer) throw new Error('no such method')
+    return answer
+  }
   var env = S.createContext(backend)
   if (params.get('open') === '1') env.ctx.storage.set('doneOpen', true)
   current = window.__PREVIEW_STEP__(state.scenario, state.step)

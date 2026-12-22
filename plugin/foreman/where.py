@@ -1,0 +1,183 @@
+"""Where a chat is and which repository Foreman acts on there: what the Desktop strip and pane show before anything is
+typed (``ctx.register_rpc("where")``, read-only).
+
+The answer follows the rules a ``/foreman`` command follows (``board.resolve``: the pinned repository, then
+``gate.cwd_candidates`` in their order), so what the person reads and what a command does are the same. A command runs
+inside its chat; this call does not, so two things are found another way: the chat's session key (from the commands it
+typed and the pins it left, else as Hermes builds it) and its folder (the panel reads it from Hermes's own
+``session.info`` for that chat). What cannot be told is said as unknown, never guessed: outside the chat Hermes answers
+"the session's folder" with the profile's, which no command of the chat uses, so that answer is not taken.
+
+The call shares the chat's connection with everything the person sends, so it never holds it: the work runs in a
+thread, and what takes longer than ``WAIT_SECONDS`` (a network share that does not answer) is unknown for now.
+"""
+from __future__ import annotations
+
+import contextvars
+import logging
+import os
+import threading
+import time
+from typing import Any, Optional
+
+from . import detector, gate, grants
+from .detector import GitError, Repo
+
+logger = logging.getLogger(__name__)
+
+MAX_ID = 300
+MAX_CHATS = 500
+WAIT_SECONDS = 1.0
+LATE_SECONDS = 30.0  # an answer that came after the wait serves the next call this long
+_lock = threading.Lock()
+_keys: dict = {}  # a chat's id, as its window knows it -> the keys its commands came with
+
+
+def remember(sessions: list, keys: tuple) -> None:
+    with _lock:
+        for sid in sessions:
+            _keys.pop(sid, None)
+            _keys[sid] = tuple(keys)
+        while len(_keys) > MAX_CHATS:
+            _keys.pop(next(iter(_keys)))
+
+
+def keys_of(sid: str) -> tuple:
+    """The keys a command typed in chat ``sid`` comes with, the session key first."""
+    from . import board
+    with _lock:
+        known = _keys.get(sid, ())
+    home = gate.hermes_home() or ""
+    profile = os.path.basename(home) if os.path.basename(os.path.dirname(home)) == "profiles" else "main"
+    guess = "agent:%s:local:dm:%s" % (profile, sid)
+    return tuple(dict.fromkeys([*known, *board.pinned_keys(sid), guess, sid]))
+
+
+def _pinned(keys: tuple) -> Optional[str]:
+    from . import board
+    for key in keys:
+        path = board.pinned((key,))
+        if path and os.path.isdir(path):
+            root = detector.find_repo(path)
+            if root:
+                return root
+    return None
+
+
+def _target(keys: tuple, cwd: Optional[str]) -> tuple:
+    """(repository root, how) as ``board.resolve`` would answer inside the chat, or (None, None)."""
+    from . import board
+    root = _pinned(keys)
+    if root:
+        return root, board.PINNED
+    homes, found = gate.hermes_homes(), []
+    for path, how in gate.cwd_candidates(*keys, platform="local"):
+        if how not in (gate.SESSION, gate.CONFIGURED):  # outside the chat both are the profile's folder
+            found.append((path, how))
+    if cwd and not gate._hermes_data(cwd, None, homes):
+        at = next((i for i, (_path, how) in enumerate(found) if how == gate.PROCESS), len(found))
+        found.insert(at, (cwd, gate.SESSION))
+    for path, how in found:
+        try:
+            root = detector.find_repo(path)
+        except GitError:
+            break
+        if root and (how == gate.RECORDED or not gate._hermes_data(path, root, homes)):
+            return root, how
+    return None, None
+
+
+def _waiting(root: str, slug: str) -> tuple:
+    """(ids of the repository's changes on the pipeline, its findings that wait for the person)."""
+    from . import board, pipeline
+    ids = [i["id"] for i in pipeline.items_for(slug, root)]
+    here = board._same_place(root)
+    mine = 0
+    for entry in grants.pending():
+        repo = entry.get("repo") or ""
+        if repo == slug or (os.path.isabs(repo) and board._same_place(repo) == here):
+            mine += 1
+    return ids[:200], mine
+
+
+def where(sid: str, cwd: Optional[str] = None) -> dict:
+    """``{"here": {"path", "name", "repository"}, "target": {"path", "name", "branch", "why", "pinned"} | None,
+    "differs", "ids", "allow"}`` for one chat. ``cwd`` is its folder."""
+    from . import board, review
+    show = detector.one_line
+    cwd = os.path.normpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd) else None
+    here_root = None
+    if cwd:
+        try:
+            here_root = detector.find_repo(cwd)
+        except GitError:
+            pass
+        if here_root and gate._hermes_data(cwd, here_root, gate.hermes_homes()):
+            here_root = None  # Hermes's own data is never a repository to work on
+    at = here_root or cwd
+    out = {"here": {"path": show(cwd or ""), "name": show(os.path.basename(at) if at else ""),
+                    "repository": show(here_root or "")},
+           "target": None, "differs": False, "ids": [], "allow": 0}
+    root, how = _target(keys_of(sid), cwd)
+    if not root:
+        return out
+    same = bool(here_root) and board._same_place(here_root) == board._same_place(root)
+    repo = Repo(root, budget=5)
+    try:
+        branch = repo.branch() or ""
+    except GitError:
+        branch = ""
+    try:
+        slug = review.slug_of(repo)
+    except GitError:
+        slug = ""
+    out["target"] = {"path": show(root), "name": show(os.path.basename(root) or root), "branch": show(branch, 120),
+                     "why": board._how(how), "pinned": how == board.PINNED}
+    out["differs"] = bool(here_root) and not same
+    out["ids"], out["allow"] = _waiting(root, slug)
+    return out
+
+
+class _Ask:
+    def __init__(self):
+        self.done, self.answer, self.ended = threading.Event(), None, 0.0
+
+
+_asks: dict = {}  # (chat, folder) -> the work under way, or an answer that came late
+
+
+def _answer(sid: str, cwd: Optional[str]) -> Optional[dict]:
+    """``where``, waited for ``WAIT_SECONDS`` at most; one thread per chat and folder, however often it is asked."""
+    key = (sid, cwd)
+    with _lock:
+        for k in [k for k, a in _asks.items() if a.done.is_set() and time.monotonic() - a.ended > LATE_SECONDS]:
+            del _asks[k]
+        ask = _asks.get(key)
+        fresh = ask is None
+        if fresh:
+            ask = _asks[key] = _Ask()
+
+    def work() -> None:
+        try:
+            ask.answer = where(sid, cwd)
+        except Exception:
+            logger.warning("foreman: cannot tell where a chat is", exc_info=True)
+        ask.ended = time.monotonic()
+        ask.done.set()
+
+    if fresh:  # with the call's own context: Hermes keeps the profile there
+        threading.Thread(target=contextvars.copy_context().run, args=(work,), name="foreman-where", daemon=True).start()
+    if not ask.done.wait(WAIT_SECONDS):
+        return None
+    with _lock:
+        if _asks.get(key) is ask:
+            del _asks[key]
+    return ask.answer
+
+
+def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:
+    """``plugin.foreman.where`` with ``{"session_id", "cwd"}``. Reads; changes nothing."""
+    if gate.turned_off() or not isinstance(session_id, str) or not 0 < len(session_id) <= MAX_ID:
+        return {"off": True}
+    cwd = params.get("cwd") if isinstance(params, dict) else None
+    return _answer(session_id, cwd if isinstance(cwd, str) and len(cwd) <= 4096 else None) or {"off": True}

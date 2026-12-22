@@ -341,6 +341,11 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
 - Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
   it would do and the command to type to confirm it.
 
+The strip also says, before you type anything, which repository Foreman acts on in that chat, its branch and what waits
+for you there; the pane starts with the same box, "This chat", lists that repository's changes first and folds the
+others below. When the chat is in one repository and Foreman acts on another (you chose it, or the agent moved), it
+says so and offers to point Foreman here.
+
 In a terminal and in messaging chats a command runs and asks as before, a messaging chat you also have open in
 Desktop included. A terminal session that is open in Desktop at the same time follows the rules above. With Hermes's
 `plugins.isolation: host`, a command that went on in the background loses its chat once it was acknowledged: its
@@ -519,9 +524,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   pull request event, through Hermes's terminal tool, waiting at most 60 s, never retried, and never from inside a
   hook (an event that happens there is queued and sent by your next `/foreman` command or Foreman tool call). Your
   Hermes and your own bot deliver it; what Hermes answered (e.g. the chat id) is shown by `/foreman notify`.
-- **Desktop panel**, only when you switch it on: polls `GET /api/plugins/foreman/pipeline`, a read-only route Hermes
-  mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json`. It writes
-  nothing and calls no network.
+- **Desktop panel**, only when its Desktop half is on: polls `GET /api/plugins/foreman/pipeline`, a read-only route
+  Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
+  last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
+  plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
+  Neither calls the network.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
   telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
   remembered repository answers, and is left behind when a network share does not).
@@ -707,6 +714,8 @@ same-model warning compares with the main model in your config, not one you swit
   slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
   timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
   `/foreman result` prints what it answered. See "Slow commands in Desktop".
+- **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to
+  correct it when it is not the chat's. The pane lists that repository first.
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the
   repository was often among the recent ones. See "Which repository".
 
