@@ -52,7 +52,9 @@ CONFIG_FILE = ".foreman.json"
 # What Python generates (__pycache__/, .pyc) is never a test: deleting it is not deleting tests.
 TEST_PATH = re.compile(
     r"^(?!(?:.*/)?__pycache__/)(?!.*\.py[co]$).*?(?:(^|/)(tests?|__tests__|e2e|spec)/|(_test|\.test|\.spec)\.[A-Za-z]+$|"
-    r"(^|/)(test_[^/]+\.py|conftest\.py)$)")
+    r"(^|/)(test_[^/]+\.py|conftest\.py)$|"
+    # JavaScript only: elsewhere "-spec" and "specs/" mostly name specifications (openapi/petstore-spec.yaml).
+    r"((^|/)specs/.*|[A-Za-z0-9]Spec|[^/][-_]spec)\.[cm]?[jt]sx?$)")
 
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (

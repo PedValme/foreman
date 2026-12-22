@@ -703,11 +703,15 @@ class CheckWeakened(unittest.TestCase):
 
 class DeletedTestFiles(unittest.TestCase):
     def test_only_test_code_counts(self):
-        for path in ("tests/test_a.py", "src/a.test.ts", "pkg/a_test.go", "spec/models/user_spec.rb"):
+        for path in ("tests/test_a.py", "src/a.test.ts", "pkg/a_test.go", "spec/models/user_spec.rb",
+                     "src/cartSpec.js", "src/cart-spec.js", "src/cart_spec.js", "specs/cart.js", "cartSpec.mts",
+                     "app/specs/ui/cart.tsx"):
             self.assertEqual([f.rule for f in detector.detect("", deleted=[path])], ["test-deleted"], path)
         for path in ("tests/__snapshots__/a.test.ts.snap", "tests/fixtures/user.py", "tests/data.json",
-                     "tests/testdata/input.txt", "tests/README.md"):
+                     "tests/testdata/input.txt", "tests/README.md", "src/spec.js", "src/inspec.js", "src/aspect.js",
+                     "src/Spec.js", "src/-spec.js", "openapi/petstore-spec.yaml", "specs/design.md", "specs/gen.py"):
             self.assertEqual(detector.detect("", deleted=[path]), [], path)
+            self.assertEqual(detector.is_test_path(path), path.startswith("tests/"), path)
 
 
 class AliasedSkips(unittest.TestCase):
