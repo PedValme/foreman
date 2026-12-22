@@ -670,7 +670,8 @@ class Use(BoardCase):
             out = self.run_cmd("")
         finally:
             gate.locate, board.pinned = old_locate, old_pinned
-        self.assertIn(gate.NO_REPOSITORY_HERE, out)
+        self.assertIn("Which repository is `/foreman` for?", out)  # asked, not stopped (tests/test_ask_repository.py)
+        self.assertIn("/foreman use <number>", out)
         self.assertIn("/foreman use", out)
 
 

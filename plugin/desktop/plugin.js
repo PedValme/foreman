@@ -243,7 +243,7 @@ function notify(message) {
 // ─── commands under way: what a chat is waiting for ───────────────────────────────────────────────────────────────
 
 const RUN_ID = /^[0-9a-f]{12}$/
-const RUN_WORDS = { done: 'finished', failed: 'failed', interrupted: 'interrupted' }
+const RUN_WORDS = { choose: 'needs an answer', done: 'finished', failed: 'failed', interrupted: 'interrupted' }
 
 // The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
 // opened or dismissed it in this window; until then it stays above the chat box.
@@ -255,6 +255,7 @@ function runsOf(state, seen = []) {
   return list
     .filter(r => r && typeof r === 'object' && RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
     .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
+      options: r.state === 'choose' && Array.isArray(r.options) ? r.options.map(str) : [],
       read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
       elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
       sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
@@ -673,6 +674,25 @@ function Panel({ ctx, store, refresh }) {
       body))
 }
 
+const lastPart = path => path.split(/[\\/]/).filter(Boolean).pop() || path
+
+// A command that could not tell its repository asks which one. A button sends the answer a person would type,
+// `/foreman use <number>`, to the chat that asked, and Foreman goes on with the command.
+function Choose({ ctx, run, sessionId, pane }) {
+  const names = run.options.map(lastPart)
+  return h('div', { className: 'fm-choose', role: 'group', 'aria-label': `Which repository is ${run.command} for?` },
+    h('div', { className: 'fm-run', 'data-state': 'choose' },
+      h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
+      h('span', { className: 'fm-choose-q' }, 'Which repository is ', h('span', { className: 'fm-run-command' }, run.command), ' for?'),
+      pane ? null : h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: 'Dismiss',
+        'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×')),
+    h('div', { className: 'fm-choose-options' }, run.options.map((path, i) => h('button', { key: String(i), type: 'button',
+      className: 'fm-run-show', title: path,
+      onClick: () => void sendCommand(ctx, { command: `/foreman use ${i + 1}`, mode: 'submit' }, sessionId) },
+    names.filter(n => n === names[i]).length > 1 ? path : names[i]))),
+    h('p', { className: 'fm-note' }, 'Foreman goes on with the command and remembers it for this chat. Another one: /foreman use <path>'))
+}
+
 // One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
 // may not be this machine's); between two answers this one only adds the time since the last.
 function Run({ ctx, run, at, sessionId, pane }) {
@@ -681,6 +701,7 @@ function Run({ ctx, run, at, sessionId, pane }) {
   const running = run.state === 'running'
   const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))
   const read = { command: `/foreman result ${run.id}`, mode: 'submit' }
+  if (run.state === 'choose' && !run.read) return h(Choose, { ctx, run, sessionId: sessionId || run.sessions[run.sessions.length - 1] || null, pane })
   const row = h('div', { className: 'fm-run', 'data-state': run.state, 'data-read': run.read ? 'true' : 'false' },
     h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
     h('span', { className: 'fm-run-command', title: run.command }, run.command),
@@ -719,9 +740,10 @@ function Chip({ ctx, store }) {
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
   const runs = runsOf(state, useValue($seen))
   const working = runs.filter(r => r.state === 'running').length
-  const unread = runs.filter(r => r.state !== 'running' && !r.read).length
+  const asking = runs.filter(r => r.state === 'choose' && !r.read).length
+  const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && !r.read).length
   const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
-  const text = [working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
+  const text = [asking ? `${asking} needs an answer` : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
     title: text ? `Foreman: ${text}` : 'Foreman: nothing on the line', 'aria-label': text ? `Foreman: ${text}. Show the line.` : 'Foreman. Show the line.' },
   h('span', { className: 'fm-chip-dot', 'aria-hidden': true }),
@@ -869,6 +891,12 @@ const CSS = `
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
 .fm-run[data-state=done]{--fm-c:var(--fm-ok)}
+.fm-run[data-state=choose]{--fm-c:var(--fm-warn)}
+.fm-choose{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fm-warn) 42%,var(--ui-stroke-tertiary));border-radius:8px;background:var(--ui-bg-quinary)}
+.fm-choose .fm-note{margin:0}
+.fm-choose-q{min-width:0;overflow-wrap:anywhere;color:var(--ui-text-primary)}
+.fm-choose-options{display:flex;flex-wrap:wrap;gap:6px}
+.fm-choose-options .fm-run-show{margin-left:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fm-run[data-state=failed]{--fm-c:var(--fm-bad)}
 .fm-run[data-state=interrupted]{--fm-c:var(--fm-warn)}
 .fm-run-dot{flex-shrink:0;width:7px;height:7px;border-radius:50%;background:var(--fm-c)}

@@ -132,6 +132,13 @@
     return Object.assign(several(), { commands: list })
   }
 
+  // ── (8) a command that cannot tell its repository ───────────────────────────────────────────────────────────────
+  function asks() {
+    return Object.assign(snap([], null), { commands: [{ id: 'a1b2c3d4e5f6', command: '/foreman review', sessions: ['chat-1'],
+      state: 'choose', elapsed: 0, headline: 'Which repository is `/foreman review` for?', output: '', cut: false, read: false,
+      options: ['/home/dev/cart', '/home/dev/billing', '/home/dev/work/app', '/home/dev/old/app'] }] })
+  }
+
   window.__PREVIEW_SCENARIOS__ = [
     { id: 1, name: 'Empty', steps: [snap([], 'missing')] },
     { id: 2, name: 'Blocked at the gate', steps: [blocked()] },
@@ -139,7 +146,8 @@
     { id: 4, name: 'Several changes', steps: [several()] },
     { id: 5, name: 'Long text, corrupt file, backend off', steps: [0, 1, 2].map(edges) },
     { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) },
-    { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) }
+    { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) },
+    { id: 8, name: 'Which repository?', steps: [asks()] }
   ]
   // Rebuilt on demand so relative times stay fresh.
   window.__PREVIEW_STEP__ = function (scenario, step) {

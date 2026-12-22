@@ -632,6 +632,54 @@ def _asker():
     return ask if callable(ask) and running.may_ask() else None
 
 
+MAX_OFFERED = 9
+
+
+def ask_repository(typed: str, plain: str, again: Callable[[], str], keys: tuple, platform: Optional[str]) -> str:
+    """A command that could not tell its repository asks which one and goes on, instead of stopping: with Hermes's own
+    question where it can be answered, else with a ``running.Choice`` (Desktop draws it as buttons; anywhere,
+    ``/foreman use <number>`` answers it). ``plain``, the message without a question, when there is none to offer."""
+    from . import running
+    options = candidates(keys, platform)[:MAX_OFFERED]
+    if not options:
+        return plain
+    shown = detector.one_line("/foreman " + typed, 120).strip()
+    question = "Which repository is `%s` for?" % shown
+    ask = _asker()
+    if ask is not None:
+        picked = _pick(ask, question, options, None)
+        if picked:
+            pin(picked, keys)
+            return "%s\n\n%s" % (_using(picked), again())
+    lines = [question + " This chat is not in one."]
+    for i, (root, why) in enumerate(options, 1):
+        lines.append("  %d. %s" % (i, detector.one_line(root)))
+        lines.append("     %s" % trim(why, WIDTH - 20))
+    lines.append(wrap("%sype `/foreman use <number>`, or `/foreman use <path>` for another one: Foreman goes on with "
+                      "`%s` and remembers the repository for this chat."
+                      % ("T" if running.may_ask() else "Pick it in Foreman's pane, or t", shown)))
+    return running.Choice("\n".join(lines), typed, [root for root, _why in options])
+
+
+def _using(root: str) -> str:
+    return "Foreman: using %s for this chat." % detector.one_line(root)
+
+
+def _pick(ask, question: str, options: list, pinned_at: Optional[str]) -> Optional[str]:
+    """The repository the person picked among ``options``, or None."""
+    choices = [{"value": root, "label": detector.one_line(os.path.basename(root) or root),
+                "description": "%s (%s%s)" % (detector.one_line(root), detector.one_line(why),
+                                              ", pinned now" if pinned_at is not None and
+                                              pinned_at == _same_place(root) else "")}
+               for root, why in options]
+    try:
+        picked = ask(question, choices)
+    except Exception:
+        logger.warning("foreman: ask_choice failed", exc_info=True)
+        return None
+    return picked if any(picked == root for root, _ in options) else None
+
+
 def cmd_use(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
     arg = args.strip().strip('"').strip("'")
     if arg and not (arg.isdigit() and not os.path.exists(arg)):
@@ -660,17 +708,8 @@ def cmd_use(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
     picked = None
     pinned_at = _same_place(current) if current else None
     if callable(ask):
-        choices = [{"value": root, "label": detector.one_line(os.path.basename(root) or root),
-                    "description": "%s (%s%s)" % (detector.one_line(root), detector.one_line(why),
-                                                  ", pinned now" if pinned_at is not None and
-                                                  pinned_at == _same_place(root) else "")}
-                   for root, why in options]
-        try:
-            picked = ask("Which repository should Foreman use in this session?", choices)
-        except Exception:
-            logger.warning("foreman: ask_choice failed", exc_info=True)
-            picked = None
-    if picked and any(picked == root for root, _ in options):
+        picked = _pick(ask, "Which repository should Foreman use in this session?", options, pinned_at)
+    if picked:
         pin(picked, keys)
         return _pinned_message(picked)
     lines = ["Foreman: repositories you can pin for this session:"]
