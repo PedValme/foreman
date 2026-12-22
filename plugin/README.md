@@ -396,7 +396,8 @@ A change opens inside the pane: its place on the line, the gate's reasons with f
 with its findings, what GitHub says and what is missing before it can merge. Nothing there claims that a merge will go
 through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
 
-**Full width** opens the same pane as a tab of the main area, with the list and the change you open side by side.
+**Full width** opens the same pane as a tab of the main area, with the list and the change you open side by side. While it
+is in front, the side pane only says so and offers to bring it back.
 It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Desktop half off, and this one closes too.
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
