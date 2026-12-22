@@ -2,7 +2,8 @@
 
     python tests/parallel.py [processes]
 
-CI runs this: on Windows one process took nearly the job's whole time. It fails when a class fails, and when the
+CI runs this on macOS and Windows, where one process took much of the job's time. On Linux it runs discovery itself,
+which also sees a test that depends on what another class left behind. This fails when a class fails, and when the
 classes together ran another number of tests than discovery found, so a test cannot be lost on the way.
 """
 import collections
@@ -39,6 +40,8 @@ def run(name):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")  # a Windows console cannot print every failure's text
     processes = int(sys.argv[1]) if len(sys.argv) > 1 else os.cpu_count() or 2
     sys.path.insert(0, HERE)
     # A module that cannot be imported is a test of unittest's own here, and fails in its process too.
