@@ -337,6 +337,9 @@ def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None)
     value = m.group("value")
     if not plausible_secret(value, allow_spaces):
         return False
+    # Settings that merely name the secret word: a token budget is a count, a
+    # tokenizer names a model, and a locale file's password key holds its
+    # translation. A generated-looking value under any of them still counts.
     key = _key_name(text, m).lower()
     clean = value.strip().rstrip(',;').strip('"\'')
     if re.fullmatch(r'(?:max|min)_tokens|token_(?:count|limit|budget)', key) and clean.isdigit():
