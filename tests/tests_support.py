@@ -37,7 +37,8 @@ class GitRepoCase(unittest.TestCase):
         for key, value in (("user.name", "Foreman Test"), ("user.email", "test@example.invalid"),
                            ("commit.gpgsign", "false"), ("core.hooksPath", hooks), ("core.autocrlf", "false")):
             self.git("config", key, value)
-        from foreman import grants
+        from foreman import grants, running
+        running._choices.clear()  # a question one test left open is not the next one's
         self._old_store = grants.STORE_DIR_OVERRIDE
         grants.STORE_DIR_OVERRIDE = os.path.join(self.tmp, "store")
 

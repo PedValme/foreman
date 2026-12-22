@@ -45,6 +45,8 @@ STATION_STATUS = {
 RUNNING_DIR = "running"
 STALE_SECONDS = 25.0
 SHOWN_SECONDS = 24 * 3600   # the pane keeps the day's commands
+CHOICE_SECONDS = 30 * 60    # a question nobody answered leaves the screen
+MAX_OPTIONS = 9
 SEEN_FILE = "panel-seen"    # touched when a window asks for the data: how a command knows the panel is on
 SEEN_SECONDS = 60.0         # the panel asks at least every 15 s
 MAX_OUTPUT = 4000
@@ -114,7 +116,8 @@ def read_snapshot(path: Optional[str] = None) -> dict:
 
 def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:
     """The day's ``/foreman`` commands (``running.py`` writes one record each), the newest first: ``{"id", "command",
-    "sessions", "state", "elapsed", "headline", "output", "cut", "read"}``; ``read`` when the chat has the result. ``elapsed`` is in seconds,
+    "sessions", "state", "elapsed", "headline", "output", "cut", "read", "options"}``; ``read`` when the chat has the
+    result, ``options`` the repositories to choose from when ``state`` is ``choose``. ``elapsed`` is in seconds,
     counted here: the window may be on another machine, with another clock. Never raises."""
     directory = directory or os.path.join(data_dir(), RUNNING_DIR)
     now = time.time() if now is None else now
@@ -166,7 +169,14 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
     state = raw.get("state")
     if state == "running" and (beat is None or now - beat >= STALE_SECONDS):
         state, finished = "interrupted", beat or started
-    if state not in ("running", "done", "failed", "interrupted"):
+    options = []
+    if state == "choose":
+        given = raw.get("options") if isinstance(raw.get("options"), list) else []
+        # Every option keeps its place: its number is what the button sends.
+        options = [text(o, MAX_TEXT) or "?" for o in given[:MAX_OPTIONS]]
+        if not options or finished is None or now - finished > CHOICE_SECONDS:
+            return None
+    elif state not in ("running", "done", "failed", "interrupted"):
         return None
     if state != "running" and (finished is None or now - finished > SHOWN_SECONDS):
         return None
@@ -183,6 +193,7 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
         "output": output[:MAX_OUTPUT],
         "cut": len(output) > MAX_OUTPUT,
         "read": raw.get("delivered") is True,
+        "options": options,
     }
 
 

@@ -51,6 +51,8 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
             where, how = os.path.normpath(os.path.join(where, path)), "given"
     root = detector.find_repo(where)
     if not root:
+        if how != "given":
+            gate.note_unplaced()
         return {"verdict": "NO_REPOSITORY", "path": where, "chosen_from": how,
                 "message": "%s (%s) is not inside a git repository. Give a path: `/foreman status <path>`."
                            % (where, HOW.get(how, how))}
@@ -302,14 +304,35 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
         platform = kwargs.get("platform")
         platform = platform if isinstance(platform, str) else None
 
+        if name not in ("use", "result", "help") and running.open_choice(keys) is not None:
+            running.close_choice(keys)  # the person moved on: a later `use` must not go on with an old command
+        if name == "use":
+            answered = _answer_choice(rest, keys, platform)
+            if answered is not None:  # the repository a command was waiting for: say it, and go on with the command
+                said, typed = answered
+                return said if typed is None else "%s\n\n%s" % (
+                    said, handle_slash(typed, session_id=session_id, session_key=session_key, **kwargs))
+
         def work() -> str:
             if (raw_args or "").split()[:2] != ["notify", "off"]:  # turning them off must not send the queue first
                 _flush()  # outside any hook: send what hooks queued
-            return fn(rest, keys, platform)
+            token = gate.UNPLACED.set([])
+            try:
+                out = fn(rest, keys, platform)
+                unplaced = bool(gate.UNPLACED.get())
+            finally:
+                gate.UNPLACED.reset(token)
+            if not unplaced or not keys:  # without a session there is nothing to remember the answer for
+                return out
+            return _board.ask_repository((raw_args or "").strip(), out, 
+                                         lambda: fn(_YES.sub("", rest).strip(), keys, platform), keys, platform)
 
         ctx = _board._CTX
         if name in _AT_ONCE or not running.in_window(ctx, platform):
-            return work()
+            out = work()
+            if isinstance(out, running.Choice):
+                running.keep_choice(out, list(keys))
+            return out
         chat = getattr(kwargs.get("source"), "chat_id", None)  # a local chat's own id, the one its window knows
         sessions = list(dict.fromkeys(keys + ((chat,) if isinstance(chat, str) and chat else ())))
         out = running.run(work, name, ("/foreman " + (raw_args or "").strip()).strip(), sessions, ctx)
@@ -319,6 +342,46 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
     except Exception as e:
         logger.warning("foreman: /foreman failed", exc_info=True)
         return "Foreman failed: %s: %s" % (type(e).__name__, _one(e, 300))
+
+
+_YES = re.compile(r"(?:^|\s)--yes(?=\s|$)")
+_ANSWER = re.compile(r"(\d{1,2}) --for ([0-9a-f]{12})")  # what a button sends: the question it belongs to, by its id
+
+
+def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[tuple]:
+    """``/foreman use <number|path>`` while a command of this chat waits to know its repository: (what to say, the
+    command to go on with or None). None when it is an ordinary ``use``."""
+    choice, arg = running.open_choice(keys), rest.strip()
+    button = _ANSWER.fullmatch(arg)
+    if button:
+        arg = button.group(1)
+        if choice is None or choice.id != button.group(2):  # never another question's number, nor a list's
+            running.close_card(button.group(2))
+            return "Foreman: that question is no longer open, so nothing was changed. Type the command again.", None
+    if choice is None:
+        return None
+    if not arg:  # its numbers are the ones that count now
+        return str(choice), None
+    if arg.isdigit() and (button or not os.path.exists(arg)):
+        if not 1 <= int(arg) <= len(choice.options):
+            return "Foreman: there is no repository number %s.\n%s" % (_one(arg, 12), choice), None
+        root = choice.options[int(arg) - 1]
+        if not detector.find_repo(root):
+            return "Foreman: %s is not a git repository any more.\n%s" % (_one(root), choice), None
+        if not running.take_choice(keys, choice):
+            return "Foreman: that question was just answered.", None
+        _board.pin(root, keys)
+    else:
+        said = _board.cmd_use(arg, keys, platform)
+        root = _board.pinned(keys)
+        if not root or said != _board._pinned_message(root) or not running.take_choice(keys, choice):
+            return said, None
+    said = _board._using(root, lambda r: choice.names.get(r) or _one(r))
+    # --yes was typed before the repository was known: the confirmation that names it is asked again.
+    typed = _YES.sub("", choice.typed).strip()
+    if typed.lower().split()[:1] == ["reject"]:  # it writes on GitHub without asking, and the question may be minutes old
+        return "%s To go on, type `/foreman %s`." % (said, _one(typed)), None
+    return said, typed
 
 
 # ─── foreman_check tool ──────────────────────────────────────────────────────

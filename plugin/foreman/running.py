@@ -41,6 +41,7 @@ SLOW = ("review", "merge")
 BEAT_SECONDS = 5.0
 STALE_SECONDS = 25.0        # no beat for this long: the process that ran it is gone (panel_api says the same)
 KEEP_SECONDS = 24 * 3600
+CHOICE_SECONDS = 30 * 60    # a question about the repository can be answered this long (panel_api says the same)
 MAX_RECORDS = 30
 MAX_RESULT = 40000
 # The clients that send a slash command with a deadline (gateway/session_client.py CLIENT_KINDS, minus the terminal).
@@ -50,6 +51,67 @@ _ID = re.compile(r"[0-9a-f]{12}")
 _lock = threading.Lock()
 _jobs: dict = {}
 _ASKING: contextvars.ContextVar = contextvars.ContextVar("foreman_may_ask", default=True)
+
+
+class Choice(str):
+    """A command's text that asks the person which repository it is for (``board.ask_repository``)."""
+
+    def __new__(cls, text: str, typed: str, options: list, names: Optional[dict] = None):
+        self = super().__new__(cls, text)
+        self.typed, self.options, self.asked = typed, options, time.time()
+        self.names = names or {}  # how each is shown where a whole path is not
+        self.id = uuid.uuid4().hex[:12]  # its record's, where it has one: the id a button answers with
+        return self
+
+
+# The question each chat has open, in memory only: what a click goes on with is never read from a file.
+_choices: dict = {}
+
+
+def open_choice(keys: tuple) -> Optional[Choice]:
+    with _lock:
+        choice = next((_choices[k] for k in keys if k in _choices), None)
+    return choice if choice is not None and time.time() - choice.asked < CHOICE_SECONDS else None
+
+
+def take_choice(keys: tuple, choice: Choice) -> bool:
+    """Close ``choice`` to answer it: True for one caller only, however many clicks or windows answer it."""
+    with _lock:
+        held = [k for k, c in _choices.items() if c is choice]
+        for k in held:
+            del _choices[k]
+    if held:
+        close_choice(keys)
+    return bool(held)
+
+
+def close_choice(keys: tuple) -> None:
+    """The chat's question is answered, replaced or left behind: nothing on screen offers it any more."""
+    with _lock:
+        gone = [_choices[k] for k in keys if k in _choices]
+        for k in [k for k, c in _choices.items() if any(c is g for g in gone)]:
+            del _choices[k]
+    for record in records():
+        if record.get("state") == "choose" and any(k in (record.get("sessions") or []) for k in keys):
+            record.update(state="done", delivered=True)
+            _save(record)
+    _changed()
+
+
+def close_card(run_id: str) -> None:
+    """A button whose question is gone (a reload): its card leaves the screen."""
+    for record in records():
+        if record["id"] == run_id and record.get("state") == "choose":
+            record.update(state="done", delivered=True)
+            _save(record)
+            _changed()
+
+
+def keep_choice(choice: Choice, sessions: list) -> None:
+    close_choice(tuple(sessions))
+    with _lock:
+        for k in sessions:
+            _choices[k] = choice
 
 
 def may_ask() -> bool:
@@ -121,10 +183,10 @@ def _changed() -> None:
 
 
 def state_of(record: dict, now: Optional[float] = None) -> str:
-    """running, done, failed or interrupted."""
+    """running, choose, done, failed or interrupted."""
     state = record.get("state")
     if state != "running":
-        return state if state in ("done", "failed") else "interrupted"
+        return state if state in ("done", "failed", "choose") else "interrupted"
     beat = record.get("beat")
     fresh = isinstance(beat, (int, float)) and (time.time() if now is None else now) - beat < STALE_SECONDS
     return "running" if fresh else "interrupted"
@@ -185,6 +247,10 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     except BaseException as e:  # the thread's last word: nothing else would ever tell the person
         logger.warning("foreman: /foreman failed", exc_info=True)
         text, state = "Foreman failed: %s: %s" % (type(e).__name__, detector.one_line(e, 300)), "failed"
+    if isinstance(text, Choice):
+        text.id = job.record["id"]
+        keep_choice(text, job.record["sessions"])
+        state, job.record["options"] = "choose", text.options
     with _lock:
         job.text = text
         job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
@@ -198,8 +264,11 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     post = getattr(ctx, "post_message", None)
     if callable(post):
         try:
-            sent = post("Foreman: `%s` %s: %s `/foreman result` prints it in the chat." % (
-                job.record["command"], "finished" if state == "done" else "failed", headline(text)))
+            sent = post("Foreman: `%s` %s: %s %s" % (
+                job.record["command"], {"done": "finished", "choose": "needs an answer"}.get(state, "failed"),
+                headline(text), "Pick it in Foreman's pane, or see it with `/foreman result`."
+                if state == "choose" else
+                "`/foreman result` prints it in the chat."))
             if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
                 logger.warning("foreman: the notice that a command finished was refused: %s",
                                detector.one_line(getattr(sent, "error", ""), 200))
@@ -279,7 +348,8 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
             job.acknowledged = job.record["background"] = True
             _save(job.record)
             return _acknowledge(job.record)
-        job.record["delivered"] = True  # the chat has it; the pane keeps it with the day's others
+        # The chat has it, and the pane keeps it with the day's others; a question stays open until it is answered.
+        job.record["delivered"] = job.record["state"] != "choose"
         _save(job.record)
     _changed()
     return job.text
@@ -291,10 +361,14 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     wanted = (args or "").strip().lower()
     if wanted and not _ID.fullmatch(wanted):
         return "Usage: /foreman result   (the last command of this chat that went on in the background)"
+    choice = open_choice(keys)
+    if choice is not None and wanted in ("", choice.id):  # what waits for the person comes first
+        return str(choice)
     if wanted:
         found = [r for r in records() if r["id"] == wanted]
     else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
-        found = [r for r in records() if r.get("background") and any(k in (r.get("sessions") or []) for k in keys)]
+        found = [r for r in records() if r.get("background") and r.get("state") != "choose"
+                 and any(k in (r.get("sessions") or []) for k in keys)]
         found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
     if not found:
         return "Foreman: no command of this chat went on in the background in the last 24 hours."

@@ -1255,10 +1255,22 @@ NO_REPOSITORY_HERE = ("Foreman could not tell which repository you mean from her
                       "terminal in this session.")
 
 
+# Set to a list by ``commands.handle_slash`` for one command: what could not tell its repository says so here, and the
+# person is asked which one instead of being stopped (``board.ask_repository``). None everywhere else.
+UNPLACED: contextvars.ContextVar = contextvars.ContextVar("foreman_unplaced", default=None)
+
+
+def note_unplaced() -> None:
+    noted = UNPLACED.get()
+    if noted is not None:
+        noted.append(True)
+
+
 def no_repository_message() -> str:
     """``NO_REPOSITORY_HERE``, plus the way to name a Hermes home that is itself a git repository. Foreman never
     picks a Hermes home on its own (on most installations it is Hermes's data, and the gateway runs there), so where
     the home is the person's project, a new chat cannot find it and the plain message leaves them guessing why."""
+    note_unplaced()
     for home in hermes_homes():
         try:
             root = detector.find_repo(home)

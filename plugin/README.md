@@ -316,6 +316,15 @@ the menu but still works when typed. To pin it, then restart the gateway:
 hermes config set platforms.telegram.extra.command_menu.priority '["foreman"]'
 ```
 
+## Which repository
+
+Type `/foreman` from inside a project and Foreman finds it. From anywhere else, it asks: the command shows the
+repositories it knows (the recent ones, and those around the chat's folder), you pick one, and it goes on with what you
+typed and remembers the repository for that chat. In Desktop they are buttons above the chat box and in the pane; in a
+terminal and in messaging chats, Hermes's own question. `/foreman use <number>` or `/foreman use <path>` answers too,
+for 30 minutes or until you type another `/foreman` command there. A `reject` is not posted by the answer: Foreman
+remembers the repository and prints the command to type again. A `--yes` typed before the repository was known does not count: a merge asks again, naming it.
+
 ## Slow commands in Desktop
 
 Hermes Desktop draws nothing between Enter and a slash command's reply, and after 30 seconds it sends the command
@@ -328,6 +337,7 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
   slow command after 10; it goes on, a notice says when it is ready, and `/foreman result` prints it.
 - The same command sent again while it runs joins the one in progress: a review is not paid for twice.
 - If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
+- A command that cannot tell which repository you mean asks for it (below), with a button for each one.
 - Desktop cannot answer a question asked inside a command, so Foreman asks none there: a merge or a close prints what
   it would do and the command to type to confirm it.
 
@@ -697,6 +707,8 @@ same-model warning compares with the main model in your config, not one you swit
   slash command 30 seconds, then sends it again: a review or a merge that took longer ran twice and ended in a
   timeout error although both runs had finished. It now runs once, in the background, in view from the start, and
   `/foreman result` prints what it answered. See "Slow commands in Desktop".
+- **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the
+  repository was often among the recent ones. See "Which repository".
 
 ## What changed in 0.2.2
 

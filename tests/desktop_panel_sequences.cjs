@@ -300,6 +300,25 @@ async function stripShowsTheChatsCommand() {
   m.unmount()
 }
 
+// A command that cannot tell its repository: a button per repository, answered in the chat that asked.
+async function asksWhichRepository() {
+  reset()
+  const ask = { id: 'abcdef012399', command: '/foreman review', sessions: ['key', 'chat-1'], state: 'choose', elapsed: 0, headline: '',
+    read: false, options: ['/w/cart', '/w/a/app', 'C:\\w\\b\\app', '<img src=x>'] }
+  const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands: [ask] })))
+  await sleep(80)
+  check('ask: the question', m.text().includes('Which repository is /foreman review for?'), m.text().slice(0, 300))
+  const labels = [...m.paneEl.querySelectorAll('.fm-choose-options button')].map(b => b.textContent)
+  check('ask: names, and whole paths where two share one', JSON.stringify(labels) === JSON.stringify(['cart', '/w/a/app', 'C:\\w\\b\\app', '<img src=x>']), JSON.stringify(labels))
+  check('ask: the chip says so', m.chipEl.textContent.includes('1 needs an answer') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  let sent = null
+  host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
+  m.paneEl.querySelectorAll('.fm-choose-options button')[2].click()
+  await sleep(30)
+  check('ask: answered by number in its own chat', JSON.stringify(sent) === '["chat-1","/foreman use 3 --for abcdef012399"]', JSON.stringify(sent))
+  m.unmount()
+}
+
 // The panel comes forward by itself once, the first time it is on, and never again.
 async function comesForwardOnce() {
   reset()
@@ -321,7 +340,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository]) {
     try {
       await run()
     } catch (err) {
