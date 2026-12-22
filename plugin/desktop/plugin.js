@@ -890,7 +890,7 @@ const CSS = `
 .fm-strip{display:flex;flex-direction:column;gap:4px;padding:4px 10px;font-size:12px;line-height:1.45;color:var(--ui-text-secondary)}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
-.fm-run[data-state=done]{--fm-c:var(--fm-ok)}
+.fm-run[data-state=done]{--fm-c:var(--ui-text-tertiary)}
 .fm-run[data-state=choose]{--fm-c:var(--fm-warn)}
 .fm-choose{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fm-warn) 42%,var(--ui-stroke-tertiary));border-radius:8px;background:var(--ui-bg-quinary)}
 .fm-choose .fm-note{margin:0}
