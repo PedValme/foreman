@@ -220,7 +220,7 @@ repositories you already used with Foreman (or, by its whole path, one with a ch
 |---|---|---|
 | **CLEAN** | nothing found, and everything Foreman was told to inspect was inspected | allowed, after you confirm |
 | **BLOCKED** | a skipped, deleted or moved test, a change to the check, a secret, a blocking SARIF result | refused |
-| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget, more than 500 untracked files) | refused |
+| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget, more than 500 untracked files, a large untracked text file) | refused |
 | **NEEDS YOUR OK** | only findings the agent marked `foreman:allow`, waiting for `/foreman allow <id>` (in CI: for a reviewer's OK in the pull request) | refused until you allow them |
 
 CLEAN is about rigging only. Whether GitHub can merge the pull request (conflicts, draft, still computing) is said
@@ -531,8 +531,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `XDG_*` directories, `SSH_AUTH_SOCK` and `GIT_*`; for gh also `GH_*`, the GitHub tokens and proxies), never a
   copy of Hermes's: a program a repository's config makes git run (`core.fsmonitor`, a hook) does not see your model
   provider keys.
-- **Reads files** of that repository: untracked files (up to 500, 512 KB each; with more than 500 the verdict is
-  `INCOMPLETE`) to look for secrets and markers, the
+- **Reads files** of that repository: untracked files (up to 500; those over 512 KB, up to 4 MB in all, or 10 MB when
+  `git add` names them; a text file past that makes the verdict `INCOMPLETE`, unless the commit's `git add` names others) to look for secrets and markers, the
   file a `write_file` would replace, `package.json`, the Makefiles and what they include, `tox.ini`, `.gitattributes`
   and `.foreman.json` at the base and as changed, the first bytes of a changed file git shows as binary, the SARIF
   reports you name, a commit message file given with `-F`, and `.git/MERGE_HEAD` while a merge is in progress (which
@@ -830,6 +830,9 @@ The detail, version by version:
 
 ## What changed since 0.2.3
 
+- **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
+  `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file
+  that was not read makes the verdict `INCOMPLETE`. A large binary file is left out, as before.
 - **A Markdown file written with a heredoc is text.** `cat > docs.md <<'EOF'` with `git push origin main` in a code block
   was refused as that push. It is still read when anything else on the line could run the file.
 - **A branch cut from `develop` without tracking it is not refused for what `develop` already published.** Its first
