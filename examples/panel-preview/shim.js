@@ -120,7 +120,7 @@
     return {
       ctx: ctx,
       contributions: contributions,
-      emit: function (type, payload) { (listeners[type] || []).slice().forEach(function (fn) { fn({ type: type, payload: payload || {} }) }) },
+      emit: function (type, payload, sessionId) { (listeners[type] || []).slice().forEach(function (fn) { fn({ type: type, payload: payload || {}, session_id: sessionId }) }) },
       dispose: function () { disposers.splice(0).forEach(function (fn) { try { fn() } catch (e) { /* ignore */ } }) }
     }
   }

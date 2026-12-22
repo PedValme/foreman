@@ -370,6 +370,7 @@ function startData(ctx, store) {
   const wake = () => { if (!disposed) void refresh().then(schedule) }
 
   safe(() => ctx.onEvent(EVENT, () => { $changed.set($changed.get() + 1); void refresh() }), null)
+  safe(() => ctx.onEvent('session.info', event => moved(event)), null)
   // The agent may have moved to another folder in its turn.
   safe(() => ctx.onEvent('message.complete', () => { $changed.set($changed.get() + 1); void refresh() }), null)
   if (typeof document !== 'undefined') {
@@ -694,7 +695,7 @@ function Panel({ ctx, store, refresh }) {
 const $changed = atom(0)
 const NOTHING = atom('')
 const WHERE_MS = 20000
-const FOLDER_MS = 300000 // session.info also lists the chat's tools: not asked for every answer
+const FOLDER_MS = 1800000 // session.info also lists the chat's tools, and Hermes says when a chat moves (moved)
 
 // A piece of the app's state that this desktop may lack.
 function hostState(name) {
@@ -720,11 +721,24 @@ const asks = new Map() // chat id -> { busy, again, tick, at, folder, folderAt }
 // The chat's own folder, from Hermes: what the window shows may still be the previous chat's. A messaging chat has none
 // here, and there Foreman is not asked.
 async function folderOf(sid, ask) {
-  if (ask.folder && Date.now() - (ask.folderAt || 0) < FOLDER_MS) return ask.folder
+  if (ask.folderAt && Date.now() - ask.folderAt < FOLDER_MS) return ask.folder // '' too: a chat without one
   const info = await host.request('session.info', { session_id: sid }, 8000)
   ask.folder = str(info && info.cwd)
   ask.folderAt = Date.now()
   return ask.folder
+}
+
+// Hermes's own `session.info` event: with a folder when the chat has one, also when it moved to another.
+function moved(event) {
+  const sid = event && str(event.session_id)
+  const cwd = event && event.payload && str(event.payload.cwd)
+  const ask = sid && cwd ? asks.get(sid) : null
+  if (!ask || ask.folder === cwd) return
+  ask.folder = cwd
+  ask.folderAt = Date.now()
+  ask.tick = null
+  if (ask.busy) ask.again = true
+  else askWhere(sid)
 }
 
 function askWhere(sid) {

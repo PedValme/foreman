@@ -381,6 +381,15 @@ async function saysWhereForemanActs() {
   await sleep(120)
   check('where: a chat without a folder is not told one', tiles[0].textContent === '' && !asked.some(a => a[1] === 'telegram-1'), tiles[0].textContent)
   check('where: a tile is asked with its own folder', asked.some(a => a[1] === 'tile-2' && a[2] === '/w/of/tile-2') && tiles[1].textContent.includes('Foreman → app'), JSON.stringify(asked.slice(-2)))
+  const infos = []
+  const info = S.preview.info
+  S.preview.info = params => { infos.push(params.session_id); return info(params) }
+  await again()
+  check('where: the folder is not asked for every answer, nor again where there is none', infos.length === 0, infos.join())
+  m.env.emit('session.info', { cwd: '/w/moved' }, 'tile-2')
+  m.env.emit('session.info', { queued: 1 }, 'tile-2')
+  await sleep(100)
+  check('where: a chat that moved is asked again, where it is now', asked.some(a => a[1] === 'tile-2' && a[2] === '/w/moved'), JSON.stringify(asked.slice(-2)))
   delete S.preview.info
   delete S.preview.where
   m.unmount()
