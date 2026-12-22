@@ -2108,7 +2108,7 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
         state, detail = _terminal(close_cmd, root)
         closed = state == "done"
         left = ""
-        if head and not closed:  # the pane shows the first line alone: it says what was done and what was not
+        if not closed:  # the first line may be all that is read: it says what was done and what was not
             unknown = state in ("waiting", "background", "timeout")
             lines[0] = "Foreman: posted this comment on PR #%d%s, but %s:" % (
                 number, in_repo, "it is not known whether it was closed" if unknown else "did not close it")
