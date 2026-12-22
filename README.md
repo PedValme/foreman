@@ -52,9 +52,9 @@ Use both. The hook corrects the agent while it works. The check in CI is the one
 |---|---|---|
 | Hermes Agent, 0.23.4 or later | `hermes plugins install foreman --enable`, from Hermes's plugin catalog; or, at a commit you reviewed, `hermes plugins install PedValme/foreman/plugin --ref <commit SHA> --enable` | everything: the gate, the review, `/foreman`, notices to your phone and a panel in Hermes Desktop |
 | Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, `/foreman:status` and `/foreman:allow` |
-| Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate` | the gate, the review and `foreman status` |
+| Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate`, then trust its hooks with `/hooks`: until then nothing is checked, and `codex exec` does not say so | the gate, the review and `foreman status` |
 | pi | `pi install git:github.com/PedValme/foreman` | the gate, the review and `/foreman` |
-| OpenCode | `opencode plugin add git+https://github.com/PedValme/foreman.git` | the gate, the review and `/foreman` in its terminal interface |
+| OpenCode 2 (`@opencode/cli`); on 1.x it does not load and nothing is checked | `opencode plugin add git+https://github.com/PedValme/foreman.git` | the gate, the review and `/foreman` in its terminal interface |
 
 The words in that table, once:
 
@@ -144,6 +144,17 @@ gate does not follow are listed in [`plugin/README.md`](plugin/README.md), under
 - The first pull request from outside, by [sys-dev-git](https://github.com/sys-dev-git), taught the detector that
   the marker a history scrubber leaves is not a secret
   ([#57](https://github.com/PedValme/foreman/pull/57)).
+
+## Who maintains it
+
+Foreman is maintained by Pedro Valencia ([@PedValme](https://github.com/PedValme)). He decides what it does and what
+ships. Most of the code is written by coding agents under his direction, and they commit as
+[@pedrovalme-bot](https://github.com/pedrovalme-bot), so that what an agent did is never signed as a person's. Foreman
+checks their pull requests too.
+
+Found something it refuses and should not, or lets through and should not?
+[Open an issue](https://github.com/PedValme/foreman/issues) with the command or the diff. Security reports go through
+[SECURITY.md](SECURITY.md).
 
 ---
 
