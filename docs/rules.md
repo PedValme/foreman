@@ -60,8 +60,11 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     `/foreman merge` merges.
 19. **Notices are off until asked for.** A notification is plain text through the user's own Hermes gateway, sent
     only after `/foreman notify on`; the commands in it pass every check again.
-20. **The panel only shows and submits.** The Desktop panel reads Foreman's own state and its buttons send the
-    same `/foreman` commands a person would type; it never calls `gh` or merges.
+20. **The panel decides nothing.** The Desktop panel reads Foreman's own state, and a button asks Foreman for one
+    action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
+    checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
+    may control that chat; no tool and no REST route leads to it. The panel never calls `gh`, git or the network, and
+    what is confirmed is confirmed on a card that names it exactly ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.

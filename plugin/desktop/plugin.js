@@ -11,9 +11,9 @@
 // window is hidden. Every timer and listener goes through ctx, so it ends with the plugin.
 //
 // Safety: titles, branch names, paths and event lines come from pull requests and the agent. They are rendered as
-// React text only, never as HTML. The buttons do one thing: put a Foreman slash command into the chat, exactly the
-// text a person would type (`/foreman merge 6`), and the command does the rest with its own checks and confirmation.
-// Nothing here calls gh, git or the network.
+// React text only, never as HTML. A button asks Foreman (`plugin.foreman.act`, foreman/act.py) for one action from its
+// closed list, with values, never a text to run; Foreman does what the same command does, with its own checks and
+// confirmation, and the pane shows how it goes. Nothing here calls gh, git or the network, and nothing here decides.
 //
 // Robustness: every host call is wrapped (a host that lacks a member or throws changes nothing here), both
 // contributions render inside their own error boundary (a bad snapshot shows a small "reload" card, never a throw into
@@ -211,26 +211,26 @@ function argOf(item) {
 const SAFE_REPO = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/
 
 // A Foreman command acts on the chat's repository unless it names one with `--repo owner/name` (which Foreman accepts
-// only for a repository it already knows on this machine). Merge, reject and verdict name the card's repository;
-// review takes no --repo, so it is offered only when one repository is on the line. Without a usable repository name
+// only for a repository it already knows on this machine), so each names its card's. Without a usable repository name
 // and with several repositories on the line, no command is offered rather than one that could reach the wrong one.
 function actionsOf(item, st, group, oneRepo) {
   const repo = typeof item.repo === 'string' && SAFE_REPO.test(item.repo) && !item.repo.includes('..') ? item.repo : null
   const arg = repo || oneRepo ? argOf(item) : null
   const where = repo ? ` --repo ${repo}` : ''
   const isPr = (item.target || {}).kind === 'pr'
+  const change = isPr ? { number: Number(arg) } : { branch: arg }
   const out = []
   if (arg && group === 'owner' && isPr) {
-    out.push({ id: 'merge', label: `Merge ${refOf(item)}`, command: `/foreman merge ${arg}${where}`, mode: 'submit', primary: true,
+    out.push({ id: 'merge', label: `Merge ${refOf(item)}`, command: `/foreman merge ${arg}${where}`, act: { action: 'merge', ...change, repo }, primary: true,
       hint: 'Foreman checks it and reviews it first; then you confirm the exact commit.' })
     out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft',
       hint: 'Puts the command in the chat box: add a note and press Enter.' })
   } else if (arg && group !== 'done') {
-    out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, mode: 'submit',
+    out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, act: { action: 'verdict', ...change, repo },
       hint: 'Read-only: CLEAN or BLOCKED, with the reasons and the exact line.' })
-    if (oneRepo && item.stage === 'review' && st.review.status === 'error') {
-      out.push({ id: 'review', label: 'Review again…', command: `/foreman review ${arg}`, mode: 'draft',
-        hint: 'Puts the command in the chat box; a review spends model tokens.' })
+    if (item.stage === 'review' && st.review.status === 'error') {
+      out.push({ id: 'review', label: 'Review again', command: `/foreman review ${arg}${where}`, act: { action: 'review', ...change, repo },
+        hint: 'A second model reads the change; it spends model tokens.' })
     }
   }
   return out
@@ -248,6 +248,8 @@ const RUN_WORDS = { choose: 'needs an answer', confirm: 'waits for you', done: '
 // The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
 // opened or dismissed it in this window; until then it stays above the chat box.
 const $seen = atom([])
+// What was started from this window's buttons: its result opens by itself in the pane.
+const $started = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
 
 // A merge to confirm: nothing to press without its number and its whole commit.
@@ -309,6 +311,36 @@ async function sendCommand(ctx, action, sessionId = null) {
     copied = false
   }
   notify(copied ? `No chat on screen: copied ${action.command}. Open a chat and paste it.` : `Type ${action.command} in a chat.`)
+}
+
+// Do it: Foreman starts the action and answers at once; how it goes, and its result, are in the pane. The action
+// belongs to a chat (Hermes checks that this window may act on it), on screen or not. Where there is none, or on a
+// desktop without plugin methods, the command itself is what is left.
+async function perform(ctx, action, sessionId = null) {
+  const sid = sessionId || str(hostState('focusedSessionId').get())
+  if (!sid || typeof host.request !== 'function') return sendCommand(ctx, { ...action, mode: 'submit' }, sessionId)
+  const key = JSON.stringify([sid, action.act])
+  const at = Date.now()
+  if (at - (recentClicks.get(key) || 0) < REPEAT_MS) return
+  recentClicks.set(key, at)
+  const ask = asks.get(sid) || {}
+  asks.set(sid, ask)
+  let cwd = ''
+  try {
+    cwd = await folderOf(sid, ask)
+  } catch {
+    cwd = '' // Foreman then knows only what was chosen for this chat
+  }
+  let answer
+  try {
+    answer = await host.request(`plugin.${ID}.act`, { ...action.act, session_id: sid, cwd }, 15000)
+  } catch {
+    // It may have started: never "nothing happened", and never sent again by itself.
+    return notify(`No answer about ${action.command}. Look at Foreman’s pane before you try again.`)
+  }
+  const id = answer && str(answer.id)
+  if (!RUN_ID.test(id)) return notify((answer && str(answer.refused)) || `Foreman did not start ${action.command}.`)
+  $started.set([...$started.get(), id].slice(-50))
 }
 
 const REPEAT_MS = 1500
@@ -553,8 +585,8 @@ function Actions({ ctx, item, st, group, oneRepo }) {
       actions.map(a => h(Button, {
         key: a.id, size: 'sm', variant: a.primary ? 'default' : 'outline',
         title: `${a.command} (${item.repo || 'this repository'}): ${a.hint}`,
-        'aria-label': `${a.label}: sends ${a.command} to the chat`,
-        onClick: () => void sendCommand(ctx, a)
+        'aria-label': a.act ? `${a.label}, ${item.repo || 'this repository'}` : `${a.label}: puts ${a.command} in the chat box`,
+        onClick: () => void (a.act ? perform(ctx, a) : sendCommand(ctx, a))
       }, a.label)),
       url ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
         onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'Open ↗') : null),
@@ -598,8 +630,8 @@ function Empty({ ctx, problem }) {
     h(MiniLine, null),
     h('p', { className: 'fm-empty-title' }, 'No changes on the line yet'),
     h('p', { className: 'fm-empty-text' },
-      'When the agent commits, opens a pull request or asks for a review, the change shows up here and moves Gate → Review → Owner → Merge. Start with /foreman in the chat.'),
-    h(Button, { size: 'sm', variant: 'outline', onClick: () => void sendCommand(ctx, { command: '/foreman', mode: 'submit' }) }, 'Run /foreman'),
+      'When the agent commits, opens a pull request or asks for a review, the change shows up here and moves Gate → Review → Owner → Merge. '),
+    h(Button, { size: 'sm', variant: 'outline', onClick: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict' } }) }, 'Check this branch'),
     problem && PROBLEMS[problem] ? h('p', { className: 'fm-note' }, `${PROBLEMS[problem]} It is written again on the next change.`) : null)
 }
 
@@ -796,7 +828,7 @@ function useWhere(sid) {
 // `/foreman use --pin "<path>"`, or nothing for a path that could not be typed that way.
 function pointTo(path) {
   // eslint-disable-next-line no-control-regex
-  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use --pin "${path}"`, mode: 'submit' } : null
+  return path && !/["\u0000-\u001f\u007f]/.test(path) ? { command: `/foreman use --pin "${path}"`, act: { action: 'point' } } : null
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -818,7 +850,7 @@ function Differs({ ctx, where, sid, onStay }) {
     h('span', null, 'This chat is in ', h('b', null, where.here.name), ', and Foreman acts on ', h('b', null, where.target.name),
       where.target.pinned ? ' (chosen here with /foreman use)' : ` (${where.target.why})`, '.'),
     point ? h('button', { type: 'button', className: 'fm-run-show', title: point.command,
-      onClick: () => void sendCommand(ctx, point, sid) }, `Point to ${where.here.name}`) : null,
+      onClick: () => void perform(ctx, point, sid) }, `Point to ${where.here.name}`) : null,
     onStay ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', onClick: onStay }, 'Stay') : null)
 }
 
@@ -842,7 +874,7 @@ function ThisChat({ ctx, state, where, sid }) {
     h('h2', { className: 'fm-group-label' }, 'This chat'),
     h('p', { className: 'fm-this-path', title: here.path }, here.path || 'No folder'),
     !target ? h('p', { className: 'fm-this-line' }, 'No repository here: a command asks you which one. ',
-      h('button', { type: 'button', className: 'fm-run-show', onClick: () => void sendCommand(ctx, { command: '/foreman use', mode: 'submit' }, sid) }, 'Choose…'))
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => void perform(ctx, { command: '/foreman use', act: { action: 'repositories' } }, sid) }, 'Choose…'))
       : where.differs ? h(Differs, { ctx, where, sid })
         : h('p', { className: 'fm-this-line', 'data-ok': 'true', title: target.path }, 'Foreman acts on ', h('b', null, target.name),
           target.branch ? ` · ${target.branch}` : '', target.pinned && !here.repository ? ' (chosen here)' : ''),
@@ -851,8 +883,8 @@ function ThisChat({ ctx, state, where, sid }) {
 
 const lastPart = path => path.split(/[\\/]/).filter(Boolean).pop() || path
 
-// A command that could not tell its repository asks which one. A button sends the answer a person would type,
-// `/foreman use <number>`, with the question it answers, to the chat that asked, and Foreman goes on with the command.
+// A command that could not tell its repository asks which one. A button answers with the option's number and the
+// question it belongs to, for the chat that asked, and Foreman goes on with the command.
 function Choose({ ctx, run, sessionId, pane }) {
   const names = run.options.map(lastPart)
   return h('div', { className: 'fm-choose', role: 'group', 'aria-label': `Which repository is ${run.command} for?` },
@@ -863,7 +895,7 @@ function Choose({ ctx, run, sessionId, pane }) {
         'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×')),
     h('div', { className: 'fm-choose-options' }, run.options.map((path, i) => h('button', { key: String(i), type: 'button',
       className: 'fm-run-show', title: path,
-      onClick: () => void sendCommand(ctx, { command: `/foreman use ${i + 1} --for ${run.id}`, mode: 'submit' }, sessionId) },
+      onClick: () => void perform(ctx, { command: `/foreman use ${i + 1} --for ${run.id}`, act: { action: 'choose', id: run.id, option: i + 1 } }, sessionId) },
     names.filter(n => n === names[i]).length > 1 ? path : names[i]))),
     h('p', { className: 'fm-note' }, 'Foreman goes on with the command and remembers it for this chat. Another one: /foreman use <path>'))
 }
@@ -871,7 +903,8 @@ function Choose({ ctx, run, sessionId, pane }) {
 // The second step of a merge: exactly what will be merged, and the decision. The buttons answer this card by its id;
 // Foreman checks everything again and merges that commit or nothing.
 function Confirm({ ctx, run, card, sid }) {
-  const answer = what => () => void sendCommand(ctx, { command: `/foreman merge ${card.number} --${what} ${run.id}`, mode: 'submit' }, sid)
+  const answer = what => () => void perform(ctx, { command: `/foreman merge ${card.number} --${what} ${run.id}`,
+    act: { action: what, number: card.number, id: run.id } }, sid)
   const passing = card.ci === 'CI passing'
   return h('section', { className: 'fm-confirm', 'aria-label': `Merge pull request ${card.number}?` },
     h('div', { className: 'fm-meta' },
@@ -892,7 +925,9 @@ function Confirm({ ctx, run, card, sid }) {
 // One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
 // may not be this machine's); between two answers this one only adds the time since the last.
 function Run({ ctx, run, at, sessionId, pane }) {
-  const [open, setOpen] = useState(false)
+  const [chosen, setOpen] = useState(null)
+  const started = useValue($started)
+  const open = chosen === null ? started.includes(run.id) : chosen
   const now = useNow(1000)
   const running = run.state === 'running'
   const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))

@@ -46,6 +46,10 @@
     // Foreman's own read-only method; a page or a test says what it answers.
     request: function (method, params) {
       if (method === 'session.info') return Promise.resolve(preview.info ? preview.info(params) : { cwd: '/home/dev/app' })
+      if (method === 'plugin.foreman.act') {
+        say('did', JSON.stringify(params))
+        return Promise.resolve(preview.act ? preview.act(params) : { id: 'abcdefabcdef' })
+      }
       return preview.where ? Promise.resolve(preview.where(method, params)) : Promise.reject(new Error('no such method'))
     },
     composer: {
