@@ -494,7 +494,8 @@ async function readsAndWalks() {
   const asked = []
   let slow = {}
   S.preview.read = p => { asked.push(p); return slow[p.what] || answers[p.what] }
-  const m = mount(() => Promise.resolve(snap([item(6, { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass')] })])))
+  let commands = []
+  const m = mount(() => Promise.resolve(Object.assign(snap([item(6, { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass')] })]), { commands })))
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   const tab = async name => { [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click(); await sleep(100) }
   await sleep(150)
@@ -529,6 +530,56 @@ async function readsAndWalks() {
     await again()
     check(`change: no merge when ${name}`, m.buttons('Merge #7').length === 0, m.text())
   }
+  const lastDid = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  answers.change = Object.assign({}, change, { waits: [{ kind: 'unpushed', text: 'x' }], review: null })
+  await again()
+  m.buttons('Review')[0].click()
+  await sleep(30)
+  check('change: what is reviewed is what is shown, not the pull request without it', lastDid().branch === 'feat/7' && !('number' in lastDid()), JSON.stringify(lastDid()))
+  answers.change = Object.assign({}, change, { state: 'CLOSED' })
+  await again()
+  check('change: nothing to do with a closed one', m.buttons('Review').length === 0 && m.buttons('Reject').length === 0, m.text())
+  answers.change = Object.assign({}, change, { number: null, path: '/w/clone2' })
+  await again()
+  check('change: a branch of another clone is not this chat\'s to act on', m.buttons('Review').length === 0 && m.buttons('Merge').length === 0, m.text())
+  answers.change = Object.assign({}, change, { review: Object.assign({}, change.review, { stale: null }) })
+  await again()
+  check('change: not known is not earlier', m.text().includes('Not known if current') && !m.text().includes('Of an earlier version'), m.text())
+  const card = { number: 7, repo: 'acme/app', title: 'x', head: 'c'.repeat(40), base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: [], unreviewed: '' }
+  commands = [{ id: 'abcdef012388', command: '/foreman merge 7', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 4, headline: '', read: false, card }]
+  await again()
+  check('change: the card to confirm is where it was asked for', m.buttons('Confirm merge #7').length === 1 && m.text().includes('PASS WITH NOTES') === false && m.text().includes('Before it can merge') === false, m.text())
+  commands = []
+  await again()
+  S.preview.paneVisible.set(false)
+  asked.length = 0
+  await again()
+  check('hidden: a pane nobody sees asks nothing', asked.length === 0, JSON.stringify(asked))
+  S.preview.paneVisible.set(true)
+  await sleep(100)
+  check('hidden: it asks when it is back', asked.some(p => p.what === 'change'), JSON.stringify(asked))
+  host.state.focusedSessionId.set('chat-2')
+  await sleep(100)
+  check('another chat: the change was the other one\'s', m.buttons('Back').length === 0, m.text().slice(0, 200))
+  host.state.focusedSessionId.set('chat-1')
+  await sleep(100)
+  m.buttons(evil)[0].click()
+  await sleep(100)
+  check('focus: goes to the way back', w.document.activeElement === m.buttons('Back')[0])
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  check('focus: and back to the view', w.document.activeElement.getAttribute('role') === 'tab', w.document.activeElement.outerHTML.slice(0, 80))
+  answers.repository = Object.assign({}, answers.repository, { branch: Object.assign({}, answers.repository.branch, { commits: null }), prs: [
+    { number: 1, title: 'a', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'gate', stale: false, bounces: 0, max_bounces: 3, stages: [station('gate', 'fail')] } },
+    { number: 2, title: 'b', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'review', stale: false, bounces: 0, max_bounces: 3, stages: [station('gate', 'pass'), station('review', 'fail')] } },
+    { number: 3, title: 'c', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'bounced', stale: false, bounces: 2, max_bounces: 3, stages: [station('gate', 'pass')] } },
+    { number: 4, title: 'd', ci: '', closes: [], mergeable: 'MERGEABLE', line: { stage: 'ready', stale: true, bounces: 0, max_bounces: 3, stages: [] } }] })
+  await again()
+  check('repository: each row says how it stands', ['#1aBlocked at the gate', '#2bReview failed', '#3cBounced back · 2/3', '#4dNew commits'].every(t => m.text().includes(t)), m.text())
+  check('repository: commits that are not known are not said', !m.text().includes('No commits of its own'))
+  answers.repository.prs = [{ number: 7, title: evil, ci: '', closes: [], mergeable: 'MERGEABLE', line: null }]
+  await again()
+  m.buttons(evil)[0].click()
   answers.change = Object.assign({}, change, { review: Object.assign({}, change.review, { stale: true }) })
   await again()
   check('change: a review of something else is not this one\'s', m.text().includes('Of an earlier version') && m.buttons('Review again').length === 0, m.text())
@@ -542,9 +593,17 @@ async function readsAndWalks() {
   check('menu: the known ones', m.text().includes('shop2 waiting/w/shop') && m.text().includes('appThis one'), m.text().slice(0, 600))
   m.buttons('/w/shop')[0].click()
   await sleep(50)
-  const used = JSON.parse(kinds('did')[1] || '{}')
+  const used = lastDid()
   check('menu: picks by its path', used.action === 'use' && used.path === '/w/shop', JSON.stringify(used))
-  check('menu: closes', m.buttons('/w/shop').length === 0)
+  check('menu: closes, and the focus stays on it', m.buttons('/w/shop').length === 0 && w.document.activeElement === m.buttons('Another repository')[0])
+  const pick = headline => [{ id: 'abcdefabcdef', command: '/foreman use /w/shop', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: false }]
+  commands = pick('Foreman: /w/shop is not inside a git repository.')
+  await again()
+  check('menu: one that went wrong says so', m.text().includes('/w/shop is not inside a git repository'), m.text().slice(0, 500))
+  commands = pick('Foreman: pinned /w/shop for this session.')
+  await again()
+  check('menu: one that went well is not news', !m.text().includes('Foreman: pinned') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
+  commands = []
   target = { path: '/w/shop', name: 'shop', branch: 'main', why: 'pinned', pinned: true }
   asked.length = 0
   await again()

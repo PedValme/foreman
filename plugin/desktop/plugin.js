@@ -251,6 +251,9 @@ const RUN_WORDS = { choose: 'needs an answer', confirm: 'waits for you', done: '
 const $seen = atom([])
 // What was started from this window's buttons: its result opens by itself in the pane.
 const $started = atom([])
+// The repository picked from the menu: when it went well the pane already shows it, so its result is not news.
+const $quiet = atom([])
+const PINNED = /^Foreman: pinned /
 // What the person opened and has not hidden: it is read, and stays where they are reading it.
 const $reading = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
@@ -350,7 +353,7 @@ async function perform(ctx, action, sessionId = null) {
   }
   const id = answer && str(answer.id)
   if (!RUN_ID.test(id)) return notify((answer && str(answer.refused)) || `Foreman did not start ${action.command}.`)
-  if (action.quiet) return markSeen(id) // the pane itself shows what it did
+  if (action.quiet) $quiet.set([...$quiet.get(), id].slice(-20))
   $started.set([...$started.get(), id].slice(-50))
 }
 
@@ -680,6 +683,11 @@ function Panel({ ctx, store, refresh }) {
   const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
   const focused = useValue(hostState('focusedSessionId')) || null
   const where = useWhere(focused)
+  const chatWas = useRef(focused)
+  useEffect(() => { // a change is open for its chat
+    if (chatWas.current !== focused) $open.set(null)
+    chatWas.current = focused
+  }, [focused])
   const [othersOpen, setOthersOpen] = useState(false)
   // With a repository to act on, its changes are the list; the others' are one line below, opened on request.
   const mine = where && where.target ? items.filter(i => i && where.ids.includes(i.id)) : items
@@ -718,7 +726,11 @@ function Panel({ ctx, store, refresh }) {
   }
   const ready = state.phase === 'ready'
   const seen = useValue($seen)
-  const all = runsOf(state, seen)
+  const quiet = useValue($quiet)
+  const runs = runsOf(state, seen)
+  const settled = r => quiet.includes(r.id) && r.state === 'done' && PINNED.test(r.headline)
+  useEffect(() => { runs.filter(settled).forEach(r => markSeen(r.id)) }, [state, quiet])
+  const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running')))
   const fresh = all.filter(r => !r.read)
   const held = useValue($reading)
   const view = useValue($view)
@@ -733,9 +745,11 @@ function Panel({ ctx, store, refresh }) {
     list.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null)
   const chat = where ? h(ThisChat, { ctx, state, where, sid: focused }) : null
   let shown
-  if (open && focused) shown = h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope })
+  // What this chat asked shows where it was asked: a merge's card, a result to read.
+  const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
+  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify(open), ctx, sid: focused, open, scope }))
   else if (view === 'repository') {
-    shown = h('div', { className: 'fm-view' }, chat,
+    shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
   } else if (view === 'activity') {
     shown = h('div', { className: 'fm-view' }, commands([...fresh, ...all.filter(r => r.read)]) || h('p', { className: 'fm-note' }, 'What you ask Foreman today, here or with /foreman in a chat, stays in this list with its result.'))
@@ -756,7 +770,7 @@ function Panel({ ctx, store, refresh }) {
         h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null),
       h(Tabs, { ctx, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
-    h('div', { className: 'fm-scroll', role: 'tabpanel' }, shown))
+    h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
 }
 
 // ─── where: the folder a chat is in and the repository Foreman acts on ─────────────────────────────────────────────
@@ -991,6 +1005,7 @@ function Run({ ctx, run, at, sessionId, pane }) {
 const READ_MS = 60000
 const PENDING_MS = 3000 // Foreman says when an answer lands; this is for a word that got lost
 const MAX_READS = 40
+const SHOWN = atom(true) // where the desktop cannot say
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
 const reading = new Map() // question -> { busy, again, fresh }
@@ -1041,9 +1056,10 @@ function useRead(sid, params, scope = '') {
   const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
+  const visible = useValue(paneAtom() || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
   useEffect(() => {
-    if (key && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
-  }, [key, changed, beat])
+    if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
+  }, [key, changed, beat, visible])
   return { ...(got || { data: null, pending: Boolean(key), failed: false }), again: () => key && askRead(key, sid, params, true) }
 }
 
@@ -1062,9 +1078,10 @@ const $view = atom('you')
 const $open = atom(null)
 const openChange = (number, branch, repo) => $open.set(whole(number) ? { number, repo } : { branch: str(branch), repo })
 
+const tabs = {} // their elements, to give the focus back
+
 function Tabs({ ctx, counts }) {
   const view = useValue($view)
-  const tabs = useRef({})
   const pick = id => {
     $open.set(null)
     $view.set(id)
@@ -1075,10 +1092,10 @@ function Tabs({ ctx, counts }) {
     if (!step) return
     const next = VIEWS[(VIEWS.findIndex(([id]) => id === view) + step + VIEWS.length) % VIEWS.length][0]
     pick(next)
-    safe(() => tabs.current[next].focus(), null)
+    safe(() => tabs[next].focus(), null)
   }
   return h('div', { className: 'fm-tabs', role: 'tablist', 'aria-label': 'Foreman', onKeyDown: move },
-    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', ref: el => { tabs.current[id] = el }, className: 'fm-tab', 'aria-selected': view === id,
+    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', id: `fm-tab-${id}`, 'aria-controls': 'fm-view', ref: el => { tabs[id] = el }, className: 'fm-tab', 'aria-selected': view === id,
       tabIndex: view === id ? 0 : -1, onClick: () => pick(id) }, label, counts[id] ? h('span', { className: 'fm-tab-n' }, String(counts[id])) : null)))
 }
 
@@ -1088,8 +1105,11 @@ const VERDICT_WORD = { CLEAN: 'Clean', BLOCKED: 'Blocked', INCOMPLETE: 'Incomple
 const placeOf = r => (r.file ? `${r.file}${whole(r.line) ? ':' + r.line : ''}` : '')
 
 function Note({ read, what }) {
-  if (read.failed) return h('p', { className: 'fm-note', role: 'status' }, read.why || `Foreman did not answer about ${what}.`)
-  if (read.data && read.data.problem && !read.data.verdict && !read.data.branch) return h('p', { className: 'fm-note', role: 'status' }, str(read.data.problem))
+  const problem = read.data && !read.data.verdict && !read.data.branch ? str(read.data.problem) : ''
+  if (read.failed || problem) {
+    return h('p', { className: 'fm-refresh', role: 'status' }, read.failed ? read.why || `Foreman did not answer about ${what}.` : problem,
+      h('button', { type: 'button', className: 'fm-run-show', onClick: read.again }, 'Try again'))
+  }
   if (read.pending && !read.data) return h('p', { className: 'fm-note', role: 'status' }, `Reading ${what}…`)
   return null
 }
@@ -1123,9 +1143,9 @@ function prState(pr) {
   if (pr.draft) return ['rejected', 'Draft']
   if (pr.mergeable === 'CONFLICTING') return ['blocked', 'Conflicts']
   if (!pr.line || pr.line.stale) return ['rejected', pr.line ? 'New commits' : 'Not checked yet']
-  const item = shapeOf({ stage: pr.line.stage, stages: pr.line.stages, bounces: 0 }, 0)
+  const item = shapeOf(pr.line, 0)
   const st = stationsOf(item)
-  return [toneOf(item, groupOf(item, st)), item.stage === 'gate' ? 'At the gate' : item.stage === 'bounced' ? 'Bounced back' : pillText(item, st)]
+  return [toneOf(item, groupOf(item, st)), pillText(item, st)]
 }
 
 function RepositoryView({ ctx, sid, scope }) {
@@ -1143,13 +1163,13 @@ function RepositoryView({ ctx, sid, scope }) {
       h('div', { className: 'fm-meta' },
         h('span', { className: 'fm-box-title', title: str(branch.name) }, str(branch.name) || 'No branch'),
         branch.verdict ? h(Pill, { tone: VERDICT_TONE[branch.verdict] || 'rejected' }, VERDICT_WORD[branch.verdict] || str(branch.verdict)) : null),
-      h('p', { className: 'fm-reason-why' }, [commits ? plural(commits, 'commit', 'commits') + (branch.base ? ` over ${str(branch.base)}` : '') : 'No commits of its own',
+      h('p', { className: 'fm-reason-why' }, [commits ? plural(commits, 'commit', 'commits') + (branch.base ? ` over ${str(branch.base)}` : '') : branch.commits === 0 ? 'No commits of its own' : '',
         files ? plural(files, 'uncommitted file', 'uncommitted files') : ''].filter(Boolean).join(' · ')),
       branch.verdict ? null : h('p', { className: 'fm-reason-why' }, str(branch.problem) || 'No verdict.'),
       h(Reasons, { ctx, reasons: branch.reasons, more: branch.more }),
       h('div', { className: 'fm-actions' },
         h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads this branch; it spends model tokens.',
-          onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review' } }, sid) }, 'Review'),
+          onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review', repo: slugOf(d.slug) } }, sid) }, 'Review'),
         h('span', { className: 'fm-hint' }, 'Spends model tokens'))),
     d.github ? h('p', { className: 'fm-note', role: 'status' }, `Pull requests and issues: ${str(d.github)}.`) : [
       h('h2', { key: 'p', className: 'fm-group-label' }, `Pull requests · ${prs.length}`),
@@ -1178,11 +1198,16 @@ function Refresh({ read, at }) {
 function ChangeView({ ctx, sid, open, scope }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
+  const back = useRef(null)
+  useEffect(() => { safe(() => back.current.focus({ preventScroll: true }), null) }, [])
   const d = read.data
   const named = open.number ? `#${open.number}` : open.branch
   const url = d && str(d.url)
   const head = h('div', { className: 'fm-crumb' },
-    h('button', { type: 'button', className: 'fm-run-show fm-run-close', 'aria-label': 'Back', onClick: () => $open.set(null) }, '‹ Back'),
+    h('button', { type: 'button', className: 'fm-run-show fm-run-close', 'aria-label': 'Back', ref: back, onClick: () => {
+      $open.set(null)
+      safe(() => tabs[$view.get()].focus(), null) // what was pressed to open it is drawn again
+    } }, '‹ Back'),
     h('span', { className: 'fm-box-title', title: named }, `${open.repo ? lastPart(open.repo) + ' ' : ''}${named}`),
     url ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: url,
       onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'GitHub ↗') : null)
@@ -1195,12 +1220,18 @@ function ChangeView({ ctx, sid, open, scope }) {
   const findings = review ? listOf(review.findings) : []
   const live = d.state !== 'MERGED' && d.state !== 'CLOSED'
   const repo = slugOf(d.slug)
-  // Without a name to give, an action would act on the chat's repository: only when that is this one.
-  const what = !repo && str(d.path) !== scope ? null : whole(d.number) ? { number: d.number } : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
   const where = repo ? ` --repo ${repo}` : ''
   const waits = listOf(d.waits).filter(x => x.kind !== 'verdict') // the gate above says that one
+  const unpushed = waits.some(x => x.kind === 'unpushed')
+  // A pull request is the same in every clone, so its repository's name is enough. A branch is this clone's own: only
+  // when the chat acts on this very folder. Without a name, the action is the chat's repository's: the same condition.
+  const here = str(d.path) === scope
+  const asPr = whole(d.number) && (repo || here) ? { number: d.number } : null
+  const asBranch = here && argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
+  // What is shown is what is reviewed: the branch as it is here, not the pull request without it.
+  const toReview = unpushed ? asBranch : asPr || asBranch
   // Not where the pull request lacks what is here: the verdict above is not about what a merge would take.
-  const mergeable = live && whole(d.number) && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !waits.some(x => x.kind === 'unpushed' || x.kind === 'review')
+  const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed && !waits.some(x => x.kind === 'review')
   const reviewed = review && review.stale === false
   return h('div', { className: 'fm-view' }, head,
     h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),
@@ -1216,25 +1247,25 @@ function ChangeView({ ctx, sid, open, scope }) {
     h('section', { className: 'fm-part', 'aria-label': 'Review' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
         h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
-          !review ? 'Not reviewed' : review.stale !== false ? 'Of an earlier version' : review.error ? 'Could not run' : str(review.verdict))),
+          !review ? 'Not reviewed' : review.stale ? 'Of an earlier version' : review.stale !== false ? 'Not known if current' : review.error ? 'Could not run' : str(review.verdict))),
       review ? h('p', { className: 'fm-reason-why' }, [str(review.model), ago(review.at, now), review.same_model === true ? 'the same model that wrote it' : '', str(review.error)].filter(Boolean).join(' · ')) : null,
       findings.length ? h('ul', { className: 'fm-reasons' }, findings.map((f, i) => h(Reason, { key: String(i), ctx, tone: str(f.severity) === 'BLOCKING' ? 'blocked' : 'rejected', label: str(f.severity),
         place: placeOf(f), message: str(f.title), why: str(f.why), fix: str(f.fix) })), whole(review.more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${review.more} more`) : null) : null),
     whole(d.number) ? h('section', { className: 'fm-part', 'aria-label': 'GitHub' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'GitHub'),
-        h(Pill, { tone: !live ? 'merged' : d.draft || d.mergeable !== 'MERGEABLE' ? 'rejected' : 'merged' }, !live ? (d.state === 'MERGED' ? 'Merged' : 'Closed') : d.draft ? 'Draft' : d.mergeable === 'MERGEABLE' ? 'Can be merged' : d.mergeable === 'CONFLICTING' ? 'Conflicts' : 'Not known')),
+        h(Pill, { tone: !live ? 'merged' : d.draft || d.mergeable !== 'MERGEABLE' ? 'rejected' : 'merged' }, !live ? (d.state === 'MERGED' ? 'Merged' : 'Closed') : d.draft ? 'Draft' : d.mergeable === 'MERGEABLE' ? 'No conflicts' : d.mergeable === 'CONFLICTING' ? 'Conflicts' : 'Not known')),
       h('p', { className: 'fm-reason-why' }, [str(d.ci), Array.isArray(d.closes) && d.closes.length ? `closes ${d.closes.map(str).join(', ')}` : ''].filter(Boolean).join(' · '))) : null,
     waits.length ? h('section', { className: 'fm-part', 'aria-label': 'Before it can merge' }, h('span', { className: 'fm-box-title' }, 'Before it can merge'),
       h('ul', { className: 'fm-waits' }, waits.map((x, i) => h('li', { key: String(i) }, capital(str(x.text)))))) : null,
     h(Timeline, { events: item.events, now }),
-    live && what ? h('div', { className: 'fm-actions' },
+    live && (asPr || toReview) ? h('div', { className: 'fm-actions' },
       mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it and reviews it first; then you confirm the exact commit.',
         onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo } }, sid) }, `Merge #${d.number}`) : null,
-      whole(d.number) ? h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: add a note and press Enter.',
+      asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Puts the command in the chat box: add a note and press Enter.',
         onClick: () => void sendCommand(ctx, { command: `/foreman reject ${d.number}${where}`, mode: 'draft' }) }, 'Reject…') : null,
-      h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
-        onClick: () => void perform(ctx, { command: `/foreman review ${d.number || d.branch}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...what, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
-      reviewed ? 'Review again' : 'Review')) : null,
+      toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
+        onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
+      reviewed ? 'Review again' : 'Review') : null) : null,
     h(Refresh, { read, at: d.read_at }))
 }
 
@@ -1261,13 +1292,18 @@ function RepoMenu({ ctx, sid, label, scope }) {
   const found = typed.trim().toLowerCase()
   const shown = found ? list.filter(r => `${str(r.name)} ${str(r.path)}`.toLowerCase().includes(found)) : list
   const isPath = /^(~|\/|[A-Za-z]:[\\/])/.test(typed.trim())
-  const use = (path, known) => {
+  const button = useRef(null)
+  const close = () => {
     setOpen(false)
     setTyped('')
+    safe(() => button.current.focus(), null)
+  }
+  const use = (path, known) => {
+    close()
     void perform(ctx, { command: `/foreman use ${path}`, act: { action: 'use', path }, quiet: known }, sid)
   }
-  return h('div', { className: 'fm-menu-wrap', onKeyDown: e => { if (e.key === 'Escape') setOpen(false) } },
-    h('button', { type: 'button', className: 'fm-run-show fm-menu-button', 'aria-expanded': open, 'aria-label': 'Choose the repository of this chat', onClick: () => setOpen(!open) },
+  return h('div', { className: 'fm-menu-wrap', onKeyDown: e => { if (e.key === 'Escape') close() } },
+    h('button', { type: 'button', ref: button, className: 'fm-run-show fm-menu-button', 'aria-expanded': open, 'aria-label': 'Choose the repository of this chat', onClick: () => setOpen(!open) },
       label, h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›')),
     open ? h('div', { className: 'fm-menu' },
       h('input', { className: 'fm-input', type: 'text', value: typed, placeholder: 'Search, or paste a path…', 'aria-label': 'Search a repository, or type its path', autoFocus: true, spellCheck: false,

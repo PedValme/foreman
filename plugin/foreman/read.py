@@ -130,8 +130,10 @@ def _on_the_line(item: Optional[dict], head: Optional[str]) -> Optional[dict]:
     """A change's place on Foreman's line. ``stale``: what it says is of another commit than ``head``."""
     if item is None:
         return None
-    return {"stage": _said(pipeline.shown_stage(item)), "text": _said(pipeline.line(item), 400),
-            "stale": item["head"] != head if item.get("head") and head else None}
+    shown = panel_api.normalize_item(item) or {}
+    return dict({"stage": _said(pipeline.shown_stage(item)), "text": _said(pipeline.line(item), 400),
+                 "stale": item["head"] != head if item.get("head") and head else None},
+                **{k: shown.get(k) for k in ("stages", "bounces", "max_bounces")})
 
 
 def _facts(pr: dict, name: str) -> dict:
@@ -208,8 +210,10 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: 
 # ─── change ──────────────────────────────────────────────────────────────────
 
 def _same_base(made: Any, today: Any) -> bool:
-    """A branch's review names its base as the clone does (``origin/main``), a pull request's as GitHub does."""
-    return not made or not today or made == today or made == "origin/%s" % today or today == "origin/%s" % made
+    """A branch's review names its base as the clone does (``origin/main``, ``upstream/main`` in a fork's), a pull
+    request's as GitHub does."""
+    made, today = str(made or ""), str(today or "")
+    return not made or not today or made == today or made.partition("/")[2] == today or today.partition("/")[2] == made
 
 
 def _stored(v: dict, slug: str, root: str) -> tuple:
@@ -323,7 +327,7 @@ def _change(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool
     line = _on_the_line(item, head)
     if line is not None:
         shown = panel_api.normalize_item(item) or {}
-        line.update({k: shown.get(k) for k in ("stages", "events", "bounces", "max_bounces", "updated")})
+        line.update({k: shown.get(k) for k in ("events", "updated")})
     stored, blocks = _review(v, own, slug, root)
     return dict({"number": number, "branch": _said(branch or known.get("branch")),
                  "title": _said(title or known.get("title"), panel_api.MAX_TITLE),

@@ -115,6 +115,8 @@ class Answers(ReadCase):
         self.assertEqual((seven["number"], seven["closes"], seven["ci"], seven["mergeable"], seven["draft"]),
                          (7, ["#3"], "no CI checks", "MERGEABLE", False))
         self.assertEqual((seven["line"]["stage"], seven["line"]["stale"]), ("review", True))  # another commit passed
+        self.assertEqual([s["name"] for s in seven["line"]["stages"]], ["gate", "review", "owner", "merge"])
+        self.assertIn("bounces", seven["line"])
         self.assertIsNone(got["prs"][1]["line"])
         self.assertEqual([i["number"] for i in got["issues"]], [9])
         self.assertFalse([c for c in self.gh.calls if c[:2] in (["pr", "view"], ["pr", "diff"])])  # no verdict for each
@@ -221,6 +223,12 @@ class Answers(ReadCase):
         self.assertEqual((got["review"]["stale"], [w["kind"] for w in got["waits"]]), (False, ["review"]))
         self.write("app.py", "x = 3\n")
         self.assertIsNone(self.ask("change", fresh=True)["review"])  # it is not of what is here
+
+    def test_the_same_base_by_another_name(self):
+        for made, today, same in (("origin/main", "main", True), ("upstream/main", "main", True), ("main", "upstream/main", True),
+                                  ("stack-1", "main", False), ("origin/stack-1", "main", False), (None, "main", True)):
+            with self.subTest(made=made, today=today):
+                self.assertEqual(read._same_base(made, today), same)
 
     def test_a_review_from_before_a_retarget_is_stale(self):
         self.one(baseRefName="release")
