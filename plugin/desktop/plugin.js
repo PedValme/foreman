@@ -1321,8 +1321,9 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
   // A pull request is the same in every clone, so its repository's name is enough. A branch is this clone's own: only
   // when the chat acts on this very folder. Without a name, the action is the chat's repository's: the same condition.
   const here = str(d.path) === scope
-  // Elsewhere, the folder that is open: a name could be another clone's, or one Foreman was never pointed at.
-  const target = here || !str(d.path) ? repo : str(d.path)
+  // The folder that is open, not its name: a name could be another clone's, a fork's while the pull request is its
+  // parent's, or one Foreman was never pointed at.
+  const target = str(d.path) || repo
   const asPr = whole(d.number) && (repo || here) ? { number: d.number } : null
   // The branch the chat is on goes without its name: by name only its commits would be read, not what is uncommitted.
   const asBranch = !here ? null : d.branch && d.branch === current ? {} : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null

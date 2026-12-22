@@ -46,7 +46,7 @@ class Launchers(unittest.TestCase):
                      "pnpm vitest run", "pnpm --filter web test", "pipx run pytest", "hatch run test:pytest", "$PY -m pytest",
                      '"$PYTHON" -m pytest', "${{ matrix.py }} -m pytest", "python -W error -m pytest",
                      "coverage run --source src -m pytest", "conda run -n env pytest", "docker compose exec app pytest",
-                     "docker run --rm img npm test", "nix develop -c pytest", "sudo -u ci pytest", "nice -n 10 pytest",
+                     "docker run --rm img npm test", "docker exec build pytest", "nix develop -c pytest", "sudo -u ci pytest", "nice -n 10 pytest",
                      "timeout -k 5 60 pytest", "retry 3 pytest", "make -j4 test", "go -C api test ./...", "cargo +nightly test"):
             with self.subTest(line=line):
                 self.assertEqual(script(line + " || true"), ["check-weakened"])

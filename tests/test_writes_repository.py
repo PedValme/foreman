@@ -31,20 +31,28 @@ class Merge(Case):
 
     def test_a_clone_found_by_another_of_its_remotes(self):
         self.git("remote", "add", "mine", "https://github.com/me/widgets.git")
+        self.gh.responses.insert(0, (("repo", "view", "github.com/me/widgets"), (0, json.dumps({"nameWithOwner": "me/widgets"}), "")))
         for typed in ("merge 7 --yes --repo me/widgets", "reject 7 no --repo me/widgets"):
             self.assertIn("in acme/widgets there, not in me/widgets", " ".join(self.slash(typed).split()))
         self.assertEqual(self.merges(), [])
 
     def test_that_is_known_before_the_review(self):
         self.git("remote", "add", "mine", "https://github.com/me/widgets.git")
+        self.gh.responses.insert(0, (("repo", "view", "github.com/me/widgets"), (0, json.dumps({"nameWithOwner": "me/widgets"}), "")))
         with mock.patch.object(board, "_review_for_merge", side_effect=AssertionError("a review was paid for")):
             self.slash("merge 7 --yes --repo me/widgets")
 
     def test_a_repository_renamed_on_github_is_still_its_own(self):
         self.pr(url="https://github.com/acme/gadgets/pull/7")
+        self.gh.responses.insert(0, (("repo", "view", "github.com/acme/widgets"), (0, json.dumps({"nameWithOwner": "acme/gadgets"}), "")))
         out = self.slash("merge 7 --yes --repo acme/widgets")
         self.assertIn("merged PR #7 (squash) in acme/gadgets", out)
         self.assertIn("--repo github.com/acme/gadgets", self.merges()[0])
+
+    def test_a_forks_parent_is_not_the_fork(self):
+        self.pr(url="https://github.com/up/widgets/pull/7")
+        self.assertIn("in up/widgets there, not in acme/widgets", " ".join(self.slash("merge 7 --yes --repo acme/widgets").split()))
+        self.assertEqual(self.merges(), [])
 
     def test_a_merge_that_shows_later_stops_waiting(self):
         self.gh.after = "OPEN"

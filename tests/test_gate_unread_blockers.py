@@ -43,6 +43,20 @@ class UnreadCommands(test_gate.GitRepoCase):
                 self.assertEqual(action, "block")
                 self.assertIn("test-skipped", message)
 
+    def test_a_message_written_with_all_keeps_the_all(self):
+        self.write("tests/test_a.py", "import pytest\n%s\ndef test_a(): assert True\n" % SKIP)  # not staged
+        for command in ('git commit -am"fix $X"', 'git commit -am "fix $X"'):
+            self.assertEqual(self.says(command)[0], "block", command)
+        self.assertEqual(self.says('git commit --allow-empty -m"fix $X"')[0], "pass")
+        self.assertIn("skips the repository's git hooks", self.says('git commit -nm"fix the thing"')[1])
+
+    def test_the_branch_that_is_written_is_the_one_read(self):
+        self.git("checkout", "-q", "-b", "release")
+        self.rig(commit=True)
+        self.git("checkout", "-q", "work")
+        self.assertEqual(self.says('git push origin release:"$DEST"')[0], "block")
+        self.assertEqual(self.says('git push origin work:"$DEST"')[0], "approve")
+
     def test_what_is_on_the_branch_is_refused(self):
         self.rig(commit=True)
         for command in ('git push origin "$BRANCH"', 'BRANCH=$(git branch --show-current) && git push -u origin "$BRANCH"',

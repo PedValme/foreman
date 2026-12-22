@@ -1672,12 +1672,18 @@ def _on_repo(v: dict) -> str:
 
 def _not_the_named(root: str, v: dict, where: str) -> str:
     """Why nothing is written when ``--repo owner/name`` named a repository and the pull request is another's: a clone
-    is found by any of its remotes, and ``gh`` picks one of them. A name no remote has is the same repository renamed on
-    GitHub, or the parent of the only fork there is: what is confirmed and what is answered say it."""
+    is found by any of its remotes, and ``gh`` picks one, or the parent of a fork. A repository renamed on GitHub is still
+    the one that was named: GitHub is asked, only when the two names differ."""
     _words, named, _problem = take_repo_option(where or "")
     name = v.get("name") or ""
-    if not named or not _REPO_NAME.match(named) or not name or named.lower() == name.lower() \
-            or name.lower() not in remote_names(root):
+    if not named or not _REPO_NAME.match(named) or not name or named.lower() == name.lower():
+        return ""
+    host = _on_repo(v)[8:].split("/")[0]
+    try:
+        now = gh_json(["repo", "view", "%s/%s" % (host, named) if host else named, "--json", "nameWithOwner"], root)
+    except GhError:
+        now = None
+    if isinstance(now, dict) and str(now.get("nameWithOwner") or "").lower() == name.lower():
         return ""
     return wrap("Foreman wrote nothing: PR #%d is in %s there, not in %s, the repository you named. Name the first with "
                 "`--repo` if it is the one you mean." % (v["number"], detector.one_line(name), named))
