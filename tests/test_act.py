@@ -198,7 +198,7 @@ class Actions(MergeCase):
     # ─── what is let in ──────────────────────────────────────────────────────
 
     def test_only_what_is_on_the_list(self):
-        for action in ("allow", "reject", "notify", "merge 7 --yes", "", None, 3, ["merge"], "__class__"):
+        for action in ("allow --deny", "reject 7", "use --pin", "notify", "merge 7 --yes", "", None, 3, ["merge"], "__class__"):
             self.assertIn("does not know that action", self.refused(action, number=7))
 
     def test_each_value_is_what_it_says_or_nothing_starts(self):

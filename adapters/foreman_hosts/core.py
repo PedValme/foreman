@@ -1251,7 +1251,7 @@ def end_of_turn(host: Host, cwd: str = "", session: str = "", turn: str = "") ->
 _PERSON_COMMAND = re.compile(r"^\s*/foreman(?:[:\s]\s*(.*))?$", re.S | re.I)
 PERSON_SUBCOMMANDS = {
     "status": "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)",
-    "allow": "[id]  list findings the agent marked, or allow one of them (you only)",
+    "allow": "[[--deny] <id>]  list findings the agent marked, allow one, or say no to it (you only)",
     "review": "[pr|branch] [--fresh]  a fresh session that did not write the code reviews the change (advisory)",
     "reviewer": "[model] [effort]  who reviews: show it, set it, or `default`; `every-turn on|off` for when",
     "help": "this help",
@@ -1333,7 +1333,7 @@ def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
     if name == "allow":
         if rest and not host.attended():
             return ("Foreman: allowing a finding needs a person at the session, and nobody is attending this one. "
-                    "Type `%s` in %s." % (host.person("allow " + rest.split()[0]), attend_here(host)))
+                    "Type `%s` in %s." % (host.person("allow " + " ".join(rest.split()[:2])), attend_here(host)))
         return commands.cmd_allow(rest)
     if name == "help":
         return _help(host)

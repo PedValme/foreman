@@ -191,8 +191,9 @@ class PreToolUse(ClaudeCase):
         self.assertEqual(self.decision(out)[0], "deny")
 
     def test_the_agent_cannot_type_the_persons_allow_through_a_nested_session(self):
-        out = self.tool("Bash", command="claude -p '/foreman:allow 3f2a'")
-        self.assertEqual(self.decision(out)[0], "deny")
+        for words in ("/foreman:allow 3f2a", "/foreman:allow --deny 3f2a"):
+            out = self.tool("Bash", command="claude -p '%s'" % words)
+            self.assertEqual(self.decision(out)[0], "deny", words)
 
 
 class PersonCommands(ClaudeCase):

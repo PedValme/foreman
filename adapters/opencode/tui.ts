@@ -17,7 +17,7 @@
 // Installed as a folder in a `plugins` folder of OpenCode's configuration (the TUI loads only folders): OpenCode's
 // server takes `server.ts` from it and its TUI this file. No import beyond Node's built-ins and `foreman.ts`.
 
-import { HOOK, ask, modelOf, needsPerson, questionOf } from "./foreman.ts"
+import { HOOK, ask, decision, modelOf, needsPerson, questionOf } from "./foreman.ts"
 import type { Answer, Option, Request } from "./foreman.ts"
 
 // neutral.py: twelve minutes for a command that can merge (the review's seven and gh's three, with room), so Foreman
@@ -75,14 +75,15 @@ export async function run(ctx: any, input: string | undefined, hook = HOOK, pyth
   const args = (input ?? "").trim()
   const session = sessionOf(ctx)
   if (needsPerson(args)) {
-    const id = args.split(/\s+/)[1]
+    const { id, deny, question } = decision(args)
     const ok = await ctx.ui.dialog.confirm({
       title: "Foreman",
-      message: `Allow the Foreman finding ${id}?`,
-      label: { confirm: "Allow", cancel: "Cancel" },
+      message: question,
+      label: { confirm: deny ? "Do not allow" : "Allow", cancel: "Cancel" },
     })
     if (ok !== true) {
-      show(ctx, `Foreman: the finding ${id} was not allowed (you cancelled).`)
+      show(ctx, deny ? `Foreman: nothing was changed about the finding ${id} (you cancelled).`
+        : `Foreman: the finding ${id} was not allowed (you cancelled).`)
       return
     }
   }
@@ -135,7 +136,7 @@ export default {
           id: "foreman.command",
           title: "Foreman",
           description: "Foreman: the board, verdict, pipeline, prs, issues, use, merge <pr>, reject <pr>, status, "
-                       + "allow [id], review, reviewer, help",
+                       + "allow [[--deny] id], review, reviewer, help",
           slash: { name: "foreman", arguments: true },
           // Not awaited: the TUI waits for a slash command before it takes the next prompt, and a review or a merge
           // takes minutes. The person keeps the prompt; Foreman's dialogs come when they are ready.

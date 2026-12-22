@@ -210,7 +210,7 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   when it used the shell, any difference in the repository the shell ran in. A turn that only talked is never sent
   back. Not seen at this point (the commit gate still sees it): a shell edit in another repository reached with
   `cd` inside one command, and a change inside a folder git already listed as untracked.
-- **Your commands**, answered by the hook with no model turn: `/foreman:status [path]`, `/foreman:allow [id]`,
+- **Your commands**, answered by the hook with no model turn: `/foreman:status [path]`, `/foreman:allow [[--deny] <id>]`,
   `/foreman:help`. Allowing a finding needs you at an interactive session: with `-p` it does nothing.
 - **The review**, `/foreman:review [pull request|branch] [--fresh]`: Foreman starts a fresh Claude Code session that
   did not write the code (`claude -p`, no tools, no project settings, your own login), gives it the diff and checks

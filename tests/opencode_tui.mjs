@@ -74,9 +74,12 @@ if (scenario === "reads") {
   const blocked = await server.ask({ event: "shell", command: "git commit -m green", cwd: repo, session: "s1", turn: "" })
   out.id = (/id ([0-9a-f]+)\)/.exec(blocked.message ?? "") ?? [])[1] ?? ""
   confirmAnswer = false
+  out.notDenied = await type("allow --deny " + out.id)
   out.cancelled = await type("allow " + out.id)
   out.still = await server.ask({ event: "shell", command: "git commit -m green", cwd: repo, session: "s1", turn: "" })
   confirmAnswer = true
+  out.denied = await type("allow --deny " + out.id)
+  out.afterNo = await server.ask({ event: "shell", command: "git commit -m green", cwd: repo, session: "s1", turn: "" })
   out.allowed = await type("allow " + out.id)
   out.after = await server.ask({ event: "shell", command: "git commit -m green", cwd: repo, session: "s1", turn: "" })
 } else if (scenario === "writes") {

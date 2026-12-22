@@ -5,6 +5,10 @@ turn it into a *grant*: slash commands are typed by the user, never called by th
 finding's fingerprint (rule, file and the marked line's content) and to the repository it was found in, so an
 unrelated change, or the same line in another repository, cannot reuse it; and it expires after 24 hours.
 
+The person can also say no (``/foreman allow --deny <id>``): the finding is kept as *denied*, by the same key. It then
+waits for nobody and blocks like one that was never marked (``with_denials``), until the marked line changes (another
+key) or the person allows it after all.
+
 The store is a JSON file in the plugin's data directory (``plugin_data_dir``), outside the repository. Its keys are
 ``<fingerprint>:<repository tag>``; a key without a tag (written before grants were scoped) matches nothing.
 """
@@ -16,12 +20,15 @@ import os
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from typing import Iterable, Optional
 
 GRANTS_FILE = "foreman-grants.json"
 GRANT_TTL_SECONDS = 24 * 3600
 PENDING_TTL_SECONDS = 7 * 24 * 3600
 MAX_PENDING = 200
+MAX_DENIED = 200  # the newest: a denial has no end of its own, and one that is dropped is only asked about again
+_SECTIONS = {"pending": "created", "granted": "expires", "denied": "denied_at"}  # each with the time its entries carry
 
 # Tests point this at a temporary directory.
 STORE_DIR_OVERRIDE: Optional[str] = None
@@ -57,19 +64,14 @@ def _load() -> dict:
         with open(store_path(), "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return {"pending": {}, "granted": {}}
-    if not isinstance(data, dict):
-        return {"pending": {}, "granted": {}}
+        data = None
     out = {}
-    for key in ("pending", "granted"):
-        section = data.get(key, {})
-        out[key] = section if _valid_section(section) else {}
-    for entry in out["granted"].values():
-        if not isinstance(entry.get("expires"), (int, float)):
-            entry["expires"] = 0
-    for entry in out["pending"].values():
-        if not isinstance(entry.get("created"), (int, float)):
-            entry["created"] = 0
+    for name, at in _SECTIONS.items():
+        section = data.get(name, {}) if isinstance(data, dict) else {}
+        out[name] = section if _valid_section(section) else {}
+        for entry in out[name].values():
+            if not isinstance(entry.get(at), (int, float)):
+                entry[at] = 0
     return out
 
 
@@ -97,6 +99,8 @@ def _prune(data: dict, now: float) -> None:
         newest = sorted(pending.items(), key=lambda kv: kv[1].get("created", 0))[-MAX_PENDING:]
         pending = dict(newest)
     data["pending"] = pending
+    denied = [(k, v) for k, v in data["denied"].items() if ":" in k]
+    data["denied"] = dict(sorted(denied, key=lambda kv: kv[1]["denied_at"])[-MAX_DENIED:])
 
 
 _TAGS: dict = {}  # resolved root -> tag: one git call per repository and process
@@ -139,8 +143,21 @@ def is_granted(fingerprint: str, repo: str) -> bool:
     return bool(grant and grant.get("expires", 0) > time.time())
 
 
+def with_denials(findings: Iterable, repo: str) -> list:
+    """``findings``, each marked one the person did not allow in ``repo`` turned into a blocker that says so. What
+    judges findings starts here, so a denied one blocks everywhere and waits nowhere."""
+    findings = list(findings)
+    if not any(f.allowed for f in findings):
+        return findings
+    with _lock:
+        denied = _load()["denied"]
+    return [replace(f, allowed=False, message="%s (the user did not allow its `foreman:allow` mark, id %s: it has to be "
+                                              "fixed)" % (f.message, f.short_id))
+            if f.allowed and denied and _key(f.fingerprint, repo) in denied else f for f in findings]
+
+
 def record_pending(findings: Iterable, repo: str = "") -> None:
-    """Remember marked findings so the user can list and allow them."""
+    """Remember marked findings so the user can list and allow them. One already decided does not wait again."""
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
@@ -149,18 +166,18 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
         _prune(data, now)
         for f in findings:
             key = _key(f.fingerprint, repo)
-            if key in data["granted"]:
+            if key in data["granted"] or key in data["denied"]:
                 continue
             data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
                                     "message": f.message, "repo": repo, "created": now}
         _save(data)
 
 
-def _shown_ids(section: dict) -> dict:
-    """key -> the id to show: the finding's short id, with its repository's tag when the same finding waits in
-    more than one repository."""
+def _shown_ids(data: dict) -> dict:
+    """key -> the id to show: the finding's short id, with its repository's tag when the same finding waits, or was
+    decided, in more than one repository."""
     by_short = {}
-    for key in section:
+    for key in {**data["pending"], **data["granted"], **data["denied"]}:
         by_short.setdefault(key[:8], []).append(key)
     out = {}
     for short, keys in by_short.items():
@@ -170,11 +187,12 @@ def _shown_ids(section: dict) -> dict:
 
 
 def pending() -> list:
+    """What waits, the oldest first; ``key`` names each one exactly, for ``grant`` and ``deny``."""
     with _lock:
         data = _load()
         _prune(data, time.time())
-    shown = _shown_ids(data["pending"])
-    items = [dict(v, id=shown[k]) for k, v in data["pending"].items()]
+    shown = _shown_ids(data)
+    items = [dict(v, id=shown[k], key=k) for k, v in data["pending"].items()]
     return sorted(items, key=lambda v: v.get("created", 0))
 
 
@@ -184,33 +202,48 @@ def pending_ids(repo: str) -> dict:
         data = _load()
         _prune(data, time.time())
     tag = repo_tag(repo)
-    return {k.partition(":")[0]: shown for k, shown in _shown_ids(data["pending"]).items() if k.partition(":")[2] == tag}
+    shown = _shown_ids(data)
+    return {k.partition(":")[0]: shown[k] for k in data["pending"] if k.partition(":")[2] == tag}
 
 
-def grant(short_id: str) -> tuple:
-    """(True, entry) when ``short_id`` names one pending finding, else (False, reason). ``<id>:<tag>`` picks the
-    repository when the same finding waits in several."""
+def grant(short_id: str, repo: str = "") -> tuple:
+    """(True, entry) when ``short_id`` names one finding that waits, or that the person had denied; else (False,
+    reason). ``<id>:<tag>``, or ``repo``, picks the repository when the same finding waits in several."""
+    now = time.time()
+    return _decide(short_id, repo, ("pending", "denied"), "granted", {"granted_at": now, "expires": now + GRANT_TTL_SECONDS})
+
+
+def deny(short_id: str, repo: str = "") -> tuple:
+    """As ``grant``, for a no: of a finding that waits, or that the person had allowed."""
+    return _decide(short_id, repo, ("pending", "granted"), "denied", {"denied_at": time.time()})
+
+
+def _decide(short_id: str, repo: str, sources: tuple, to: str, stamp: dict) -> tuple:
     short_id = (short_id or "").strip().lower()
     want_fp, _, want_tag = short_id.partition(":")
     if len(want_fp) < 4:
         return False, "Give the id Foreman printed (at least 4 characters)."
+    in_repo = repo_tag(repo)
     with _lock:
-        data, now = _load(), time.time()
-        _prune(data, now)
-        matches = [k for k in data["pending"] if ":" in k and k.partition(":")[0].startswith(want_fp)
-                   and k.partition(":")[2].startswith(want_tag)]
+        data = _load()
+        _prune(data, time.time())
+        found = {k: v for name in sources for k, v in data[name].items()}
+        matches = [k for k in found if k.partition(":")[0].startswith(want_fp)
+                   and k.partition(":")[2].startswith(want_tag) and (not repo or k.partition(":")[2] == in_repo)]
         if not matches:
             return False, "No pending finding with id `%s`." % short_id
         if len(matches) > 1:
             if len({k.partition(":")[0] for k in matches}) == 1:
-                shown = _shown_ids(data["pending"])
+                shown = _shown_ids(data)
                 return False, "Id `%s` waits in several repositories; give one of %s." % (
-                    short_id, ", ".join("`%s` (%s)" % (shown[k], data["pending"][k].get("repo") or "?")
+                    short_id, ", ".join("`%s` (%s)" % (shown[k], found[k].get("repo") or "?")
                                         for k in matches))
             return False, "Id `%s` is ambiguous; give more characters." % short_id
-        fp = matches[0]
-        entry = data["pending"].pop(fp)
-        entry.update(granted_at=now, expires=now + GRANT_TTL_SECONDS)
-        data["granted"][fp] = entry
+        key = matches[0]
+        entry = {k: v for k, v in found[key].items() if k not in ("granted_at", "expires", "denied_at")}
+        entry.update(stamp)
+        for name in sources:
+            data[name].pop(key, None)
+        data[to][key] = entry
         _save(data)
     return True, entry

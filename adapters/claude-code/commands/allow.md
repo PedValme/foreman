@@ -1,6 +1,6 @@
 ---
-description: "Foreman: list the findings the agent marked, or allow one of them (you only)"
-argument-hint: "[id]"
+description: "Foreman: list the findings the agent marked, allow one, or say no to it (you only)"
+argument-hint: "[[--deny] <id>]"
 disable-model-invocation: true
 ---
 Foreman's hook answers this command before it reaches you, and it did not: Foreman's hooks are not running in this

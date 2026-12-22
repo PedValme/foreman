@@ -834,7 +834,7 @@ def _local_has_github(root: str) -> Optional[str]:
 def _split(findings: list, repo_root: str, record: bool = True) -> tuple:
     """(blockers, marked and waiting for a person, allowed by the person) as dicts; waiting ones are recorded, unless
     ``record`` is False (what the pane reads writes nothing)."""
-    findings = gate._dedupe(findings)
+    findings = grants.with_denials(gate._dedupe(findings), repo_root)
     blockers = [f for f in findings if not f.allowed]
     marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, repo_root)]
     granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, repo_root)]
@@ -1206,8 +1206,9 @@ def local_branches(root: str, deadline: float) -> list:
             count = repo.try_git("rev-list", "--count", "%s..refs/heads/%s" % (base, name))
             report = detector.scan_range(repo, base, "refs/heads/" + name, scope="branch", base_label=label,
                                          sarif_at_head=True)
-            blockers = [f for f in report.findings if not f.allowed]
-            marked = [f for f in report.findings if f.allowed and not grants.is_granted(f.fingerprint, repo.root)]
+            findings = grants.with_denials(report.findings, repo.root)
+            blockers = [f for f in findings if not f.allowed]
+            marked = [f for f in findings if f.allowed and not grants.is_granted(f.fingerprint, repo.root)]
             verdict = _verdict_word({"verdict": verdict_of(blockers, report.errors, marked),
                                      "blockers": blockers, "marked": marked})
             lines.append("  %-28s %4s ahead  %s" % (trim(name, 28), count or "?", verdict))
@@ -1432,14 +1433,15 @@ def _terminal(command: str, root: str, timeout: int = MERGE_TIMEOUT) -> tuple:
     return "failed", ("exit %s: " % exit_code if exit_code not in (None, "") else "") + tail
 
 
-def _outcome_text(state: str, detail: str, what: str, command: str) -> str:
+def _outcome_text(state: str, detail: str, what: str, command: str, left: str = "") -> str:
+    """How ``command`` ended. ``left``: what is true when it did nothing, where that is not "nothing was changed"."""
     # gh's and the terminal's words, each line behind "  | ": none of them can read as a line of Foreman's own
     detail = "\n".join(detector.shown_lines(detail)) if state != "unavailable" else detector.one_line(detail)
     if state == "done":
         return "Foreman: %s.%s" % (what, "\n" + detail if detail else "")
     if state == "denied":
-        return "Foreman: Hermes's approval denied `%s`; nothing was changed.%s" % (command, "\n" + detail if detail
-                                                                                    else "")
+        return "Foreman: Hermes's approval denied `%s`; %s.%s" % (command, left or "nothing was changed",
+                                                                  "\n" + detail if detail else "")
     if state == "waiting":
         return "Foreman: Hermes is waiting for your approval of `%s`; approve or deny it there." % command
     if state == "background":
@@ -1453,7 +1455,8 @@ def _outcome_text(state: str, detail: str, what: str, command: str) -> str:
                 % (command, "\n" + detail if detail else ""))
     if state == "unavailable":
         return "Foreman: %s, so `%s` was not run. You can run it yourself in a terminal." % (detail, command)
-    return "Foreman: `%s` failed; nothing was changed by Foreman.%s" % (command, "\n" + detail if detail else "")
+    return "Foreman: `%s` failed; %s.%s" % (command, left or "nothing was changed by Foreman",
+                                            "\n" + detail if detail else "")
 
 
 def _the_pull_request(root: str) -> tuple:
@@ -1704,15 +1707,15 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
         label = "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).
-        question = ("%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s · %s\n"
-                    "Will run: gh pr merge %d --%s --delete-branch (pinned to %s)\n"
-                    "Choose %s to merge, or Cancel.") % (
+        question = "%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s" % (
             first, noted, warn, number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
             trim(v.get("base"), 60) or "its base", trim(v.get("title"), WIDTH),
-            trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue", trim(ci, 60),
-            number, method, v["head_oid"][:7], label)
-        _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
+            trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue")
         from . import running
+        if not (running.may_ask() and running._on_phone(_CTX, platform)):  # a small screen: only what decides
+            question += (" · %s\nWill run: gh pr merge %d --%s --delete-branch (pinned to %s)\n"
+                         "Choose %s to merge, or Cancel." % (trim(ci, 60), number, method, v["head_oid"][:7], label))
+        _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
         if _asker() is None and not running.may_ask():  # a Desktop window: a card, held to this very commit
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
                      "head": v["head_oid"], "base": v.get("base") or "", "method": method, "ci": ci,
@@ -1971,6 +1974,12 @@ def _no_mentions(text: str, code: bool = False) -> str:
 
 def reject_comment(v: dict, note: str = "", review: Optional[list] = None) -> str:
     """The Markdown comment ``/foreman reject`` posts: the verdict's reasons, the saved review, the note."""
+    before, heading, after = reject_parts(v, review)
+    return before + (heading + note.strip() if note.strip() else "") + after
+
+
+def reject_parts(v: dict, review: Optional[list] = None) -> tuple:
+    """(the comment up to where a note goes, what introduces the note, the rest of the comment)."""
     head = (v.get("head_oid") or "")[:7]
     lines = ["### Foreman: changes requested", ""]
     findings = (v.get("blockers") or []) + (v.get("marked") or [])
@@ -1994,10 +2003,8 @@ def reject_comment(v: dict, note: str = "", review: Optional[list] = None) -> st
         lines += ["", "_Checked from GitHub's diff; secrets in earlier commits of the branch were not checked._"]
     if review:
         lines += ["", "#### Model review", ""] + ["- %s" % r for r in review]
-    if note.strip():
-        lines += ["", "#### Note from the reviewer", "", note.strip()]
-    lines += ["", "<sub>Posted with `/foreman reject` from %s.</sub>" % host_label()]
-    return "\n".join(lines)
+    return ("\n".join(lines), "\n\n#### Note from the reviewer\n\n",
+            "\n\n<sub>Posted with `/foreman reject` from %s.</sub>" % host_label())
 
 
 def _quote_path(path: str) -> Optional[str]:
@@ -2013,17 +2020,50 @@ def cmd_reject(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         return problem
     close, yes = "--close" in rest, "--yes" in rest
     note = " ".join(w for w in rest if w not in ("--close", "--yes")).strip()
-    v = pr_verdict(root, number)
-    if v.get("error") and not note:
+    return reject(root, number, note, close, yes, _repo_suffix(args))
+
+
+def needs_note(v: dict) -> str:
+    """Why this pull request can only be rejected with a note, or "" when the verdict has reasons to post."""
+    number = v["number"]
+    if v.get("error"):
         return ("Foreman cannot compute a verdict for PR #%d (%s). To reject it anyway, say why: `/foreman reject "
                 "%d <note>`." % (number, detector.one_line(v["error"]).rstrip("."), number))
-    if v.get("verdict") == "CLEAN" and not note:
+    if v.get("verdict") == "CLEAN":
         return ("Foreman found no blockers in PR #%d. To reject it, say why: `/foreman reject %d <note>`."
                 % (number, number))
+    return ""
+
+
+def review_to_post(v: dict, root: str) -> list:
+    return saved_review(v.get("name") or "", v["number"], v.get("head_oid") or "", v.get("head") or "", root)
+
+
+def _head_now(root: str, number: int) -> str:
+    try:
+        now = gh_json(["pr", "view", str(number), "--json", "headRefOid"], root)
+    except GhError:
+        return ""
+    return str(now.get("headRefOid") or "") if isinstance(now, dict) else ""
+
+
+def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str = "", head: str = "") -> str:
+    """Post the reasons on the pull request, and close it when asked. ``yes``: closing is already confirmed. ``where``:
+    the command's own ``--repo``, for what to type next. ``head``: the commit a form showed; another one posts nothing."""
+    v = pr_verdict(root, number)
+    if head:  # asked again after the verdict, which may take a while: nothing else holds a comment to a commit
+        now = v.get("head_oid") if v.get("head_oid") != head else _head_now(root, number)
+        if now != head:
+            return ("Foreman posted nothing on PR #%d: its head is now %s, not the %s you saw. Look at it as it is now, "
+                    "then reject it again." % (number, now[:7], head[:7])) if now else (
+                "Foreman posted nothing on PR #%d: it could not check that its head is still %s%s." % (
+                    number, head[:7], " (%s)" % detector.one_line(v["error"]).rstrip(".") if v.get("error") else ""))
+    if not note and needs_note(v):
+        return needs_note(v)
     name = v.get("name") or ""
-    body = reject_comment(v, note, saved_review(name, number, v.get("head_oid") or "", v.get("head") or "", root))
+    body = reject_comment(v, note, review_to_post(v, root))
     if close and not yes:  # closing is the part that needs a confirmation; it is asked before anything is posted
-        rerun = "/foreman reject %d%s --close --yes%s" % (number, _repo_suffix(args), " " + note if note else "")
+        rerun = "/foreman reject %d%s --close --yes%s" % (number, where, " " + note if note else "")
         label = "Post and close PR #%d" % number
         answer = _confirm("Post the comment and close PR #%d?\n%s\n"
                           "Will run: gh pr comment %d, then gh pr close %d\n"
@@ -2054,20 +2094,26 @@ def cmd_reject(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         except OSError:
             pass
     rule = "-" * 40
-    where = " (%s)" % detector.one_line(name) if name else ""
+    in_repo = " (%s)" % detector.one_line(name) if name else ""
     if state == "background":
         return "\n".join([_outcome_text(state, detail, "", command),
-                          "The comment may still be posted on PR #%d%s. Its text:" % (number, where), rule, body, rule])
+                          "The comment may still be posted on PR #%d%s. Its text:" % (number, in_repo), rule, body, rule])
     if state != "done":
         return "\n".join([_outcome_text(state, detail, "", command),
-                          "The comment was NOT posted on PR #%d%s. Its text:" % (number, where), rule, body, rule])
-    lines = ["Foreman: posted this comment on PR #%d%s:" % (number, where), rule, body, rule]
+                          "The comment was NOT posted on PR #%d%s. Its text:" % (number, in_repo), rule, body, rule])
+    lines = ["Foreman: posted this comment on PR #%d%s:" % (number, in_repo), rule, body, rule]
     closed = False
     if close:
         close_cmd = "gh pr close %d" % number
         state, detail = _terminal(close_cmd, root)
         closed = state == "done"
-        lines.append(_outcome_text(state, detail, "closed PR #%d" % number, close_cmd))
+        left = ""
+        if head and not closed:  # the pane shows the first line alone: it says what was done and what was not
+            unknown = state in ("waiting", "background", "timeout")
+            lines[0] = "Foreman: posted this comment on PR #%d%s, but %s:" % (
+                number, in_repo, "it is not known whether it was closed" if unknown else "did not close it")
+            left = "the comment above was posted and the pull request was not closed"
+        lines.append(_outcome_text(state, detail, "closed PR #%d" % number, close_cmd, left))
     try:
         from . import pipeline
         if isinstance(v.get("number"), int) and not v.get("error"):

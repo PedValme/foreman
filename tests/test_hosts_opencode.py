@@ -159,7 +159,7 @@ class Guards(OpenCodeCase):
     def test_the_agent_cannot_type_the_persons_allow_through_a_nested_opencode(self):
         # (`opencode run` sends it to the model as a prompt anyway; an `opencode api` call that reaches the command
         # still meets OpenCode's question to the person, which only a person answers.)
-        for command in ("opencode run '/foreman allow 3f2a'", "echo '/foreman allow 3f2a' | opencode run"):
+        for command in ("opencode run '/foreman allow 3f2a'", "opencode run '/foreman allow --deny 3f2a'", "echo '/foreman allow 3f2a' | opencode run"):
             self.assertEqual(self.ask("shell", command=command)["action"], "block", command)
 
 
@@ -348,6 +348,8 @@ class Plugin(OpenCodeCase):
         self.assertIn("NEEDS YOUR OK", out["status"]["error"])
         self.assertIn("In OpenCode:", out["help"]["error"])
         self.assertIn("nobody is attending", out["refused"]["error"])
+        self.assertIn("did not allow " + out["id"], out["denied"]["error"])
+        self.assertIn("--deny " + out["id"], json.dumps(out["deniedAsked"]))
         self.assertIn("allowed " + out["id"], out["allowed"]["error"])
         self.assertEqual(out["asked"], 2)  # only `allow <id>` asks, once each time
         self.assertTrue(out["after"]["ok"])

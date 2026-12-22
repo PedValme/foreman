@@ -2254,9 +2254,9 @@ def _once() -> str:
 
 def split_marked(findings: Iterable, repo: str = "") -> tuple:
     """(blocking findings, marked ones still waiting for a person). Marked findings the user already allowed are
-    dropped; the others are recorded as pending."""
+    dropped, the ones they did not allow block; the others are recorded as pending."""
     blocking, waiting = [], []
-    for f in _dedupe(findings):
+    for f in grants.with_denials(_dedupe(findings), repo):
         if not f.allowed:
             blocking.append(f)
         elif not grants.is_granted(f.fingerprint, repo):
@@ -3094,8 +3094,8 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", un
             unread[root] = GitError(repo.timed_out)
         elif report.errors:
             unread[root] = report.errors[0]
-        blockers += [(root, f) for f in report.blockers]
-        _blocking, marked = split_marked(report.allowed, root)
+        denied, marked = split_marked(report.allowed, root)
+        blockers += [(root, f) for f in report.blockers + denied]
         if marked:
             waiting[root] = marked
     return roots, blockers

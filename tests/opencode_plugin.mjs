@@ -141,6 +141,8 @@ if (scenario === "gate") {
   out.help = await command("help")
   out.refused = await command("allow " + out.id)               // nobody answered OpenCode's question
   approve = async () => { await sleep(1100) }
+  out.denied = await command("allow --deny " + out.id)
+  out.deniedAsked = seen.asked.pop()
   out.allowed = await command("allow " + out.id)
   out.asked = seen.asked.length
   out.after = await tool("shell", { command: "git commit -m green" })

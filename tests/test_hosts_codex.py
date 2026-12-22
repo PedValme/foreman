@@ -269,6 +269,7 @@ class PreToolUse(CodexCase):
 
     def test_the_agent_cannot_type_the_persons_allow_through_a_nested_session(self):
         self.assertEqual(self.decision(self.tool("Bash", command="codex exec 'foreman allow 3f2a'"))[0], "deny")
+        self.assertEqual(self.decision(self.tool("Bash", command="codex exec 'foreman allow --deny 3f2a'"))[0], "deny")
         self.assertEqual(self.decision(self.tool("Bash", command="echo 'foreman allow 3f2a' | codex exec -"))[0],
                          "deny")
 
@@ -314,7 +315,8 @@ class PersonCommands(CodexCase):
         self.git("add", "-A")
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
         short_id = grants.pending()[0]["id"]
-        for text in ("foreman allow %s" % short_id, "/foreman allow %s" % short_id):
+        for text in ("foreman allow %s" % short_id, "/foreman allow %s" % short_id, "foreman allow --deny %s" % short_id,
+                     "foreman allow %s --deny" % short_id):
             refused = self.prompt(text)["reason"]
             self.assertIn("not available in Codex yet", refused)
             self.assertNotIn("allowed", refused)
