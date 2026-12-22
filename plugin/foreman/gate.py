@@ -239,7 +239,99 @@ _INERT = re.compile(r"`|\$\(")
 _BODY_RUNS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "fish", "pwsh", "powershell", "ssh", "su", "eval", "source", "xargs"}
 
 
-def tokenize(command: str, _depth: int = 0) -> list:
+# A heredoc written to a Markdown file is text, when nothing else on the line could run that file. What may be there is
+# listed, not what may not: any other program, a substitution, a pipe or a file of another kind, and the body is read.
+_MARKDOWN = re.compile(r"\.(?:md|mdx|markdown)$", re.I)
+_BESIDE_TEXT = {"cat", "echo", "printf", "mkdir", "cd", "ls", "pwd", "true", "head", "tail", "wc", "set", "touch", "grep"}
+_BESIDE_TEXT_GIT = {"add", "commit", "push", "status", "diff", "log"}
+_BESIDE_TEXT_GH = {"pr", "issue", "release"}
+_GIT_WRITES_OR_RUNS = re.compile(r"--(?:ou|exe|ext|rec)")  # --output, --exec, --ext-diff, --receive-pack, and abbreviated
+_CAT_TEXT = re.compile(r"\$\(\s*cat[ \t]*<<[ \t]*'(\w+)'[ \t]*\r?\n")
+
+
+def _command_of(tokens: list, redir: _Redir) -> list:
+    """The words of the simple command that ``redir`` belongs to."""
+    at = next(k for k in range(len(tokens) - 1, -1, -1) if tokens[k] is redir)
+    start, end = at, at
+    while start and not isinstance(tokens[start - 1], _Op):
+        start -= 1
+    while end < len(tokens) and not isinstance(tokens[end], _Op):
+        end += 1
+    return tokens[start:end]
+
+
+def _writes_markdown(words: list) -> bool:
+    """``cat > x.md <<EOF`` and nothing more: one heredoc in, one Markdown file out, in any order."""
+    if not words or words[0] != "cat" or isinstance(words[0], _Redir):
+        return False
+    heredocs, files, k = 0, 0, 1
+    while k < len(words):
+        w, target = words[k], words[k + 1] if k + 1 < len(words) else None
+        if not isinstance(w, _Redir) or not isinstance(target, _Word):
+            return False
+        if w in ("<<", "<<-"):
+            heredocs += 1
+        elif w in (">", ">>") and not target.expands and _MARKDOWN.search(target):
+            files += 1
+        elif not (w == ">" and target == "/dev/null"):  # `2>/dev/null`: the descriptor is no word
+            return False
+        k += 2
+    return heredocs == 1 and files == 1
+
+
+def _runs_something(word: str) -> bool:
+    """Whether the shell runs something to write ``word``, other than ``$(cat <<'EOF' … EOF)``: literal text, the way
+    agents write a message of several lines."""
+    opening = _CAT_TEXT.match(word)
+    if opening:
+        lines = word[opening.end():].splitlines(True)
+        end = next((k for k, line in enumerate(lines) if line.rstrip("\r\n") == opening.group(1)), None)
+        if end is not None and "".join(lines[end + 1:]).strip() == ")":
+            return False
+    return bool(_INERT.search(word))
+
+
+def _runs_no_file(tokens: list) -> bool:
+    """Whether every command of the line is one that runs no file it is given, and writes none that could run."""
+    words = []
+    for tok in tokens + [_Op("\n")]:
+        if not isinstance(tok, _Op):
+            words.append(tok)
+            continue
+        if tok not in ("\n", ";", "&&", "||"):
+            return False
+        if not words:
+            continue
+        plain = [w for w in words if not isinstance(w, _Redir)]
+        if isinstance(words[0], _Redir) or any(_runs_something(w) for w in plain):
+            return False
+        verb = plain[1] if len(plain) > 1 else ""
+        if not (words[0] in _BESIDE_TEXT or (words[0] == "git" and verb in _BESIDE_TEXT_GIT)
+                or (words[0] == "gh" and verb in _BESIDE_TEXT_GH)):
+            return False
+        if words[0] == "git" and any(_GIT_WRITES_OR_RUNS.match(w) for w in plain):
+            return False
+        for k, w in enumerate(words):
+            if isinstance(w, _Redir) and w.startswith(">") and not w.startswith(">&"):
+                target = words[k + 1] if k + 1 < len(words) else ""
+                if target != "/dev/null" and (_expands(target) or not _MARKDOWN.search(target)):
+                    return False
+        words = []
+    return True
+
+
+def tokenize(command: str, _depth: int = 0, whole: bool = True) -> list:
+    """The words and operator tokens of a shell command (``_tokenize``), a Markdown file it writes left out. Not when
+    ``command`` is only a part of the line (the script of a ``bash -c``): what follows it could run that file."""
+    if whole and not _depth and "<<" in command and _quick(command):
+        skipped = []
+        tokens = _tokenize(command, 0, skipped)
+        if not skipped or _runs_no_file(tokens):
+            return tokens
+    return _tokenize(command, _depth)
+
+
+def _tokenize(command: str, _depth: int = 0, skipped: Optional[list] = None) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
     except before a quote, a space or another backslash, so Windows paths survive.
 
@@ -248,7 +340,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
     a shell may get it, on this line or as the file it writes. A comment is left out, unless it holds a gated command
     after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text, and
     a gated command it runs is read before the command it is in (``OUT="$(git push 2>&1)"``). The descriptor of a
-    redirection (the ``2`` of ``2>&1``) is no word."""
+    redirection (the ``2`` of ``2>&1``) is no word. With ``skipped``, the body of a heredoc that writes a Markdown file
+    is left out and noted there: the caller says whether the rest of the line allows it."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
     before, start = [], 0  # what substitutions of the current segment run, and where that segment starts
 
@@ -401,6 +494,11 @@ def tokenize(command: str, _depth: int = 0) -> list:
                     closing = lines.close(heredoc, i)
                     if closing:  # else never closed: read on as it is
                         redir.body = command[i:closing[0]]  # what the command it is attached to reads
+                        if skipped is not None and (redir.quoted or not _INERT.search(redir.body)) \
+                                and _writes_markdown(_command_of(tokens, redir)):
+                            skipped.append(redir)
+                            i = closing[1]
+                            continue
                         inert = redir.quoted and not any(isinstance(t, _Word) and _prog(t) in _BODY_RUNS
                                                          for t in tokens[line_start:])
                         on_its_own(_INERT.sub("\u02cb", redir.body) if inert else redir.body)
@@ -530,11 +628,11 @@ _EXPANDED = ("%s runs in a folder the shell fills in (`$…`, a substitution): F
              "is. Write the path out, or approve if you have checked what it records.")
 
 
-def _parts(command: str):
+def _parts(command: str, whole: bool = True):
     """The simple commands of a command line, each a list of words, with the ``(`` and ``)`` around a subshell as
     ``_Op`` tokens of their own."""
     cur = []
-    for tok in tokenize(command or ""):
+    for tok in tokenize(command or "", whole=whole):
         if isinstance(tok, _Op):
             if cur:
                 yield cur
@@ -580,7 +678,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
     def unsafe(words):
         state["unsafe"] = state["unsafe"] or _short(" ".join(words))
 
-    for words in _parts(command):
+    for words in _parts(command, not _depth):
         if isinstance(words, _Op):  # a subshell: what moves inside it stays inside it
             if words == "(":
                 subshells.append((cwd, located, list(stack), oldpwd))

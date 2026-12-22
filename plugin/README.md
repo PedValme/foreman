@@ -699,8 +699,12 @@ followed by the same line in another test of that file is covered by it.
 - `git push --follow-tags` (or `push.followTags`) is read for the annotations of the annotated tags on what it pushes
   whose target that remote's branches do not have yet (as this clone knows them; Foreman does not ask the remote).
   A tag the remote lacks on history it already has is not read; past 500 such tags it asks a person;
-- a line of a heredoc that starts with a gated command (`git push origin main` in a Markdown block) is read as that
-  command, also when the heredoc only writes a file: the file may be a script. Write such a file with the edit tool;
+- a line of a heredoc that starts with a gated command (`git push origin main` in a code block) is read as that
+  command, also when the heredoc only writes a file: the file may be a script. Not when `cat` writes it to a Markdown
+  file (`cat > notes.md <<'EOF'`) and the rest of the line only has commands that run no file (`git add`, `git commit`,
+  `gh pr`, `mkdir`, `echo` and a few more, with no pipe and no substitution but a message written as
+  `"$(cat <<'EOF' … EOF)"`): that is text. A shell given that Markdown file in a later command runs what it holds
+  unread. Write other files with the edit tool;
 - a commit message on standard input is read when the line holds it (the last input redirection is a heredoc or a
   here-string the shell does not expand); from a pipe or a file, a person is asked;
 - `gh pr create --head <branch>` reads that branch as this clone has it, locally and on each remote; a branch the
@@ -825,6 +829,8 @@ The detail, version by version:
 
 ## What changed since 0.2.3
 
+- **A Markdown file written with a heredoc is text.** `cat > docs.md <<'EOF'` with `git push origin main` in a code block
+  was refused as that push. It is still read when anything else on the line could run the file.
 - **A branch cut from `develop` without tracking it is not refused for what `develop` already published.** Its first
   push was read against the default branch; now it is read from where it leaves what the remote has.
 
