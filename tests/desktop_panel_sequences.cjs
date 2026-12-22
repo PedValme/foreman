@@ -107,6 +107,7 @@ async function navigationWhileRefreshing() {
   m.env.emit('plugin.foreman.pipeline.updated') // a refresh now in flight
   // The main area turns into a page (no chat box on screen) and the pane is hidden and shown again meanwhile.
   host.composer.submit = () => false
+  host.state.focusedSessionId.set(null) // and no chat to act for
   S.preview.paneVisible.set(false)
   S.preview.paneVisible.set(true)
   m.env.emit('plugin.foreman.pipeline.updated')
@@ -122,7 +123,8 @@ async function navigationWhileRefreshing() {
   release && release()
   await sleep(50)
   check('nav: still drawn', m.text().includes('Change 7') && m.store.get().phase === 'ready')
-  check('nav: still no app action', kinds('action').length === 0)
+  check('nav: still no app action', kinds('action').length === 0 && kinds('did').length === 0)
+  host.state.focusedSessionId.set('chat-1')
   m.unmount()
 }
 
@@ -134,9 +136,11 @@ async function doubleSubmit() {
   const [a, b] = m.buttons('Show verdict')
   a.click(); b.click(); a.click()
   await sleep(30)
-  check('double: a repeat click is one command, two cards two', kinds('sent').length === 2, JSON.stringify(kinds('sent')))
-  check('double: the right commands', kinds('sent').slice().sort().join() ===
-    '/foreman verdict 6 --repo acme/app,/foreman verdict 7 --repo acme/app', kinds('sent').join())
+  const did = kinds('did').map(t => JSON.parse(t))
+  check('double: a repeat click is one action, two cards two', did.length === 2, JSON.stringify(did))
+  check('double: the right ones, for this chat and its folder', JSON.stringify(did.map(d => [d.action, d.number, d.repo, d.session_id, d.cwd]).sort()) ===
+    '[["verdict",6,"acme/app","chat-1","/home/dev/app"],["verdict",7,"acme/app","chat-1","/home/dev/app"]]', JSON.stringify(did))
+  check('double: nothing in the chat', kinds('sent').length === 0 && kinds('draft').length === 0)
   check('double: pane intact', m.text().includes('Change 6'))
   m.unmount()
 }
@@ -314,11 +318,11 @@ async function asksWhichRepository() {
   const labels = [...m.paneEl.querySelectorAll('.fm-choose-options button')].map(b => b.textContent)
   check('ask: names, and whole paths where two share one', JSON.stringify(labels) === JSON.stringify(['cart', '/w/a/app', 'C:\\w\\b\\app', '<img src=x>']), JSON.stringify(labels))
   check('ask: the chip says so', m.chipEl.textContent.includes('1 needs an answer') && !m.chipEl.textContent.includes('to read'), m.chipEl.textContent)
-  let sent = null
-  host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
   m.paneEl.querySelectorAll('.fm-choose-options button')[2].click()
   await sleep(30)
-  check('ask: answered by number in its own chat', JSON.stringify(sent) === '["chat-1","/foreman use 3 --for abcdef012399"]', JSON.stringify(sent))
+  const did = JSON.parse(kinds('did')[0] || '{}')
+  check('ask: answered by number, for the question and its own chat', did.action === 'choose' && did.option === 3 && did.id === 'abcdef012399' &&
+    did.session_id === 'chat-1', JSON.stringify(did))
   m.unmount()
 }
 
@@ -335,14 +339,13 @@ async function confirmsAMerge() {
   check('confirm: what will be merged', m.text().includes('acme/app#7Your callFix <b>it</b>Exactly commit ccccccc into main · squash · closes #3'), m.text().slice(0, 400))
   check('confirm: what to know first', m.text().includes('CI failing (1 of 2)') && m.text().includes('LOW a.py:1 — Unused'))
   check('confirm: the chip', m.chipEl.textContent.includes('1 needs an answer'), m.chipEl.textContent)
-  const sent = []
-  host.composer.submit = (sessionId, text) => { sent.push([sessionId, text]); return true }
   m.buttons('Confirm merge #7')[0].click()
   m.buttons('Confirm merge #7')[0].click()
   await sleep(30)
   m.buttons('Cancel')[0].click()
   await sleep(30)
-  check('confirm: one answer per click, by its id', JSON.stringify(sent) === JSON.stringify([['chat-1', '/foreman merge 7 --confirm abcdef012377'], ['chat-1', '/foreman merge 7 --cancel abcdef012377']]), JSON.stringify(sent))
+  const did = kinds('did').map(t => JSON.parse(t)).map(d => [d.session_id, d.action, d.number, d.id])
+  check('confirm: one answer per click, by its id', JSON.stringify(did) === JSON.stringify([['chat-1', 'confirm', 7, 'abcdef012377'], ['chat-1', 'cancel', 7, 'abcdef012377']]), JSON.stringify(did))
   commands = [Object.assign({}, run, { card: Object.assign({}, card, { unreviewed: 'no model' }) })]
   await again()
   check('confirm: without a review it says so on the button', m.buttons('Merge without review').length === 1 && m.text().includes('could not run (no model)'), m.text().slice(0, 400))
@@ -351,6 +354,45 @@ async function confirmsAMerge() {
     await again()
     check('confirm: nothing to press on a card that does not say what it merges', m.buttons('Confirm').length === 0, JSON.stringify(bad))
   }
+  m.unmount()
+}
+
+// What a click tells the person: a refusal is said, no answer is never "nothing happened", and a result opens by itself.
+async function sayHowAnActionWent() {
+  reset()
+  await sleep(1600) // past the repeat window
+  const store = Object.assign({}, TWO, { commands: [] })
+  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(store))))
+  await sleep(80)
+  S.preview.act = () => ({ refused: 'Foreman: <b>no</b>' })
+  m.buttons('Show verdict')[0].click()
+  await sleep(30)
+  check('act: a refusal is said', toasts().includes('Foreman: <b>no</b>'), toasts())
+  S.preview.act = () => Promise.reject(new Error('timeout'))
+  m.buttons('Show verdict')[1].click()
+  await sleep(30)
+  check('act: no answer is not "nothing happened"', toasts().includes('Look at Foreman’s pane before you try again'), toasts())
+  check('act: and it is not sent another way', kinds('sent').length === 0 && kinds('clipboard').length === 0)
+  await sleep(1600)
+  S.preview.act = () => Promise.reject(Object.assign(new Error('permission_denied'), { code: 4003, data: { reason: 'permission_denied' } }))
+  m.buttons('Show verdict')[1].click()
+  await sleep(30)
+  check('act: a refusal of Hermes did not start', toasts().includes('so it did not start'), toasts())
+  S.preview.act = () => Promise.reject(Object.assign(new Error('Method not found'), { code: -32601 }))
+  m.buttons('Show verdict')[0].click()
+  await sleep(30)
+  check('act: a Hermes without the method gets the command', kinds('sent').join() === '/foreman verdict 6 --repo acme/app' ||
+    kinds('sent').join() === '/foreman verdict 7 --repo acme/app', kinds('sent').join())
+  await sleep(1600)
+  S.preview.act = () => ({ id: 'abcdef0123aa' })
+  m.buttons('Show verdict')[0].click()
+  await sleep(30)
+  store.commands = [{ id: 'abcdef0123aa', command: '/foreman verdict 6', sessions: ['key', 'chat-1'], state: 'done', elapsed: 2, headline: 'CLEAN', output: 'CLEAN: nothing found', read: false },
+    { id: 'abcdef0123bb', command: '/foreman verdict 7', sessions: ['key', 'chat-1'], state: 'done', elapsed: 2, headline: 'x', output: 'typed elsewhere', read: false }]
+  m.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(80)
+  check('act: its result opens by itself, another one does not', m.text().includes('CLEAN: nothing found') && !m.text().includes('typed elsewhere'), m.text().slice(0, 400))
+  delete S.preview.act
   m.unmount()
 }
 
@@ -380,11 +422,10 @@ async function saysWhereForemanActs() {
   answer = on('billing')
   await again()
   check('where: says they differ', stripEl.textContent.includes('This chat is in app, and Foreman acts on billing'), stripEl.textContent)
-  let sent = null
-  host.composer.submit = (sessionId, text) => { sent = [sessionId, text]; return true }
   ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Point to app').click()
   await sleep(30)
-  check('where: points back in its own chat', JSON.stringify(sent) === JSON.stringify(['chat-1', '/foreman use --pin "/w/app"']), JSON.stringify(sent))
+  const did = JSON.parse(kinds('did')[0] || '{}')
+  check('where: points back in its own chat', did.action === 'point' && did.session_id === 'chat-1' && did.root === '/w/app', JSON.stringify(did))
   ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Stay').click()
   await sleep(50)
   check('where: stays when told', stripEl.textContent.includes('Foreman → billing') && !stripEl.textContent.includes('This chat is in'), stripEl.textContent)
@@ -448,7 +489,7 @@ async function comesForwardOnce() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent]) {
     try {
       await run()
     } catch (err) {

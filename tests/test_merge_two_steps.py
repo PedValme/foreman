@@ -15,7 +15,7 @@ class Window(FakeCtx):
         return [{"kind": "desktop"}]
 
 
-class TwoSteps(BoardCase):
+class MergeCase(BoardCase):
     def setUp(self):
         super().setUp()
         self._grace = (running.GRACE_SECONDS, running.SLOW_GRACE_SECONDS)
@@ -48,6 +48,8 @@ class TwoSteps(BoardCase):
     def merges(self):
         return [a["command"] for _name, a in board._CTX.dispatched]
 
+
+class TwoSteps(MergeCase):
     # ─── the card ────────────────────────────────────────────────────────────
 
     def test_the_first_step_merges_nothing_and_shows_the_exact_commit(self):

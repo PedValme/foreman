@@ -9,6 +9,7 @@ subprocess. Everything here is plain text that reads the same in a terminal, the
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -54,6 +55,9 @@ VIEW_FIELDS = ("number,title,url,state,isDraft,headRefName,headRefOid,baseRefNam
 # ─── Hermes context (bound in register) ──────────────────────────────────────
 
 _CTX = None
+# (root, how, folder) of the chat an action of the interface belongs to (``act``), None for what it does not have. Unset
+# for a command, which runs inside its chat and finds it out itself.
+CHAT: contextvars.ContextVar = contextvars.ContextVar("foreman_chat", default=None)
 
 
 def bind(ctx) -> None:
@@ -505,6 +509,7 @@ def known_repository(value: str, here: Optional[str] = None) -> tuple:
     one of the recently used ones (``/foreman use`` adds it), matched by its path or by its remote's
     ``owner/name``; or ``here``, the repository the same command would act on without ``--repo``. A command that arrives
     from a chat can never point Foreman at any other directory."""
+    here = here or (CHAT.get() or (None,))[0]
     value = (value or "").strip().strip('"').strip("'")
     known, spellings = [], {}  # a root as git gives it, and also as it was pinned (8.3 names, symlinked temp dirs)
     remembered = recent()
@@ -576,6 +581,9 @@ def _repo_suffix(args: str) -> str:
 def resolve(keys: tuple = (), platform: Optional[str] = None) -> tuple:
     """(repository root, how it was chosen): the repository pinned for this session, else the first of Foreman's
     usual candidates (gate.locate) inside a repository; (None, None) when nothing qualifies."""
+    chat = CHAT.get()
+    if chat is not None:  # never guessed again from outside the chat
+        return chat[:2]
     p = pinned(keys)
     if p and os.path.isdir(p):
         root = detector.find_repo(p)
@@ -621,7 +629,9 @@ def candidates(keys: tuple = (), platform: Optional[str] = None) -> list:
                 add(detector.find_repo(r, deadline=deadline), "recent")
             except GitError:
                 break
-    for path, how in gate.cwd_candidates(*keys, platform=platform):
+    chat = CHAT.get()  # outside the chat Hermes answers with the profile's folder: the chat's is the one that counts
+    around = gate.cwd_candidates(*keys, platform=platform) if chat is None else [(chat[2], gate.SESSION)] if chat[2] else []
+    for path, how in around:
         try:
             add(detector.find_repo(path, deadline=deadline), "around " + _how(how))
         except GitError:

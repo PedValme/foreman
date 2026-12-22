@@ -289,6 +289,21 @@ SUBCOMMANDS.update(running.SUBCOMMANDS)
 _AT_ONCE = ("help", "result")  # nothing to wait for: they never go through ``running``
 
 
+def run_or_ask(fn: Callable[..., str], typed: str, rest: str, keys: tuple, platform: Optional[str]) -> str:
+    """The command ``typed`` (``fn`` with ``rest``), or the question of which repository it is for."""
+    if typed.split()[:2] != ["notify", "off"]:  # turning them off must not send the queue first
+        _flush()  # outside any hook: send what hooks queued
+    token = gate.UNPLACED.set([])
+    try:
+        out = fn(rest, keys, platform)
+        unplaced = bool(gate.UNPLACED.get())
+    finally:
+        gate.UNPLACED.reset(token)
+    if not unplaced or not keys:  # without a session there is nothing to remember the answer for
+        return out
+    return _board.ask_repository(typed, out, lambda: fn(_YES.sub("", rest).strip(), keys, platform), keys, platform)
+
+
 def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
     if gate.turned_off():
         return "Foreman: " + gate.TURNED_OFF
@@ -314,18 +329,7 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
                     said, handle_slash(typed, session_id=session_id, session_key=session_key, **kwargs))
 
         def work() -> str:
-            if (raw_args or "").split()[:2] != ["notify", "off"]:  # turning them off must not send the queue first
-                _flush()  # outside any hook: send what hooks queued
-            token = gate.UNPLACED.set([])
-            try:
-                out = fn(rest, keys, platform)
-                unplaced = bool(gate.UNPLACED.get())
-            finally:
-                gate.UNPLACED.reset(token)
-            if not unplaced or not keys:  # without a session there is nothing to remember the answer for
-                return out
-            return _board.ask_repository((raw_args or "").strip(), out, 
-                                         lambda: fn(_YES.sub("", rest).strip(), keys, platform), keys, platform)
+            return run_or_ask(fn, (raw_args or "").strip(), rest, keys, platform)
 
         ctx = _board._CTX
         if name in _AT_ONCE or not running.in_window(ctx, platform):

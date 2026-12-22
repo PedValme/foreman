@@ -282,6 +282,7 @@ def records() -> list:
 class _Job:
     def __init__(self, key: Optional[tuple], command: str, sessions: list):
         self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
+        self.quiet = False
         now = time.time()
         self.record = {"id": uuid.uuid4().hex[:12], "command": command, "sessions": sessions, "state": "running",
                        "started": now, "beat": now, "finished": None, "text": "", "background": False, "delivered": False}
@@ -322,7 +323,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         return  # the call is still waiting: it answers in the chat and saves the record
     _changed()
     post = getattr(ctx, "post_message", None)
-    if callable(post):
+    if callable(post) and not job.quiet:
         try:
             sent = post("Foreman: `%s` %s: %s %s" % (
                 job.record["command"], {"done": "finished", "choose": "needs an answer",
@@ -373,13 +374,13 @@ def _acknowledge(record: dict) -> str:
             "here.\n%s" % (record["command"], since, PANEL_OFF))
 
 
-def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
-        grace: Optional[float] = None) -> str:
-    """Run ``work`` as described above and return what the chat shows now: its text, or the acknowledgement."""
-    if grace is None:
-        grace = SLOW_GRACE_SECONDS if name in SLOW else GRACE_SECONDS
+def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, quiet: bool = False,
+           at: Optional[str] = None) -> tuple:
+    """(the job, None) of ``command`` in its thread, one however often it is asked for; or (None, its record) when it
+    runs in a thread this module does not hold. ``quiet``: started from the interface, which shows how it goes, so no
+    chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which."""
     shown = detector.one_line(command, 160)
-    key = (sessions[0], " ".join(command.split())) if sessions else None  # no session, nothing to join on
+    key = (sessions[0], " ".join(command.split()), at) if sessions else None  # no session, nothing to join on
     earlier = records()
     with _lock:
         for k in [k for k, j in _jobs.items() if j.done.is_set()]:
@@ -388,10 +389,14 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
         if job is None:
             # A run this module does not hold: the plugin was reloaded while its thread went on.
             other = next((r for r in earlier if key and r.get("sessions") and r["sessions"][0] == key[0]
-                          and r.get("command") == shown and state_of(r) == "running"), None)
+                          and r.get("command") == shown and r.get("at") == at and state_of(r) == "running"), None)
             if other is not None:
-                return _acknowledge(other)
+                return None, other
             job = _Job(key, shown, sessions)
+            if at:
+                job.record["at"] = at
+            if quiet:
+                job.quiet = job.acknowledged = job.record["background"] = True
             _jobs[key or job.record["id"]] = job
             _save(job.record)
             fresh = True
@@ -403,6 +408,24 @@ def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: A
                          name="foreman-" + name, daemon=True).start()
         # Its own copy too: Hermes keeps the profile, and so the folder of the record, in the context.
         threading.Thread(target=contextvars.copy_context().run, args=(_beat, job), name="foreman-beat", daemon=True).start()
+    return job, None
+
+
+def start(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
+          at: Optional[str] = None) -> str:
+    """Run ``work`` for a click in the interface: the id of its record, at once. Its result stays unread in the pane."""
+    job, other = _begin(work, name, command, sessions, ctx, quiet=True, at=at)
+    return job.record["id"] if job is not None else other["id"]
+
+
+def run(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
+        grace: Optional[float] = None) -> str:
+    """Run ``work`` as described above and return what the chat shows now: its text, or the acknowledgement."""
+    if grace is None:
+        grace = SLOW_GRACE_SECONDS if name in SLOW else GRACE_SECONDS
+    job, other = _begin(work, name, command, sessions, ctx)
+    if job is None:
+        return _acknowledge(other)
     job.done.wait(grace)
     with _lock:
         if not job.done.is_set():

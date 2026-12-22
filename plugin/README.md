@@ -367,14 +367,15 @@ needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 One card per pull request or branch on the line **Gate → Review → Owner → Merge**, with the bounces, each station's
 detail and the latest events; changes waiting for you come first. A status-bar chip says `Foreman · 2 waiting for
-you`. Its buttons only put a Foreman command into the chat: **Merge #6** sends `/foreman merge 6 --repo …` (which
-checks again and asks you), **Reject…** and **Review again…** put the command in the chat box for you to finish
-(never over text you are typing). With no chat on screen (a page such as Capabilities open) **Merge** and **Show
-verdict** copy the command to the clipboard and say so; they never switch views, and a repeated click within a
-moment sends nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
+you`. Its buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
+`/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
+spends model tokens) run theirs, and the result opens in the pane. **Reject…** still puts its command in the chat box
+for you to finish, never over text you are typing. An action belongs to the chat you are in, on screen or not; where
+there is none, the button copies the command instead and says so. The buttons never switch views, and a repeated click
+within a moment does nothing twice. The chip brings the pane forward. When the pane is registered, Foreman also clears a
 remembered close of its pane (left, for example, by a layout the app assembled), so the pane comes back as a tab. If the gateway stops answering, the cards stay with a
 `reconnecting…` mark until it answers again. It never runs `gh`
-or merges by itself, and shows titles and events as plain text. It reads one read-only route,
+or merges by itself (Foreman does, with every check of the command), and shows titles and events as plain text. It reads one read-only route,
 `GET /api/plugins/foreman/pipeline`, every 2 s while the pane is on screen, every 15 s otherwise, never while the
 window is hidden. To preview it without Hermes:
 `python examples/panel-preview/build.py`, then open `examples/panel-preview/index.html`.
@@ -531,7 +532,9 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
-  Neither calls the network.
+  Neither of these calls the network. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
+  review, merge, confirm or cancel a merge, choose a repository) exactly as its command does; Hermes opens it only to a
+  window that may control that chat, and the agent has no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
   telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
   remembered repository answers, and is left behind when a network share does not).
@@ -722,6 +725,8 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **The buttons of the pane act by themselves.** They used to put a command in the chat box, so they needed a chat on
+  screen and filled it; now they do the same work, with the same checks, and the result opens in the pane.
 - **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to
   correct it when it is not the chat's. The pane lists that repository first.
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the
