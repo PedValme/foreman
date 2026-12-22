@@ -396,6 +396,14 @@ A change opens inside the pane: its place on the line, the gate's reasons with f
 with its findings, what GitHub says and what is missing before it can merge. Nothing there claims that a merge will go
 through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
 
+**Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
+a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
+of the chat you have open; the reviewer's model and where notices go stay in Hermes's own forms. **Notify me on this
+computer** is off until you turn it on, for that computer only: one system notice when something new waits for your
+decision while you are not looking at Hermes, without naming the repository. In the chat list, a number says how many
+decisions wait in the repository of that chat, and a dot that Foreman is working there; a chat you have not opened since
+Foreman was installed shows nothing.
+
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
 `/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
 spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
@@ -573,7 +581,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
   and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
   review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
-  repository) exactly as its command does. The method also takes the three settings above and a test notice, which no button uses yet. Hermes opens it only to a window that may control that chat, and the agent has
+  repository) exactly as its command does. The settings page uses it for three settings and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
   telemetry, no stored credentials, no background processes (a short-lived thread asks whether the folder of a
@@ -765,6 +773,8 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **A settings page of its own**, a number in the chat list for what waits in each chat, and system notices of this
+  computer when you turn them on. An empty pane explains in three steps how Foreman works.
 - **The pane has three views**, For you, Repository and Activity, a menu to choose the repository, and opens each change
   with its reasons, its review and what is missing before it can merge.
 - **You can say no to a finding the agent marked**: `/foreman allow --deny <id>`. It stops waiting for you, and the agent

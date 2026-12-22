@@ -253,7 +253,8 @@ const $seen = atom([])
 const $started = atom([])
 // The repository picked from the menu: when it went well the pane already shows it, so its result is not news.
 const $quiet = atom([])
-const PINNED = /^Foreman: pinned /
+// What went well and is seen where it was pressed: a repository picked, a setting changed. Anything else is news.
+const SETTLED = /^Foreman: (pinned |automatic review is now |a change now goes back |notifications are )/
 // What the person opened and has not hidden: it is read, and stays where they are reading it.
 const $reading = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
@@ -357,7 +358,7 @@ async function perform(ctx, action, sessionId = null) {
   if (!RUN_ID.test(id)) return notify((answer && str(answer.refused)) || `Foreman did not start ${action.command}.`)
   if (action.quiet) $quiet.set([...$quiet.get(), id].slice(-20))
   $started.set([...$started.get(), id].slice(-50))
-  return true
+  return id
 }
 
 const REPEAT_MS = 1500
@@ -652,6 +653,10 @@ function Empty({ ctx, problem }) {
     h('p', { className: 'fm-empty-title' }, 'No changes on the line yet'),
     h('p', { className: 'fm-empty-text' },
       'When the agent commits, opens a pull request or asks for a review, the change shows up here and moves Gate → Review → Owner → Merge. '),
+    h('ol', { className: 'fm-guide', 'aria-label': 'How it works' },
+      h('li', null, h('b', null, 'Work as always. '), 'Foreman stops a commit that skips or deletes tests, changes what the check runs or carries a secret, and tells the agent how to fix it.'),
+      h('li', null, h('b', null, 'Answer what waits for you. '), 'It shows in For you: an exception the agent asks for, or a pull request that is ready.'),
+      h('li', null, h('b', null, 'Merge or reject from here. '), 'Before you merge, a second model reviews the change; that spends model tokens.')),
     h(Button, { size: 'sm', variant: 'outline', onClick: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict' } }) }, 'Check this branch'),
     problem && PROBLEMS[problem] ? h('p', { className: 'fm-note' }, `${PROBLEMS[problem]} It is written again on the next change.`) : null)
 }
@@ -727,7 +732,7 @@ function Panel({ ctx, store, refresh }) {
   const seen = useValue($seen)
   const quiet = useValue($quiet)
   const runs = runsOf(state, seen)
-  const settled = r => quiet.includes(r.id) && r.state === 'done' && PINNED.test(r.headline)
+  const settled = r => quiet.includes(r.id) && r.state === 'done' && SETTLED.test(r.headline)
   useEffect(() => { runs.filter(settled).forEach(r => markSeen(r.id)) }, [state, quiet])
   const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running')))
   const fresh = all.filter(r => !r.read)
@@ -768,7 +773,8 @@ function Panel({ ctx, store, refresh }) {
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
         h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
-        state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null),
+        state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
+        canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null),
       h(Tabs, { ctx, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
     h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
 }
@@ -1050,13 +1056,13 @@ function askRead(key, sid, params, fresh) {
 
 // The answer to a question, asked again when Foreman says that something changed. `scope`: what the answer depends on
 // that the question does not say (the repository the chat acts on).
-function useRead(sid, params, scope = '') {
+function useRead(sid, params, scope = '', inPane = true) {
   const reads = useValue($reads)
   const changed = useValue($changed)
   const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
-  const visible = useValue(paneAtom() || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
+  const visible = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
   useEffect(() => {
     if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
   }, [key, changed, beat, visible])
@@ -1129,7 +1135,9 @@ const SAFE_ID = /^[0-9a-f]{8}(:[0-9a-f]{1,20})?$/
 
 // The person's yes or no to one finding the agent marked: what a yes covers is said where it is given. ``path``: the
 // repository it waits in, since the same finding can wait in two.
-function Decide({ ctx, id, path, covers, place }) {
+function Decide({ ctx, id, path, covers, place, check }) {
+  // Without an id nothing recorded yet that it waits for the person: checking the change does.
+  if (!id && check) return h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Decide, ${place}`, title: 'Foreman checks the change again, and then you can allow this or not.', onClick: check }, 'Decide…'))
   if (!SAFE_ID.test(str(id)) || !str(path)) return null
   const say = (action, option) => () => void perform(ctx, { command: `/foreman allow ${option}${id}`, act: { action, id, path } })
   return [
@@ -1140,13 +1148,13 @@ function Decide({ ctx, id, path, covers, place }) {
         onClick: say('deny', '--deny ') }, 'Do not allow'))]
 }
 
-function Reasons({ ctx, reasons, more, path }) {
+function Reasons({ ctx, reasons, more, path, check }) {
   const list = listOf(reasons)
   if (!list.length) return null
   return h('ul', { className: 'fm-reasons' },
     // By its id: a row that took the place of the one just decided would keep the focus on its button.
     list.map((r, i) => h(Reason, { key: (r.marked && str(r.id)) || String(i), tone: r.marked ? 'bounced' : 'blocked', label: capital(str(r.label)), place: placeOf(r), message: capital(str(r.message)),
-      fix: str(r.fix) }, r.marked ? h(Decide, { ctx, id: r.id, path, covers: r.covers, place: placeOf(r) }) : null)),
+      fix: str(r.fix) }, r.marked ? h(Decide, { ctx, id: r.id, path, covers: r.covers, place: placeOf(r), check }) : null)),
     whole(more) ? h('li', { key: 'more', className: 'fm-note' }, `and ${more} more`) : null)
 }
 
@@ -1179,7 +1187,8 @@ function RepositoryView({ ctx, sid, scope }) {
       h('p', { className: 'fm-reason-why' }, [commits ? plural(commits, 'commit', 'commits') + (branch.base ? ` over ${str(branch.base)}` : '') : branch.commits === 0 ? 'No commits of its own' : '',
         files ? plural(files, 'uncommitted file', 'uncommitted files') : ''].filter(Boolean).join(' · ')),
       branch.verdict ? null : h('p', { className: 'fm-reason-why' }, str(branch.problem) || 'No verdict.'),
-      h(Reasons, { ctx, reasons: branch.reasons, more: branch.more, path: d.path }),
+      h(Reasons, { ctx, reasons: branch.reasons, more: branch.more, path: d.path,
+        check: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict', repo: slugOf(d.slug) } }, sid) }),
       h('div', { className: 'fm-actions' },
         h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads this branch; it spends model tokens.',
           onClick: () => void perform(ctx, { command: '/foreman review', act: { action: 'review', repo: slugOf(d.slug) } }, sid) }, 'Review'),
@@ -1261,7 +1270,8 @@ function ChangeView({ ctx, sid, open, scope, current }) {
         d.verdict ? h(Pill, { tone: VERDICT_TONE[d.verdict] || 'rejected' }, VERDICT_WORD[d.verdict] || str(d.verdict)) : h(Pill, { tone: 'rejected' }, 'No verdict')),
       d.verdict === 'CLEAN' ? h('p', { className: 'fm-reason-why' }, 'No skipped, deleted or moved tests, no change to the check, no secrets.') : null,
       d.verdict ? null : h('p', { className: 'fm-reason-why' }, str(d.problem) || 'Foreman could not compute one.'),
-      h(Reasons, { ctx, reasons: d.reasons, more: d.more, path: d.path })),
+      h(Reasons, { ctx, reasons: d.reasons, more: d.more, path: d.path, check: toReview && live
+        ? () => void perform(ctx, { command: `/foreman verdict ${toReview.number || toReview.branch || ''}${where}`, act: { action: 'verdict', ...toReview, repo } }, sid) : null })),
     h('section', { className: 'fm-part', 'aria-label': 'Review' },
       h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title' }, 'Review'),
         h(Pill, { tone: !review || review.stale !== false ? 'rejected' : review.error ? 'bounced' : review.verdict === 'BLOCKED' ? 'blocked' : 'merged' },
@@ -1392,11 +1402,140 @@ function Strip({ ctx, store }) {
   const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => ids.includes(s))).slice(0, 3)
   const where = useWhere(ids[0] || null)
   const target = where && where.target
+  useEffect(() => { if (where) learnChat(session.storedSessionId, session.sessionId, where) }, [where, session.storedSessionId])
   if (!runs.length && !target) return null
   return h('div', { className: 'fm-strip', role: 'group', 'aria-label': 'Foreman' },
     target ? h(StripWhere, { ctx, state, where, sid: ids[0] }) : null,
     runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: session.sessionId || session.storedSessionId })))
 }
+
+// ─── the chat list: what waits in each chat, and that Foreman works there ─────────────────────────────────────────
+
+const MAX_CHATS = 200
+// chat's lasting id -> { path, name, ids, live }: which repository Foreman acts on there, learned as chats are visited
+// (Hermes gives a row its chat's id and nothing else). A chat not visited yet shows nothing.
+const $chats = atom({})
+
+function learnChat(stored, live, where) {
+  if (!str(stored)) return
+  const all = $chats.get()
+  const next = where.target ? { path: where.target.path, name: where.target.name, ids: where.ids.slice(0, 50), live: str(live) } : null
+  if (JSON.stringify(all[stored] || null) === JSON.stringify(next)) return
+  const chats = { ...all }
+  delete chats[stored] // the newest goes last
+  if (next) chats[stored] = next
+  for (const old of Object.keys(chats).slice(0, Math.max(0, Object.keys(chats).length - MAX_CHATS))) delete chats[old]
+  $chats.set(chats)
+}
+
+function ChatBadge({ store, sessionId }) {
+  const state = useValue(store)
+  const chat = useValue($chats)[sessionId]
+  const seen = useValue($seen)
+  const own = [sessionId, chat && chat.live].filter(Boolean)
+  const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => own.includes(s)))
+  const items = chat && state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items.filter(i => i && (chat.ids.includes(i.id) || str(i.root) === chat.path)) : []
+  const waits = sortItems(items).filter(r => r.group === 'owner').length + runs.filter(r => r.state === 'choose' || r.state === 'confirm').length
+  if (waits) {
+    const words = `Foreman: ${waits} ${waits === 1 ? 'waits' : 'wait'} for you${chat ? ` in ${chat.name}` : ''}`
+    return h('span', { className: 'fm-badge', title: words, role: 'img', 'aria-label': words }, String(waits))
+  }
+  return runs.some(r => r.state === 'running') ? h('span', { className: 'fm-badge-dot', title: 'Foreman is working', role: 'img', 'aria-label': 'Foreman is working' }) : null
+}
+
+// ─── notices of this computer ─────────────────────────────────────────────────────────────────────────────────────
+
+const $notices = atom(false) // off until the person turns it on, on this computer
+
+const waitingIds = state => (state.snapshot
+  ? [...sortItems(Array.isArray(state.snapshot.items) ? state.snapshot.items : []).filter(r => r.group === 'owner').map(r => r.item.id),
+    ...runsOf(state).filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).map(r => r.id)] : null)
+
+// One notice when something new waits. It names nothing: it may show on a locked screen. Hermes shows it only while the
+// person is away from it, and only if its own setting for plugins' notices is on.
+function watchNotices(ctx, store) {
+  let known = null
+  const look = state => {
+    const now = waitingIds(state)
+    if (!now) return
+    const news = known ? now.filter(id => !known.includes(id)).length : 0
+    known = now
+    if (!news || !$notices.get()) return
+    safe(() => ctx.os.notify({ title: 'Foreman', body: news === 1 ? 'Something waits for your decision.' : `${news} things wait for your decision.`,
+      onActivate: () => { $open.set(null); $view.set('you'); reveal(ctx) } }), null)
+  }
+  const watch = state => safe(() => look(state), null) // a bad snapshot is the pane's to say
+  watch(store.get())
+  ctx.onDispose(store.listen(watch))
+}
+
+// ─── the settings page ────────────────────────────────────────────────────────────────────────────────────────────
+
+const canOpenSettings = ctx => typeof ctx.registerSettingsPage === 'function' && typeof host.navigate === 'function' && typeof sdk.pluginSettingsHref === 'function'
+const openSettings = () => void safe(() => host.navigate(sdk.pluginSettingsHref(ID)), null)
+
+const LEVELS = [['merge', 'Before a merge'], ['finish', 'Every turn'], ['off', 'By hand']]
+
+// Hermes's own settings row where this desktop has it, so the page lines up with the others.
+function Row({ title, description, action }) {
+  if (sdk.ListRow) return h(sdk.ListRow, { title, description, action })
+  return h('div', { className: 'fm-set' }, h('div', null, h('p', { className: 'fm-set-title' }, title), h('div', { className: 'fm-reason-why' }, description)), h('div', { className: 'fm-actions' }, action))
+}
+
+function Toggle({ label, checked, onChange, disabled }) {
+  if (sdk.Switch) return h(sdk.Switch, { 'aria-label': label, checked, disabled, onCheckedChange: onChange })
+  return h('input', { type: 'checkbox', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) })
+}
+
+function SettingsPage({ ctx, store }) {
+  const sid = useValue(hostState('focusedSessionId')) || null
+  const read = useRead(sid, { what: 'settings' }, '', false)
+  const state = useValue(store)
+  const notices = useValue($notices)
+  const [last, setLast] = useState('')
+  const run = last && runsOf(state).find(r => r.id === last)
+  const working = Boolean(last) && (!run || run.state === 'running')
+  const done = run && run.state !== 'running' ? run.headline : ''
+  useEffect(() => { if (done) { read.again(); markSeen(last) } }, [done]) // it is read here
+  const local = h(Row, { key: 'here', title: 'Notify me on this computer',
+    description: 'A system notice when something waits for your decision and you are not looking at Hermes. It never names the repository. Hermes’s own setting for plugin notices has to be on too.',
+    action: h(Toggle, { label: 'Notify me on this computer', checked: notices, onChange: on => { $notices.set(on); safe(() => ctx.storage.set('notices', on), null) } }) })
+  const d = read.data && read.data.auto_review ? read.data : null
+  if (!d) {
+    return h('div', { className: 'fm fm-page' }, local,
+      sid ? h(Note, { read: read.data && !read.data.problem ? { ...read, failed: true, why: 'This Foreman does not have a settings page yet: update it.' } : read, what: 'its settings' })
+        : h('p', { className: 'fm-note' }, 'Open a chat to see the settings of its profile.'))
+  }
+  const off = !d.can_save || working
+  const start = async (command, act) => { const id = await perform(ctx, { form: true, quiet: true, command, act }, sid); if (id) setLast(id) }
+  const set = (key, value) => start(`the change of ${key}`, { action: 'set', key, value })
+  const b = d.max_bounces
+  const who = d.reviewer
+  const n = d.notify
+  const reviewer = !who.name ? 'There is none now.' : `Now: ${who.name}${who.same_model === true ? ', the same model that writes the code: another one finds more' : who.same_model === false ? ', not the one that writes the code' : ''}.`
+  return h('div', { className: 'fm fm-page' },
+    h('p', { className: 'fm-note' }, 'These are the settings of the profile of the chat you have open.'),
+    h(Row, { title: 'When a second model reviews', description: 'Each review spends tokens of the reviewer. The same change is not paid twice.',
+      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'When a second model reviews' }, LEVELS.map(([id, label]) => h(Button, { key: id, size: 'sm', disabled: off,
+        variant: d.auto_review.value === id ? 'default' : 'outline', 'aria-pressed': d.auto_review.value === id, onClick: () => { if (d.auto_review.value !== id) void set('auto_review', id) } }, label))) }),
+    h(Row, { title: 'Times a change goes back to the agent', description: `With a review every turn: how many times before it is handed to you.${b.hermes && b.used < b.value ? ` Hermes stops at ${b.hermes}, so that is what counts.` : ''}`,
+      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Times a change goes back to the agent' },
+        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', disabled: off || b.value <= b.min, onClick: () => void set('max_bounces', Math.min(b.value - 1, b.max)) }, '−'),
+        h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
+        h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', disabled: off || b.value >= b.max, onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
+    h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), 'Choose it with Hermes’s other models: Settings → Models → Auxiliary → Foreman review.'].join(' ') }),
+    local,
+    h(Row, { title: 'Notify me on my phone', description: [n.valid ? `A message from your Hermes bot to ${n.destination} when a pull request waits for you, is merged or is rejected.`
+      : 'A message from your Hermes bot. First say where: type /foreman notify on telegram in a chat, or fill in “Notify where” in this plugin’s agent settings.',
+    n.last ? `Last one: ${n.last.sent ? 'sent' : `not sent (${str(n.last.why_not)})`}, ${agoSeconds(n.last.age)}.` : ''].filter(Boolean).join(' '),
+    action: h('div', { className: 'fm-actions' },
+      n.valid ? h(Button, { size: 'sm', variant: 'outline', disabled: working, onClick: () => void start('the test notice', { action: 'notify_test' }) }, 'Send a test') : null,
+      h(Toggle, { label: 'Notify me on my phone', checked: n.on === true, disabled: off || (!n.valid && !n.on), onChange: on => void set('notify', on ? 'on' : 'off') })) }),
+    h('p', { className: 'fm-note', role: 'status' }, working ? 'Working…' : done || (d.can_save ? '' : 'This Hermes cannot save a plugin’s settings from here: use its own form, in this plugin’s agent settings.')))
+}
+
+const listOfText = v => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
+const agoSeconds = s => ago(new Date(Date.now() - (Number.isFinite(s) ? s : 0) * 1000).toISOString(), Date.now()) || 'just now'
 
 function Chip({ ctx, store }) {
   const state = useValue(store)
@@ -1609,6 +1748,14 @@ const CSS = `
 .fm-textarea{height:auto;min-height:72px;padding:6px 8px;line-height:1.4;resize:vertical}
 .fm-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ui-text-primary)}
 .fm-part .fm-run-output{margin:0}
+.fm-guide{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;text-align:left;font-size:12px;color:var(--ui-text-secondary)}
+.fm-page{height:auto;gap:4px}
+.fm-set{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-top:1px solid var(--ui-stroke-tertiary)}
+.fm-set>:first-child{flex:1 1 260px;min-width:0}
+.fm-set-title{margin:0 0 2px;font-size:13px;font-weight:500;color:var(--ui-text-primary)}
+.fm-count{min-width:20px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
+.fm-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:color-mix(in srgb,var(--ui-accent) 18%,transparent);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
+.fm-badge-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ui-accent)}
 .fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
@@ -1684,6 +1831,14 @@ export default {
       $seen.set(Array.isArray(kept) ? kept.filter(id => RUN_ID.test(str(id))) : [])
       ctx.onDispose($seen.listen(ids => safe(() => ctx.storage.set('seen', ids), null)))
     }, null)
+    safe(() => {
+      $notices.set(ctx.storage.get('notices', false) === true)
+      const chats = ctx.storage.get('chats', {})
+      $chats.set(Object.fromEntries(Object.entries(chats && typeof chats === 'object' ? chats : {}).slice(-MAX_CHATS)
+        .filter(([, c]) => c && typeof c === 'object' && str(c.path) && Array.isArray(c.ids))
+        .map(([id, c]) => [id, { path: str(c.path), name: str(c.name), ids: c.ids.map(str), live: '' }]))) // a chat's live id is another one after a restart
+      ctx.onDispose($chats.listen(all => safe(() => ctx.storage.set('chats', all), null)))
+    }, null)
 
     const store = atom({ phase: 'loading', snapshot: null, error: null })
     let refreshNow = () => Promise.resolve()
@@ -1701,6 +1856,11 @@ export default {
         id: 'strip',
         area: sdk.COMPOSER_AREAS.top,
         render: () => jsx(Guard, { quiet: true, children: jsx(Strip, { ctx, store }) })
+      }] : []),
+      ...(sdk.SESSION_ROW_AREAS && sdk.SESSION_ROW_AREAS.trailing ? [{
+        id: 'chat-badge',
+        area: sdk.SESSION_ROW_AREAS.trailing,
+        data: { render: ({ sessionId }) => jsx(Guard, { quiet: true, children: jsx(ChatBadge, { store, sessionId }) }) }
       }] : []),
       {
         id: 'chip',
@@ -1720,6 +1880,10 @@ export default {
     // dismissal of this pane never comes from the user's tab ✕: forget it, so adoption puts the pane back where its
     // placement says, without fronting it or opening a side (host.undismissPane, desktop 0.23).
     safe(() => (typeof host.undismissPane === 'function' ? host.undismissPane(PANE_KEY) : null), null)
+
+    safe(() => (typeof ctx.registerSettingsPage === 'function'
+      ? ctx.registerSettingsPage({ id: 'main', title: 'Foreman', icon: 'shield', render: () => jsx(Guard, { children: jsx(SettingsPage, { ctx, store }) }) }) : null), null)
+    safe(() => watchNotices(ctx, store), null)
 
     const run = safe(() => startData(ctx, store), null)
     if (typeof run === 'function') refreshNow = run

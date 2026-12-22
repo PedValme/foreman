@@ -170,6 +170,10 @@
     }
     var deleted = reason('test-deleted', 'test file deleted', 'tests/test_checkout.py', null, 'The branch deletes this test file.', 'Restore it, or move its tests to another file under tests/.')
     var check = reason('check-changed', 'check entry point changed', 'package.json', 12, '"test" now runs vitest --passWithNoTests', 'Put the command back as it is on main.')
+    if (asked.what === 'settings') return { what: 'settings', problem: null, age: 0,
+      auto_review: { value: 'merge', choices: ['merge', 'finish', 'off'] }, max_bounces: { value: 3, used: 3, min: 1, max: 10, hermes: null },
+      reviewer: { name: 'openrouter / qwen3-coder', same_model: false, source: 'fallback', notes: [] },
+      notify: { on: true, destination: 'telegram (your Telegram home channel)', valid: true, last: { kind: 'ready', about: 'acme/app#pr:12', age: 812, sent: true, why_not: null } }, can_save: true }
     if (asked.what === 'repositories') return { what: 'repositories', problem: null, age: 0, repositories: [
       { path: '/home/dev/app', name: 'app', why: 'this session', current: true, waiting: 2 },
       { path: '/home/dev/billing', name: 'billing', why: 'recent', current: false, waiting: 1 },

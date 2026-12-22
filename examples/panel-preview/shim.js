@@ -36,6 +36,7 @@
     toasts: atom([]),
     paneVisible: atom(true),
     busy: atom(false),
+    noticed: [],             // system notices the plugin asked for
     undismissed: []          // pane ids the plugin asked the host to forget a Close for
   }
 
@@ -70,7 +71,8 @@
     // Desktop 0.23's reveal: fronts the pane and opens its side. Here it marks the pane visible and says so.
     revealPane: function (id) { say('action', 'revealPane ' + id); preview.paneVisible.set(true) },
     // Desktop 0.23's "forget a remembered Close" (no fronting). Recorded only, for the tests.
-    undismissPane: function (id) { preview.undismissed.push(id) }
+    undismissPane: function (id) { preview.undismissed.push(id) },
+    navigate: function (path) { say('action', 'navigate ' + path); if (preview.onNavigate) preview.onNavigate(path) }
   }
 
   // The chat a composer.top contribution sits above; the real one answers for its own chat.
@@ -83,6 +85,8 @@
     host: host,
     COMPOSER_AREAS: { top: 'composer.top' },
     useComposerSession: function () { return React.useContext(ComposerSession) },
+    SESSION_ROW_AREAS: { leading: 'sessionRow.leading', trailing: 'sessionRow.trailing' },
+    pluginSettingsHref: function (id) { return '/settings?tab=plugins&plugin=' + id },
     PANES_AREA: 'panes',
     PALETTE_AREA: 'palette',
     STATUSBAR_AREAS: { left: 'statusBar.left', right: 'statusBar.right' }
@@ -99,6 +103,7 @@
       source: 'plugin:foreman',
       register: function (c) { contributions.push(c); return function () {} },
       registerMany: function (cs) { cs.forEach(function (c) { contributions.push(c) }); return function () {} },
+      registerSettingsPage: function (page) { contributions.push(Object.assign({ area: 'settings.plugins' }, page)); return function () {} },
       rest: function (path) { return backend(path) },
       onEvent: function (type, fn) {
         (listeners[type] = listeners[type] || []).push(fn)
@@ -113,6 +118,7 @@
       },
       runAction: function (id) { say('action', id); return { ok: true } },
       os: {
+        notify: function (n) { preview.noticed.push(n) },
         writeClipboard: function (text) { say('clipboard', text); return Promise.resolve(true) },
         openExternal: function (url) { say('link', url); return Promise.resolve(true) }
       },
