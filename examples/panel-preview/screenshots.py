@@ -59,6 +59,7 @@ SHOTS = [
     ("12-change-dark", "s=11&theme=dark&w=380&click=Repository|Store%20every", 1000, 900),
     ("12-change-blocked-light", "s=11&theme=light&w=380&click=Repository|Clean%20up", 1000, 900),
     ("12-reject-light", "s=11&theme=light&w=380&click=Repository|Clean%20up|Reject", 1000, 1300),
+    ("14-full-width-light", "s=11&theme=light&w=full&click=Full%20width|Repository|Clean%20up", 1280, 900),
     ("13-settings-light", "s=11&theme=light&w=900&click=Settings", 1000, 800),
     ("13-first-use-light", "s=1&theme=light&w=380", 1000, 700),
     ("12-menu-light", "s=11&theme=light&w=380&click=Another", 1000, 700),

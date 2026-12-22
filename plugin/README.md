@@ -396,6 +396,8 @@ A change opens inside the pane: its place on the line, the gate's reasons with f
 with its findings, what GitHub says and what is missing before it can merge. Nothing there claims that a merge will go
 through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
 
+**Full width** opens the same pane as a tab of the main area, with the list and the change you open side by side.
+
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
 a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
 of the chat you have open; the reviewer's model and where notices go stay in Hermes's own forms. **Notify me on this
@@ -773,6 +775,7 @@ same-model warning compares with the main model in your config, not one you swit
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
   seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
   refused, since GitHub would merge it later on its own.
+- **Foreman at full width**, in a tab of the main area, with the list and a change side by side.
 - **A settings page of its own**, a number in the chat list for what waits in each chat, and system notices of this
   computer when you turn them on. An empty pane explains in three steps how Foreman works.
 - **The pane has three views**, For you, Repository and Activity, a menu to choose the repository, and opens each change

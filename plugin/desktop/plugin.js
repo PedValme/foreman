@@ -27,6 +27,8 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 const ID = 'foreman'
 const PANE_ID = 'pane'
 const PANE_KEY = `${ID}:${PANE_ID}` // the contribution-scoped id the host knows the pane by
+const WIDE_ID = ID // the full-width tab's own id; Hermes knows its pane by the one below
+const WIDE_KEY = `plugin-workspace:${WIDE_ID}`
 const STYLE_ID = 'foreman-plugin-style'
 const EVENT = `plugin.${ID}.pipeline.updated`
 const POLL_VISIBLE_MS = 2000
@@ -374,8 +376,8 @@ function describeError(err) {
 
 // Is the pane on screen? host.paneVisibility is a memoized atom per pane id (safe to keep for the plugin's life); an
 // older desktop without it, or one that throws, counts as "on screen" so polling never stops.
-function paneAtom() {
-  return safe(() => (typeof host.paneVisibility === 'function' ? host.paneVisibility(PANE_KEY) : null), null)
+function paneAtom(key = PANE_KEY) {
+  return safe(() => (typeof host.paneVisibility === 'function' ? host.paneVisibility(key) : null), null)
 }
 
 function paneOnScreen(visible) {
@@ -389,6 +391,7 @@ function startData(ctx, store) {
   // A poll can still be in flight when the plugin is disabled or reloaded: nothing may write or re-arm after that.
   let disposed = false
   const visible = paneAtom()
+  const wide = paneAtom(WIDE_KEY)
   const put = value => { if (!disposed) store.set(value) }
 
   const refresh = () => {
@@ -418,7 +421,7 @@ function startData(ctx, store) {
   const schedule = () => {
     if (disposed) return
     safe(() => cancel?.(), null)
-    const ms = paneOnScreen(visible) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
+    const ms = paneOnScreen(visible) || (wide && paneOnScreen(wide)) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
     cancel = safe(() => ctx.setTimeout(tick, ms), null)
   }
   const tick = async () => {
@@ -435,8 +438,9 @@ function startData(ctx, store) {
   if (typeof document !== 'undefined') {
     safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
   }
-  if (visible && typeof visible.listen === 'function') {
-    const stop = safe(() => visible.listen(on => { if (on) wake() }), null)
+  for (const pane of [visible, wide]) {
+    if (!pane || typeof pane.listen !== 'function') continue
+    const stop = safe(() => pane.listen(on => { if (on) wake() }), null)
     if (typeof stop === 'function') safe(() => ctx.onDispose(stop), null)
   }
   void tick()
@@ -679,7 +683,7 @@ function Failure({ error, onRetry }) {
     h(Button, { size: 'sm', variant: 'outline', onClick: onRetry }, 'Retry'))
 }
 
-function Panel({ ctx, store, refresh }) {
+function Panel({ ctx, store, refresh, wide = false }) {
   const state = useValue(store)
   const reduced = useReducedMotion()
   const now = useNow(30000)
@@ -752,7 +756,9 @@ function Panel({ ctx, store, refresh }) {
   let shown
   // What this chat asked shows where it was asked: a merge's card, a result to read.
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
-  if (open && focused) shown = h('div', { className: 'fm-view' }, ours, h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }))
+  const at = wide ? 'wide-' : ''
+  const change = open && focused ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
+  if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
@@ -768,15 +774,30 @@ function Panel({ ctx, store, refresh }) {
           others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
         othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
   }
-  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full' },
+  return h('div', { className: 'fm', 'data-motion': reduced ? 'reduce' : 'full', 'data-wide': wide ? 'true' : undefined },
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
         h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText(counts) || 'Nothing on the line' : ''),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
-        canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null),
-      h(Tabs, { ctx, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
-    h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
+        h('span', { className: 'fm-head-do' },
+          !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
+          canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
+      h(Tabs, { ctx, at, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+    wide ? h('div', { className: 'fm-sides' },
+      h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
+      h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change || h('p', { className: 'fm-note' }, 'Pick a pull request or a change to see it here.')))
+      : h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
+}
+
+let closeWide = null
+
+// The same pane as a tab of the main area. Hermes brings an open one forward instead of opening another.
+function openWide(ctx, store, refresh) {
+  safe(() => {
+    closeWide = host.openWorkspace(WIDE_ID, { title: 'Foreman', minWidth: '30rem', onClose: () => { closeWide = null },
+      render: () => jsx(Guard, { children: jsx(Panel, { ctx, store, refresh, wide: true }) }) })
+  }, null)
 }
 
 // ─── where: the folder a chat is in and the repository Foreman acts on ─────────────────────────────────────────────
@@ -1012,6 +1033,7 @@ const READ_MS = 60000
 const PENDING_MS = 3000 // Foreman says when an answer lands; this is for a word that got lost
 const MAX_READS = 40
 const SHOWN = atom(true) // where the desktop cannot say
+const HIDDEN = atom(false)
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
 const reading = new Map() // question -> { busy, again, fresh }
@@ -1062,7 +1084,8 @@ function useRead(sid, params, scope = '', inPane = true) {
   const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
-  const visible = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
+  const narrow = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
+  const visible = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true || narrow
   useEffect(() => {
     if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
   }, [key, changed, beat, visible])
@@ -1087,10 +1110,10 @@ const canRead = () => typeof host.request === 'function' && Boolean(str(hostStat
 
 const tabs = {} // their elements, to give the focus back
 
-function Tabs({ ctx, counts }) {
+function Tabs({ ctx, counts, at }) {
   const view = useValue($view)
   const pick = id => {
-    $open.set(null)
+    if (!at) $open.set(null) // side by side, the change stays
     $view.set(id)
     safe(() => ctx.storage.set('view', id), null)
   }
@@ -1099,10 +1122,10 @@ function Tabs({ ctx, counts }) {
     if (!step) return
     const next = VIEWS[(VIEWS.findIndex(([id]) => id === view) + step + VIEWS.length) % VIEWS.length][0]
     pick(next)
-    safe(() => tabs[next].focus(), null)
+    safe(() => tabs[at + next].focus(), null)
   }
   return h('div', { className: 'fm-tabs', role: 'tablist', 'aria-label': 'Foreman', onKeyDown: move },
-    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', id: `fm-tab-${id}`, 'aria-controls': 'fm-view', ref: el => { tabs[id] = el }, className: 'fm-tab', 'aria-selected': view === id,
+    VIEWS.map(([id, label]) => h('button', { key: id, type: 'button', role: 'tab', id: `${at}fm-tab-${id}`, 'aria-controls': `${at}fm-view`, ref: el => { tabs[at + id] = el }, className: 'fm-tab', 'aria-selected': view === id,
       tabIndex: view === id ? 0 : -1, onClick: () => pick(id) }, label, counts[id] ? h('span', { className: 'fm-tab-n' }, String(counts[id])) : null)))
 }
 
@@ -1217,7 +1240,7 @@ function Refresh({ read, at }) {
 
 // ── one change ──
 
-function ChangeView({ ctx, sid, open, scope, current }) {
+function ChangeView({ ctx, at, sid, open, scope, current }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
   const back = useRef(null)
@@ -1231,7 +1254,7 @@ function ChangeView({ ctx, sid, open, scope, current }) {
   const head = h('div', { className: 'fm-crumb' },
     h('button', { type: 'button', className: 'fm-run-show fm-run-close', 'aria-label': 'Back', ref: back, onClick: () => {
       $open.set(null)
-      safe(() => tabs[$view.get()].focus(), null) // what was pressed to open it is drawn again
+      safe(() => tabs[at + $view.get()].focus(), null) // what was pressed to open it is drawn again
     } }, '‹ Back'),
     h('span', { className: 'fm-box-title', title: named }, `${open.repo ? lastPart(open.repo) + ' ' : ''}${named}`),
     url ? h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: url,
@@ -1317,7 +1340,9 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
   useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
-  useEffect(() => { if (head) safe(() => box.current.focus(), undefined) }, [Boolean(head)])
+  useEffect(() => { // where it was asked for: the same form may be open in the pane and at full width
+    if (head) safe(() => { if (document.activeElement === document.body || box.current.closest('.fm').contains(document.activeElement)) box.current.focus() }, undefined)
+  }, [Boolean(head)])
   const key = `${repo}#${number}`
   const note = notes[key] || ''
   const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
@@ -1335,9 +1360,9 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   }
   return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` },
     h('span', { className: 'fm-box-title' }, `Reject #${number}`),
-    h('label', { className: 'fm-reason-why', htmlFor: 'fm-note-text' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):'),
-    h('textarea', { id: 'fm-note-text', ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
-      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) }),
+    h('label', { className: 'fm-reason-why fm-label' }, d.needs_note === true ? 'Foreman found nothing to post by itself. Say why you reject it:' : 'Your note (optional):',
+    h('textarea', { ref: box, className: 'fm-input fm-textarea', rows: 4, maxLength: MAX_NOTE, value: note,
+      onChange: e => $notes.set({ ...$notes.get(), [key]: e.target.value }) })),
     h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
     h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
     h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
@@ -1621,6 +1646,19 @@ const CSS = `
 .fm [data-tone=merged]{--fm-tone:var(--fm-ok)}
 .fm [data-tone=rejected],.fm-chip[data-tone=idle]{--fm-tone:var(--ui-text-quaternary)}
 .fm-head{display:flex;flex-direction:column;gap:6px;padding:11px 14px 10px;border-bottom:1px solid var(--ui-stroke-tertiary)}
+.fm-head-do{display:flex;gap:6px;margin-left:auto}
+.fm-head-do .fm-run-show{margin-left:0}
+.fm-label{display:flex;flex-direction:column;gap:6px}
+.fm-sides{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto}
+.fm-sides>.fm-scroll{flex:none;overflow:visible}
+.fm-sides>.fm-side{order:-1}
+.fm-sides>.fm-side:has(>.fm-note:only-child){display:none}
+@container (min-width: 720px){
+.fm-sides{display:grid;grid-template-columns:minmax(300px,2fr) minmax(0,3fr);overflow:hidden}
+.fm-sides>.fm-scroll{overflow-y:auto;overflow-x:hidden}
+.fm-sides>.fm-side,.fm-sides>.fm-side:has(>.fm-note:only-child){order:0;display:flex;border-left:1px solid var(--ui-stroke-tertiary)}
+.fm-side>.fm-view{max-width:760px}
+}
 .fm-head-row{display:flex;align-items:baseline;gap:8px;min-width:0}
 .fm-title{margin:0;font-size:13px;font-weight:600;line-height:1.2;color:var(--ui-text-primary)}
 .fm-sub{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:var(--ui-text-quaternary);white-space:nowrap}
@@ -1906,6 +1944,7 @@ export default {
     safe(() => (typeof ctx.registerSettingsPage === 'function'
       ? ctx.registerSettingsPage({ id: 'main', title: 'Foreman', icon: 'shield', render: () => jsx(Guard, { children: jsx(SettingsPage, { ctx, store }) }) }) : null), null)
     safe(() => watchNotices(ctx, store), null)
+    ctx.onDispose(() => safe(() => closeWide?.(), null))
 
     const run = safe(() => startData(ctx, store), null)
     if (typeof run === 'function') refreshNow = run

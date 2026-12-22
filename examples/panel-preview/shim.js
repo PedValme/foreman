@@ -35,6 +35,7 @@
     draft: atom(''),
     toasts: atom([]),
     paneVisible: atom(true),
+    wideVisible: atom(false),
     busy: atom(false),
     noticed: [],             // system notices the plugin asked for
     undismissed: []          // pane ids the plugin asked the host to forget a Close for
@@ -67,11 +68,12 @@
       setTimeout(function () { preview.toasts.set(preview.toasts.get().filter(function (x) { return x.id !== id })) }, 3500)
       return id
     },
-    paneVisibility: function () { return preview.paneVisible },
+    paneVisibility: function (id) { return id === 'plugin-workspace:foreman' ? preview.wideVisible : preview.paneVisible },
     // Desktop 0.23's reveal: fronts the pane and opens its side. Here it marks the pane visible and says so.
     revealPane: function (id) { say('action', 'revealPane ' + id); preview.paneVisible.set(true) },
     // Desktop 0.23's "forget a remembered Close" (no fronting). Recorded only, for the tests.
     undismissPane: function (id) { preview.undismissed.push(id) },
+    openWorkspace: function (id, options) { say('action', 'openWorkspace ' + id); preview.wide = options; if (preview.onWorkspace) preview.onWorkspace(options); return function () { if (options.onClose) options.onClose() } },
     navigate: function (path) { say('action', 'navigate ' + path); if (preview.onNavigate) preview.onNavigate(path) }
   }
 
