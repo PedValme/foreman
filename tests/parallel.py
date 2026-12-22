@@ -1,0 +1,72 @@
+"""Every test `python -m unittest discover -s tests` finds, one process per test class, several at a time.
+
+    python tests/parallel.py [processes]
+
+CI runs this: on Windows one process took nearly the job's whole time. It fails when a class fails, and when the
+classes together ran another number of tests than discovery found, so a test cannot be lost on the way.
+"""
+import collections
+import concurrent.futures
+import os
+import re
+import subprocess
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLASS_SECONDS = 1200
+
+
+def cases(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from cases(test)
+        else:
+            yield test
+
+
+def run(name):
+    started = time.time()
+    try:
+        done = subprocess.run([sys.executable, "-m", "unittest", "-q", name], cwd=HERE, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CLASS_SECONDS)
+        code, out = done.returncode, done.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as e:
+        code, out = 1, "%s\n%s: no end after %d s" % ((e.stdout or b"").decode("utf-8", "replace"), name, CLASS_SECONDS)
+    ran = re.findall(r"^Ran (\d+) tests? in", out, re.M)
+    return name, code, int(ran[-1]) if ran else 0, time.time() - started, out
+
+
+def main():
+    processes = int(sys.argv[1]) if len(sys.argv) > 1 else os.cpu_count() or 2
+    sys.path.insert(0, HERE)
+    # A module that cannot be imported is a test of unittest's own here, and fails in its process too.
+    found = collections.Counter()
+    for test in cases(unittest.defaultTestLoader.discover(HERE)):
+        kind = type(test)
+        if kind.__module__.startswith("unittest."):
+            print("cannot load %s\n%s" % (test.id(), getattr(test, "_exception", "")))
+            return 1
+        found["%s.%s" % (kind.__module__, kind.__qualname__)] += 1
+    started, failed, total, slow = time.time(), [], 0, []
+    with concurrent.futures.ThreadPoolExecutor(processes) as pool:
+        # The classes with most tests first, so none of them is left alone at the end.
+        for name, code, ran, took, out in pool.map(run, [n for n, _count in found.most_common()]):
+            total += ran
+            slow.append((took, name))
+            if code or ran != found[name]:
+                failed.append(name)
+                print("=== %s: exit %d, ran %d of %d\n%s" % (name, code, ran, found[name], out), flush=True)
+    print("slowest: " + ", ".join("%s %.0f s" % (name, took) for took, name in sorted(slow, reverse=True)[:5]))
+    print("Ran %d of %d tests in %d classes, %d at a time, in %.0f s" % (
+        total, sum(found.values()), len(found), processes, time.time() - started))
+    if failed or not total or total != sum(found.values()):
+        print("FAILED: " + ", ".join(failed))
+        return 1
+    print("OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
