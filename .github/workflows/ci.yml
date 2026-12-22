@@ -16,7 +16,7 @@ jobs:
   test:
     name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30  # Windows runs the suite in about 17-20 minutes (a git process costs more there)
+    timeout-minutes: 30  # Windows took 26-28 minutes in one process (a git process costs more there)
     strategy:
       fail-fast: false
       matrix:
@@ -35,8 +35,13 @@ jobs:
         run: |
           git config --global user.name "Foreman CI"
           git config --global user.email "ci@example.invalid"
+      # One process on Linux, where it is quick: only there does a test see what another one left behind.
       - name: Unit tests
+        if: runner.os == 'Linux'
         run: python -m unittest discover -s tests -q
+      - name: Unit tests, several at a time
+        if: runner.os != 'Linux'
+        run: python tests/parallel.py
 
   action:
     # action.yml, run for real (`uses: ./`) on a repository made here: a clean change passes and a change that
