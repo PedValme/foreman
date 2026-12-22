@@ -397,6 +397,7 @@ with its findings, what GitHub says and what is missing before it can merge. Not
 through: **Merge** checks everything again. What is read from GitHub may be about a minute old, and says when it was read.
 
 **Full width** opens the same pane as a tab of the main area, with the list and the change you open side by side.
+It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Desktop half off, and this one closes too.
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
 a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile

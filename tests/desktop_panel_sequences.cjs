@@ -745,11 +745,47 @@ async function readsAndWalks() {
   press('Reject…')
   await sleep(150)
   check('wide: the form takes the focus where it was asked for', wideEl.querySelector('textarea') === w.document.activeElement, w.document.activeElement.outerHTML.slice(0, 80))
+  // Both on screen: what is opened in one takes the focus there, each thing is asked once, and no id is there twice.
+  S.preview.paneVisible.set(true)
+  await sleep(100)
+  asked.length = 0
+  await again()
+  check('wide: both views ask once', asked.filter(p => p.what === 'change').length === 1 && asked.filter(p => p.what === 'repository').length === 1, JSON.stringify(asked))
+  m.buttons('Back')[0].click()
+  await sleep(50)
+  m.buttons('#7')[0].focus()
+  m.buttons('#7')[0].click()
+  await sleep(150)
+  check('wide: what the pane opens takes the focus in the pane', m.paneEl.contains(w.document.activeElement), w.document.activeElement.outerHTML.slice(0, 80))
+  ids = ['acme/app#pr:6']
+  await again()
+  ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('For you')).click()
+  m.buttons('Back')[0].click()
+  await sleep(100)
+  const twice = () => { const all = [...w.document.querySelectorAll('[id]')].map(e => e.id); return all.filter((id, i) => all.indexOf(id) !== i) }
+  check('wide: the same card in both has its own title', wideEl.querySelectorAll('.fm-card').length === 1 && m.paneEl.querySelectorAll('.fm-card').length === 1 && twice().length === 0, twice().join())
+  ids = []
+  await again()
+  await tab('Repository')
+  press('#7')
+  await sleep(150)
   ;[...wideEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('Activity')).click()
   await sleep(50)
   check('wide: another tab leaves the change', wideEl.querySelector('.fm-side').textContent.includes('PASS WITH NOTES'))
-  const elementIds = [...w.document.querySelectorAll('[id]')].map(e => e.id)
-  check('wide: no id twice', new Set(elementIds).size === elementIds.length, elementIds.join())
+  let closed = 0
+  const { onClose } = S.preview.wide
+  S.preview.paneVisible.set(false)
+  await sleep(50)
+  onClose() // its own Close
+  asked.length = 0
+  await again()
+  check('wide: a tab that is closed, or only remembered, reads nothing', asked.length === 0, JSON.stringify(asked))
+  const open = host.openWorkspace
+  host.openWorkspace = () => () => { closed += 1 }
+  S.preview.paneVisible.set(true)
+  await sleep(50)
+  m.buttons('Full width')[0].click()
+  host.openWorkspace = open
   wideRoot.unmount()
   wideEl.remove()
   S.preview.wideVisible.set(false)
@@ -763,6 +799,13 @@ async function readsAndWalks() {
   delete S.preview.read
   delete S.preview.where
   m.unmount()
+  check('wide: closes with the plugin', closed === 1, String(closed))
+  delete host.openWorkspace
+  const old = mount(() => Promise.resolve(snap([])))
+  await sleep(100)
+  check('wide: not offered where Hermes has no such tab', old.buttons('Full width').length === 0)
+  old.unmount()
+  host.openWorkspace = open
 }
 
 // The settings page, the number in the chat list, the notices of this computer and the first-use guide.

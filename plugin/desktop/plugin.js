@@ -21,7 +21,7 @@
 import { atom, Button, host, PALETTE_AREA, PANES_AREA, STATUSBAR_AREAS, useValue } from '@hermes/plugin-sdk'
 // What an older Desktop may lack is read from here: importing a name it does not export would lose the whole panel.
 import * as sdk from '@hermes/plugin-sdk'
-import { Component, useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useId, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'foreman'
@@ -421,7 +421,7 @@ function startData(ctx, store) {
   const schedule = () => {
     if (disposed) return
     safe(() => cancel?.(), null)
-    const ms = paneOnScreen(visible) || (wide && paneOnScreen(wide)) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
+    const ms = paneOnScreen(visible) || (wide && $wideOpen.get() && paneOnScreen(wide)) ? POLL_VISIBLE_MS : POLL_BACKGROUND_MS
     cancel = safe(() => ctx.setTimeout(tick, ms), null)
   }
   const tick = async () => {
@@ -438,7 +438,7 @@ function startData(ctx, store) {
   if (typeof document !== 'undefined') {
     safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
   }
-  for (const pane of [visible, wide]) {
+  for (const pane of [visible, wide, $wideOpen]) {
     if (!pane || typeof pane.listen !== 'function') continue
     const stop = safe(() => pane.listen(on => { if (on) wake() }), null)
     if (typeof stop === 'function') safe(() => ctx.onDispose(stop), null)
@@ -618,7 +618,7 @@ function Actions({ ctx, item, st, group, oneRepo }) {
 
 function Card({ ctx, row, now, oneRepo, compact }) {
   const { item, st, group, tone } = row
-  const titleId = `fm-t-${item.id.replace(/[^A-Za-z0-9_-]/g, '_')}`
+  const titleId = useId() // the same card may be in the pane and at full width
   const ref = refOf(item)
   return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': compact ? 'true' : 'false', 'aria-labelledby': titleId },
     h('div', { className: 'fm-meta' },
@@ -795,8 +795,9 @@ let closeWide = null
 // The same pane as a tab of the main area. Hermes brings an open one forward instead of opening another.
 function openWide(ctx, store, refresh) {
   safe(() => {
-    closeWide = host.openWorkspace(WIDE_ID, { title: 'Foreman', minWidth: '30rem', onClose: () => { closeWide = null },
+    closeWide = host.openWorkspace(WIDE_ID, { title: 'Foreman', minWidth: '30rem', onClose: () => { closeWide = null; $wideOpen.set(false) },
       render: () => jsx(Guard, { children: jsx(Panel, { ctx, store, refresh, wide: true }) }) })
+    $wideOpen.set(true)
   }, null)
 }
 
@@ -1034,6 +1035,8 @@ const PENDING_MS = 3000 // Foreman says when an answer lands; this is for a word
 const MAX_READS = 40
 const SHOWN = atom(true) // where the desktop cannot say
 const HIDDEN = atom(false)
+// The full-width tab was opened in this run: Hermes remembers its place after a restart, with nothing in it.
+const $wideOpen = atom(false)
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
 const reading = new Map() // question -> { busy, again, fresh }
@@ -1042,11 +1045,13 @@ function askRead(key, sid, params, fresh) {
   const r = reading.get(key) || {}
   reading.set(key, r)
   if (r.busy) {
+    if (!fresh && r.tick === $changed.get()) return // the other view asked the same
     r.again = true
     r.fresh = r.fresh || fresh
     return
   }
   r.busy = true
+  r.tick = $changed.get()
   ;(async () => {
     let answer = null
     try {
@@ -1085,7 +1090,8 @@ function useRead(sid, params, scope = '', inPane = true) {
   const got = (key && reads[key]) || null
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
   const narrow = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
-  const visible = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true || narrow
+  const wideShown = useValue(paneAtom(WIDE_KEY) || HIDDEN) === true
+  const visible = (useValue($wideOpen) && wideShown) || narrow
   useEffect(() => {
     if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
   }, [key, changed, beat, visible])
@@ -1103,9 +1109,16 @@ const capital = text => text.charAt(0).toUpperCase() + text.slice(1)
 
 const VIEWS = [['you', 'For you'], ['repository', 'Repository'], ['activity', 'Activity']]
 const $view = atom('you')
-// The change open inside the pane, or null: { number | branch, repo, reject: its form is open too }.
+// The change open inside the pane, or null: { number | branch, repo, reject: its form is open too, from: where it was
+// pressed, the pane ('') or the full-width tab }.
 const $open = atom(null)
-const openChange = (number, branch, repo, reject = false) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }), ...(reject ? { reject } : {}) })
+const openChange = (number, branch, repo, reject = false) => $open.set({ sid: str(hostState('focusedSessionId').get()), repo, ...(whole(number) ? { number } : { branch: str(branch) }), ...(reject ? { reject } : {}),
+  from: safe(() => (document.activeElement.closest('.fm[data-wide]') ? 'wide-' : ''), '') })
+// Focus follows the person: inside the view they are in, or, when what they pressed is gone, in the one they pressed it in.
+const focusHere = (el, open, at) => safe(() => {
+  const now = document.activeElement
+  if (el.closest('.fm').contains(now) || ((!now || now === document.body) && (open.from || '') === at)) el.focus({ preventScroll: true })
+}, undefined)
 const canRead = () => typeof host.request === 'function' && Boolean(str(hostState('focusedSessionId').get()))
 
 const tabs = {} // their elements, to give the focus back
@@ -1244,10 +1257,7 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
   const back = useRef(null)
-  useEffect(() => safe(() => { // never from where the person is typing: a pane that comes back draws this again
-    const at = document.activeElement
-    if (!at || at === document.body || back.current.closest('.fm').contains(at)) back.current.focus({ preventScroll: true })
-  }, undefined), [])
+  useEffect(() => focusHere(back.current, open, at), []) // never from where the person is typing: a pane that comes back draws this again
   const d = read.data
   const named = open.number ? `#${open.number}` : open.branch
   const url = d && str(d.url)
@@ -1317,7 +1327,7 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
-    live && asPr && rejecting ? h(RejectForm, { ctx, sid, number: d.number, repo: repo || str(d.path), slug: repo,
+    live && asPr && rejecting ? h(RejectForm, { ctx, open, at, sid, number: d.number, repo: repo || str(d.path), slug: repo,
       // An answer may come when the person has gone elsewhere.
       close: () => { if ($open.get() === open) $open.set({ ...open, reject: false }) } }) : null,
     h(Refresh, { read, at: d.read_at }))
@@ -1327,7 +1337,7 @@ const MAX_NOTE = 4000 // what Foreman takes
 const $notes = atom({}) // what is being written, by change: another tab, or a rejection that did not go out, loses nothing
 
 // A rejection posts in public, so its comment is read before it is sent, and it is held to the commit it was read for.
-function RejectForm({ ctx, sid, number, repo, slug, close }) {
+function RejectForm({ ctx, open, at, sid, number, repo, slug, close }) {
   const read = useRead(sid, { what: 'rejection', number, repo })
   const notes = useValue($notes)
   const [closing, setClosing] = useState(false)
@@ -1340,9 +1350,7 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
   useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
-  useEffect(() => { // where it was asked for: the same form may be open in the pane and at full width
-    if (head) safe(() => { if (document.activeElement === document.body || box.current.closest('.fm').contains(document.activeElement)) box.current.focus() }, undefined)
-  }, [Boolean(head)])
+  useEffect(() => { if (head) focusHere(box.current, open, at) }, [Boolean(head)])
   const key = `${repo}#${number}`
   const note = notes[key] || ''
   const command = `/foreman reject ${number}${slug ? ` --repo ${slug}` : ''}`
