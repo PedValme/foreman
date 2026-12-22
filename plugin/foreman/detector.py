@@ -2839,10 +2839,42 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     return report
 
 
-def _untracked_diff(repo: Repo) -> tuple:
-    """Untracked (not ignored) files as a synthetic diff of additions, and their paths."""
+def _named_untracked(repo: Repo, names: Iterable) -> Optional[list]:
+    """The untracked files that `git add` of ``names`` (absolute paths) brings in; None when one of them cannot be
+    placed in the repository, or git knows nothing by that name (another case, a file not written yet)."""
+    root, out = os.path.realpath(repo.root), []
+    for name in names:
+        folder, last = os.path.split(os.path.normpath(name))
+        try:
+            rel = os.path.relpath(os.path.join(os.path.realpath(folder), last), root).replace(os.sep, "/")
+        except ValueError:  # another drive
+            return None
+        if rel == ".." or rel.startswith("../"):
+            return None
+        list_ = lambda *which: [p for p in repo.git("--literal-pathspecs", "ls-files", *which, "--exclude-standard", "-z",
+                                                    "--", rel).split("\0") if p]
+        new = list_("--others")
+        if not new and not list_("--cached"):
+            return None
+        out += new
+    return list(dict.fromkeys(out))
+
+
+def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[list] = None) -> tuple:
+    """Untracked (not ignored) files as a synthetic diff of additions, and their paths: the first
+    ``_MAX_UNTRACKED_FILES``. ``errors`` gets a line when there are more: what was not read is not clean. ``added``
+    names what a `git add` takes, when that is known: past the limit those files are read first, and only they count."""
     out = repo.git("ls-files", "--others", "--exclude-standard", "-z")
-    files = [p for p in out.split("\0") if p][:_MAX_UNTRACKED_FILES]
+    files = [p for p in out.split("\0") if p]
+    if errors is not None and len(files) > _MAX_UNTRACKED_FILES:
+        named = _named_untracked(repo, added) if added is not None else None
+        if named is not None:
+            files = list(dict.fromkeys(named + files))
+        if named is None or len(named) > _MAX_UNTRACKED_FILES:
+            errors.append("there are %d untracked files and only the first %d were read. Stage the ones that belong to "
+                          "the change with a `git add` of its own (what is staged is read whole), and list the rest in "
+                          ".gitignore" % (len(files), _MAX_UNTRACKED_FILES))
+    files = files[:_MAX_UNTRACKED_FILES]
     parts = []
     for path in files:
         _check_deadline(repo.deadline)
@@ -2870,10 +2902,10 @@ def _untracked_diff(repo: Repo) -> tuple:
 def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool = True, check: Optional[str] = None,
                   extra_messages: str = "", scope: str = "worktree", sarif=(),
                   sarif_threshold: Optional[float] = None, sarif_scope: Optional[str] = None,
-                  against: str = "HEAD") -> Report:
+                  against: str = "HEAD", added: Optional[list] = None) -> Report:
     """The uncommitted changes against HEAD: staged and unstaged (or only staged), plus untracked files. ``against``
     reads them against another commit instead (the other side of a merge that is being concluded); the check
-    command and the SARIF reports are then that commit's too."""
+    command and the SARIF reports are then that commit's too. ``added``: see ``_untracked_diff``."""
     has_head = repo.has_head()
     base = against if has_head else repo.empty_tree
     cached = ("--cached",) if staged_only else ()
@@ -2882,8 +2914,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     new_files = added_from_name_status(name_status)
     diff = repo.git("diff", "-M", *cached, *_DIFF_OPTS, base)
     diff += _shown_as_binary_reread(repo, diff, *cached, base)
+    unread = []
     if include_untracked and not staged_only:
-        extra, files = _untracked_diff(repo)
+        extra, files = _untracked_diff(repo, unread, added)
         diff += "\n" + extra
         paths += files
         new_files += files
@@ -2915,7 +2948,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
                                              STALE_MARGIN_WORKTREE)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
-    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved) + unread
     return report
 
 
