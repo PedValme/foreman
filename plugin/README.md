@@ -55,11 +55,11 @@ session:
 gate ok > review FAIL (2 blocking) > owner - > merge refused
 ```
 
-The optional Hermes Desktop panel shows the same line as cards:
+The Hermes Desktop panel shows the same line, and is where you decide:
 
-![Foreman's panel in Hermes Desktop v0.23.0 with real data from the demo repository PedValme/foreman-demo: a pull request the review refused, one blocked at the gate, one merged after the owner's approval](../docs/screenshots/panel-real-app.png)
+![Foreman's panel in Hermes: a pull request that skips a test, blocked](../docs/screenshots/panel-real-app.png)
 
-*Foreman's panel in Hermes Desktop v0.23.0, with real data from the demo repository `PedValme/foreman-demo`: a pull request the second-model review refused, one blocked at the gate, one merged after the owner's approval.*
+*Foreman's panel in Hermes 1.0.8, with real data: a pull request of the demo repository `PedValme/foreman-demo` that skips a test, blocked, with the line and the fix.*
 
 ## Install
 
@@ -77,7 +77,7 @@ hermes plugins install PedValme/foreman/plugin --ref <40-character commit SHA>
 hermes plugins enable foreman
 ```
 
-Requires Hermes Agent >= 0.22.6 and git on the PATH. The GitHub CLI (`gh`, logged in) is optional: without it the
+Requires Hermes Agent >= 0.23.4 and git on the PATH. The GitHub CLI (`gh`, logged in) is optional: without it the
 board shows local branches only.
 
 - **Second-model review on another model, picked from your configured models.** Foreman registers its review as
@@ -374,13 +374,9 @@ needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 ## Desktop panel
 
-![Foreman's panel in Hermes Desktop v0.23.0 with real data from the demo repository PedValme/foreman-demo](../docs/screenshots/panel-real-app.png)
+![At full width: the pull requests of the repository, and beside them one that is blocked, with its reasons](../docs/screenshots/panel-full-width-light.png)
 
-*The real app, as above. The images below are the panel's code rendered in a browser preview with scripted data, to show other states.*
-
-![Several changes on the panel: one blocked at the gate, one bounced back, one waiting for the owner](../docs/screenshots/panel-several-changes-light.png)
-
-*Browser preview with scripted data: several changes at once.*
+*At full width. This image and the ones below are the panel's code rendered in a browser preview with scripted data.*
 
 The pane has three views:
 
@@ -425,9 +421,11 @@ window is hidden. To preview it without Hermes:
 
 Browser previews with scripted data:
 
-| Waiting for the owner | Bounced back by the review | Narrow (360 px), dark |
+| What waits for you | Rejecting | Narrow (360 px), dark |
 |---|---|---|
-| ![A card that passed the gate and the review, waiting for the owner](../docs/screenshots/panel-waiting-for-owner-light.png) | ![A card sent back to the agent by the review](../docs/screenshots/panel-bounced-dark.png) | ![The panel at 360 px wide in dark mode](../docs/screenshots/panel-narrow-360-dark.png) |
+| ![The For you view: a marked finding to allow or not, and a pull request that is ready](../docs/screenshots/panel-for-you-light.png) | ![The rejection's form, with the comment that would be posted](../docs/screenshots/panel-reject-light.png) | ![A pull request that is ready, at 360 px wide in dark mode](../docs/screenshots/panel-narrow-360-dark.png) |
+
+![Foreman's page in Hermes's settings](../docs/screenshots/settings-light.png)
 
 ## SARIF reports as a source
 
@@ -950,7 +948,13 @@ merge-time review ran, Cancel merged nothing and Merge merged the PR.
 Verified in the real Hermes Desktop v0.23.0 (Windows client, remote backend, real data from the demo repository
 `PedValme/foreman-demo`): the Desktop panel renders the real pipeline data, the status-bar chip brings the pane
 forward, **Show verdict** sends the command and Foreman answers in the chat, and a merge refused by the review reads
-"Review failed". One caveat: on first enable the pane may need the Desktop switch turned off and on (see Install).
+"Review failed". One caveat there: on first enable the pane could need its Desktop switch turned off and on.
+
+Verified in the real Hermes Desktop v1.0.8 (macOS, remote gateway): a merge confirmed on its card, a rejection posted
+and closed from its form, and a marked finding decided from the pane. In its web app (Chrome): choosing the repository,
+a pull request read from GitHub, allow and do not allow, the settings page and the full-width tab. In Hermes Mobile
+(iPhone): `/foreman merge` asked in place, and Cancel merged nothing. On Hermes v0.23.4, the oldest it supports: it
+loads, registers and answers `/foreman status`; its Desktop was not tried.
 
 Verified by the test suite only (Linux, macOS, Windows): SARIF with a real hermes-security export.
 

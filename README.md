@@ -74,9 +74,9 @@ In Hermes Agent, the commit SHA is the one you reviewed on this repository's
 disclosure of what it runs: [`plugin/README.md`](plugin/README.md). Try it on [`examples/cart`](examples/cart), a
 tiny project with one bug and one failing test.
 
-![Foreman's panel in Hermes Desktop](docs/screenshots/panel-real-app.png)
+![Foreman's panel in Hermes: a pull request that skips a test, blocked](docs/screenshots/panel-real-app.png)
 
-*Foreman's panel in Hermes Desktop v0.23.0, with real data from the demo repository `PedValme/foreman-demo`: a pull request the second-model review refused, one blocked at the gate, one merged after the owner's approval.*
+*Foreman's panel in Hermes 1.0.8, with real data: a pull request of the demo repository `PedValme/foreman-demo` that skips a test, blocked, with the line and the fix.*
 
 Outside Hermes the package is called `foreman-gate` and needs Python 3.9 or newer as `python3`, and git; without
 that Python the agent goes on with no gate and shows the error. What each one does, what was seen in a real
