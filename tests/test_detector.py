@@ -207,6 +207,26 @@ class LineRules(unittest.TestCase):
                            ("charts/values.yaml", "  existingSec" + "retKey: 9e3fa3b5e6cc991e23d85112cab326e9")):
             self.assertTrue(one(line, path), line)
 
+    def test_locale_tokenizer_and_token_counts_are_not_secrets(self):
+        # Issue #146: the key's name matches and the value is long enough, but none of these is a credential.
+        for path, line in (("locales/de.json", '  "pass' + 'word": "Passwort",'),
+                           ("locales/es.json", '  "pass' + 'word": "contraseña",'),
+                           ("src/i18n/fr.json", '  "pass' + 'word": "Motdepasse",'),
+                           ("app/model.py", 'tok' + 'enizer = "bert-base-uncased"'),
+                           ("config/model.yml", 'tok' + 'enizer: "sentence-transformers/all-minilm-l6-v2"'),
+                           ("config/app.yml", "max_tok" + "ens: 123456789"),
+                           ("pyproject.toml", "max_tok" + "ens = 123456789"),
+                           ("config/app.yml", "tok" + "en_count: 4096_000")):
+            self.assertEqual(one(line, path), [], line)
+        # A real-looking value under the same keys is still refused, and a singular token of digits still counts.
+        for path, line in (("locales/de.json", '  "pass' + 'word": "' + 'Tr0ub4dor-and-3",'),
+                           ("app/model.py", 'tok' + 'enizer = "' + 'Zq8vR2mXk9LpW3tY"'),
+                           ("config/app.yml", "max_tok" + "ens: " + "Zq8vR2mXk9LpW3tY"),
+                           ("pyproject.toml", 'max_tok' + 'ens = "' + 'Zq8vR2mXk9LpW3tY"'),
+                           ("config/app.yml", "tok" + "en: 123456789"),
+                           ("app/c.py", 'pass' + 'word = "' + '123456789"')):
+            self.assertTrue(one(line, path), line)
+
     def test_names_that_point_to_a_secret_are_still_guesses(self):
         # A known limit: other configuration whose key names a secret's reference still reads as one; a person
         # allows it once. Telling a reference from an opaque value by its shape let real secrets through.
