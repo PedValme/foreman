@@ -221,7 +221,7 @@ conflicts or is a draft, or when the review blocks; `--yes` overrides none of th
 picker asks *Merge PR #7 of acme/widgets (abc1234, squash) into main?* (with the issues it closes, the CI state and
 the exact command) and only **Merge PR #7** goes on. Where nobody can answer (cron, a
 chat without choices, a timeout) nothing merges, and Foreman prints the command to confirm by typing it:
-`/foreman merge 7 --yes`. The merge is `gh pr merge 7 --squash --delete-branch --match-head-commit <sha>`, run
+`/foreman merge 7 --yes --head <commit>`. The merge is `gh pr merge 7 --squash --delete-branch --match-head-commit <sha>`, run
 through Hermes's terminal tool, so only the commit Foreman inspected can merge.
 
 **Reject.** `/foreman reject 6 <note>` posts one comment with the findings, the stored review if any, and your note
@@ -339,7 +339,7 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
 - If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
 - A command that cannot tell which repository you mean asks for it (below), with a button for each one.
 - **A merge there has two steps.** `/foreman merge 7`, or the Merge button, checks the pull request and gets it reviewed
-  in the background; then a card shows the exact commit, the branch it goes into, the CI and the review's notes, with
+  in the background; then a card shows the exact commit, the branch it goes into, a CI that is not passing and the review's notes, with
   Confirm and Cancel. Confirming checks everything again and merges that commit or nothing: if somebody pushed in
   between, nothing is merged. The card is answered once and lasts 30 minutes.
 - Closing a pull request (`/foreman reject 7 --close`) prints what it would do and the command to type to confirm it.
@@ -720,8 +720,8 @@ same-model warning compares with the main model in your config, not one you swit
 - **A merge in Desktop has two steps**, neither of which holds the chat: the check and the review, in the background,
   then a card to confirm the exact commit. Everywhere: `/foreman merge` without a number takes the branch's pull
   request or the only open one, `--head <commit>` holds a typed merge to a commit, GitHub is asked again for a few
-  seconds while it works out whether a pull request can be merged, and a branch with a merge queue is refused, since
-  GitHub would merge it later on its own.
+  seconds while it works out whether a pull request can be merged, and a branch whose rules set a merge queue is
+  refused, since GitHub would merge it later on its own.
 - **Desktop says which repository Foreman acts on in each chat**, above the chat box and in the pane, and offers to
   correct it when it is not the chat's. The pane lists that repository first.
 - **A command that cannot tell its repository asks which one, and goes on.** It used to stop with an error, though the

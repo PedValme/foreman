@@ -1517,7 +1517,7 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
     if unknown or len(methods) > 1:
         return MERGE_USAGE
     held = {"root": root, "number": number, "head": head, "method": methods[0][2:] if methods else "squash",
-            "unreviewed": ""}
+            "unreviewed": "", "where": _repo_suffix(args)}
     return _merge_once(held, yes, args, keys, platform)
 
 
@@ -1526,9 +1526,14 @@ def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: 
     card = running.card(card_id)
     closed = ("Foreman: that confirmation is no longer open, so this answer merged nothing. `/foreman verdict %d` shows "
               "the pull request as it is now." % number)
-    if card is None or card.held["number"] != number:
+    if card is None:
         running.close_card(card_id)
-        return closed
+        with _lock:
+            under_way = any(n == number for _root, n in _merging)
+        return ("Foreman: this answer changed nothing: a merge of PR #%d is already under way. Wait for its result."
+                % number) if under_way else closed
+    if card.held["number"] != number:
+        return "Foreman: that confirmation is for another pull request, so this answer merged nothing."
     if answer == "confirm":
         return _merge_once(card.held, True, "", keys, platform, lambda: running.take_card(card_id), closed)
     if running.take_card(card_id) is None:
@@ -1584,10 +1589,11 @@ def _merge_queue(root: str, v: dict) -> bool:
     return isinstance(rules, list) and any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
 
 
-def _other_base(ref, number: int, now: Optional[str], was: Optional[str]) -> str:
+def _other_base(ref, held: dict, now: Optional[str], was: Optional[str]) -> str:
     _pipeline_refused(ref, "its base branch changed before the confirmation")
-    return ("Foreman did not merge PR #%d: it now goes into %s, not into the %s you confirmed. Type `/foreman merge %d` "
-            "to see it as it is now." % (number, detector.one_line(now, 60) or "?", detector.one_line(was, 60), number))
+    return ("Foreman did not merge PR #%d: it now goes into %s, not into the %s you confirmed. Type "
+            "`/foreman merge %d%s` to see it as it is now." % (held["number"], detector.one_line(now, 60) or "?",
+                                                              detector.one_line(was, 60), held["number"], held["where"]))
 
 
 def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
@@ -1613,10 +1619,10 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                          + _reasons(v) + [wrap(nxt.get(v["verdict"], ""))])
     if held["head"] and not (v.get("head_oid") or "").startswith(held["head"]):
         _pipeline_refused(ref, "another commit was pushed before the confirmation")
-        return ("Foreman did not merge PR #%d: its head is now %s, not the %s you confirmed. Type `/foreman merge %d` to "
-                "see it as it is now." % (number, (v.get("head_oid") or "?")[:7], held["head"][:7], number))
+        return ("Foreman did not merge PR #%d: its head is now %s, not the %s you confirmed. Type `/foreman merge %d%s` to "
+                "see it as it is now." % (number, (v.get("head_oid") or "?")[:7], held["head"][:7], number, held["where"]))
     if held.get("base") and v.get("base") != held["base"]:
-        return _other_base(ref, number, v.get("base"), held["base"])
+        return _other_base(ref, held, v.get("base"), held["base"])
     if held.get("ci") == "CI passing" and str(v.get("ci") or "").startswith("CI failing"):
         yes = False  # it was confirmed as passing: the person sees what changed and decides again
     _settle_mergeable(root, v)
@@ -1645,7 +1651,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     # --yes was typed before anyone knew the review could not run; a card that said so was confirmed knowing it
     if not yes or (unreviewed and not held["unreviewed"]):
         rerun = "/foreman merge %d%s%s --yes --head %s" % (number, "" if method == "squash" else " --" + method,
-                                                           _repo_suffix(args), v["head_oid"][:12])
+                                                           held["where"], v["head_oid"][:12])
         ci = v.get("ci") or "CI unknown"
         warn = "" if ci == "CI passing" else "WARNING: %s.\n" % ci
         first = ("The second-model review could not run (%s). A person decides: merge without it?\n"
@@ -1668,7 +1674,9 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                      "closes": list(v.get("closes") or []), "notes": [detector.one_line(n) for n in notes],
                      "unreviewed": detector.one_line(unreviewed, 200)}
             text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Confirm or cancel it on its card, above the chat box or "
-                                    "in Foreman's pane." + ("" if unreviewed else " Or type:\n  " + rerun)])
+                                    "in Foreman's pane. Or type:\n  " + (
+                                        # --yes does not cover a missing review; this card, which says so, does
+                                        "/foreman merge %d --confirm %s" % (number, running.CARD_ID) if unreviewed else rerun)])
             return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci,
                                                       unreviewed=unreviewed, ref=ref))
         answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
@@ -1684,12 +1692,13 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                     "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
                     % (number, trim(unreviewed, 120), number))])
             return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
-        try:  # the question may have waited for minutes: the commit is held by gh, the base only by this
+    if not yes or held.get("base"):
+        try:  # the question or the review may have taken minutes: the commit is held by gh, the base only by this
             now = gh_json(["pr", "view", str(number), "--json", "baseRefName"], root)
         except GhError:
             now = None
         if isinstance(now, dict) and now.get("baseRefName") and now["baseRefName"] != v.get("base"):
-            return "\n".join(pre + [_other_base(ref, number, now["baseRefName"], v.get("base"))])
+            return "\n".join(pre + [_other_base(ref, held, now["baseRefName"], v.get("base"))])
     state, detail = _terminal(command, root)
     where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
     if state == "done":

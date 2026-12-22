@@ -173,8 +173,11 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
     options, card = [], None
     if state == "confirm":
         card = normalize_card(raw.get("card"))
-        if card is None or finished is None or now - finished > CHOICE_SECONDS:
+        if card is None or finished is None:
             return None
+        if now - finished > CHOICE_SECONDS:  # said once, like any result: a card must not just vanish
+            state, card, raw = "done", None, dict(raw, text="Not confirmed in %d minutes: nothing was merged."
+                                                  % (CHOICE_SECONDS // 60))
     elif state == "choose":
         given = raw.get("options") if isinstance(raw.get("options"), list) else []
         # Every option keeps its place: its number is what the button sends.

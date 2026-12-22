@@ -98,6 +98,47 @@ class TwoSteps(BoardCase):
         self.assertIn("it now goes into main, not into the feature-a you confirmed", self.slash("merge 7 --confirm " + card["id"]))
         self.assertEqual(self.merges(), [])
 
+    def test_nor_when_it_changes_while_the_confirmed_merge_works(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        real = board._merge_queue
+
+        def slow(*args):
+            self.pr(baseRefName="other")
+            return real(*args)
+        board._merge_queue = slow
+        try:
+            self.assertIn("it now goes into other", self.slash("merge 7 --confirm " + card["id"]))
+        finally:
+            board._merge_queue = real
+        self.assertEqual(self.merges(), [])
+
+    def test_an_answer_after_the_merge_began_says_so(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        running.take_card(card["id"])
+        board._merging.add((board._same_place(self.root), 7))
+        self.assertIn("already under way", self.slash("merge 7 --cancel " + card["id"]))
+
+    def test_what_to_type_next_names_the_repository_that_was_named(self):
+        self.slash("merge 7 --repo acme/widgets")
+        [card] = self.cards()
+        self.pr(head=OTHER)
+        self.assertIn("`/foreman merge 7 --repo acme/widgets`", self.slash("merge 7 --confirm " + card["id"]))
+
+    def test_a_card_that_expired_says_that_nothing_was_merged(self):
+        self.slash("merge 7")
+        [card] = self.cards()
+        running._cards[card["id"]].asked -= running.CHOICE_SECONDS + 1
+        record = next(r for r in running.records() if r["id"] == card["id"])
+        record["finished"] -= running.CHOICE_SECONDS + 1
+        record["started"] -= running.CHOICE_SECONDS + 1
+        running._save(record)
+        [shown] = panel_api.read_commands(running._dir())
+        self.assertEqual((shown["state"], shown["card"], shown["read"]), ("done", None, False))
+        self.assertIn("nothing was merged", shown["headline"])
+        self.assertIn("nothing was merged", running.cmd_result(card["id"], KEYS))
+
     def test_nor_in_a_terminal_while_the_question_waits(self):
         def pick(_choices):
             self.pr(baseRefName="other")
@@ -138,7 +179,8 @@ class TwoSteps(BoardCase):
         self.pr(8)
         self.slash("merge 7")
         [old] = self.cards()
-        self.assertIn("no longer open", self.slash("merge 8 --confirm " + old["id"]))
+        self.assertIn("for another pull request, so this answer merged nothing", self.slash("merge 8 --confirm " + old["id"]))
+        self.assertEqual([c["id"] for c in self.cards()], [old["id"]])  # still there to answer
         self.slash("merge 7")
         [first] = self.cards()
         self.slash("merge 7 --rebase")
@@ -164,7 +206,9 @@ class TwoSteps(BoardCase):
         self.assertNotIn("--yes --head", out)
         [card] = self.cards()
         self.assertTrue(card["card"]["unreviewed"])
-        self.assertIn("merged PR #7", self.slash("merge 7 --confirm " + card["id"]))
+        typed = "merge 7 --confirm " + card["id"]
+        self.assertIn("/foreman " + typed, out)  # the way through where the panel is off
+        self.assertIn("merged PR #7", self.slash(typed))
 
     def test_a_card_that_said_reviewed_does_not_cover_a_review_that_fails_later(self):
         self.slash("merge 7")

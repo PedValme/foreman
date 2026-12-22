@@ -77,6 +77,7 @@ class MergeCard(str):
 
 
 OPEN = ("choose", "confirm")  # the states that wait for the person
+CARD_ID = "<card>"  # in a card's text, the place of the id it gets here (``_work``)
 _cards: dict = {}  # id -> MergeCard, in memory only, like the questions
 
 
@@ -299,6 +300,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         text.id = job.record["id"]
         keep_card(text)
         state, job.record["card"] = "confirm", text.shown
+        text = text.replace(CARD_ID, text.id)
     with _lock:
         job.text = text
         job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT])
@@ -430,6 +432,8 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         record["delivered"] = True
         _save(record)
         _changed()
+    if state == "confirm" and card(record["id"]) is None:
+        return "Foreman: `%s` was not confirmed in time: nothing was merged." % command
     if state == "interrupted":
         return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "
                 "If it writes to GitHub (merge, reject), look at the pull request first; then type it again." % command)
