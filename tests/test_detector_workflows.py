@@ -54,7 +54,7 @@ class Launchers(unittest.TestCase):
 
     def test_a_runner_that_is_only_named(self):
         for line in ("echo pytest", 'echo "running pytest"', "pip install pytest", "uv pip install pytest", "npm install jest",
-                     "poetry add pytest", "pkill pytest", "which pytest", "docker pull pytest", "docker stop jest", "apt-get install tox",
+                     "poetry add pytest", "pkill pytest", "which pytest", "docker pull pytest", "docker stop jest", "docker rm -f run pytest", "apt-get install tox",
                      "codecov -F pytest", "gh run list --workflow pytest", "python tools/report.py jest", "rm -rf mocha",
                      "yarn why jest", "upload --name pytest", "git checkout jest", "conda install pytest", "make build",
                      "cat reports/jest", "cargo build", "npm run build"):

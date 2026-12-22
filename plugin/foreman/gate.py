@@ -236,7 +236,7 @@ def _holds_gated(tokens: list, _depth: int = 0) -> bool:
 # After a quoted delimiter the shell runs no substitution of the body: `git push` between backticks there is Markdown.
 # Unless the line hands the body to a shell, which then does.
 _INERT = re.compile(r"`|\$\(")
-_BODY_RUNS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "busybox", "fish", "pwsh", "powershell", "ssh", "su", "eval", "source", "xargs"}
+_BODY_RUNS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "fish", "pwsh", "powershell", "ssh", "su", "eval", "source", "xargs"}
 
 
 def tokenize(command: str, _depth: int = 0) -> list:
@@ -2713,7 +2713,7 @@ def _as_it_is_now(act: Action) -> Action:
             continue
         source = a.partition(":")[0].lstrip("+")
         written = places and source and not re.search(r"[$`]", source)  # `release:$DEST`: what is pushed is written out
-        args.append(a if not _expands(a) else _Word(source if written else "HEAD" if places else "origin"))
+        args.append(a if not _expands(a) else _Word(("+" if a.startswith("+") else "") + source if written else "HEAD" if places else "origin"))
         places += 1
     return replace(act, args=args)
 

@@ -1071,7 +1071,8 @@ def _launches_runner(words: list) -> bool:
     name, args = _program(words[0]), words[1:]
     if _program(words[0].rsplit(":", 1)[-1]) in _RUNNERS or name == "test" and args and _program(args[0]) in _RUNNERS:
         return True  # `hatch run test:pytest`; `uv run --group test pytest`, whose option's value comes first here
-    runs = name in _CONTAINER and bool({"run", "exec"} & {w.lower() for w in args})
+    verb = next((w for w in args if w in _PACKAGE_VERBS or w in ("run", "exec")), "")
+    runs = name in _CONTAINER and verb in ("run", "exec")  # not `docker rm run`
     if name in _NOT_A_LAUNCHER or (set(args[:2]) & _PACKAGE_VERBS and not runs) or args[:1] in (["--version"], ["--help"]):
         return False
     lower = [w.lower() for w in args]

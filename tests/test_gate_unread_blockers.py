@@ -55,6 +55,7 @@ class UnreadCommands(test_gate.GitRepoCase):
         self.rig(commit=True)
         self.git("checkout", "-q", "work")
         self.assertEqual(self.says('git push origin release:"$DEST"')[0], "block")
+        self.assertEqual(self.says('git push origin +release:"$DEST"')[0], "block")
         self.assertEqual(self.says('git push origin work:"$DEST"')[0], "approve")
 
     def test_what_is_on_the_branch_is_refused(self):
@@ -80,7 +81,7 @@ class QuotedHeredocs(UnreadCommands):
     BODY = "fix: retry\n\nRun `git push origin main` again, or `gh pr merge 5`; $(git push) too.\nEOF"
 
     def test_markdown_is_text(self):
-        for head in ("git commit --allow-empty -F -", "gh issue create -t x -F -", "gh pr comment 5 --body-file -", "cat > a.md", "tee a.md"):
+        for head in ("git commit --allow-empty -F -", "gh issue create -t x -F -", "gh pr comment 5 --body-file -", "cat > a.md", "tee a.md", "busybox cat"):
             with self.subTest(head=head):
                 self.assertEqual(self.says("%s <<'EOF'\n%s" % (head, self.BODY))[0], "pass")
 
