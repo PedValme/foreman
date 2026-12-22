@@ -534,7 +534,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
   that is not checked out, a SARIF report committed there is copied to a temporary directory of the system, read,
   and deleted.
-- **Runs the GitHub CLI (`gh`) only when you type a `/foreman` subcommand**, with its own login, in the repository's
+- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type or what you do in the pane**, with its own login, in the repository's
   directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`. Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed

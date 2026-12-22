@@ -68,8 +68,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
     Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
-    names it exactly: a merge and a rejection are held to the commit it showed, an allow or a no to one finding in one
-    repository ([0013](decisions/0013.md)).
+    names it exactly: a merge and a rejection are held to the commit it showed, a rejection to its comment too, an
+    allow or a no to one finding in one repository ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.

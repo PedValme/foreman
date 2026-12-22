@@ -360,22 +360,37 @@ def _rejection(repo: Optional[str], change: Optional[str], keys: tuple, fresh: b
     head = v.get("head_oid") or ""
     if not board._OID.fullmatch(head):  # a rejection is held to the commit the person saw
         raise Unanswered("Foreman cannot read PR #%d: %s." % (number, str(v.get("error") or "no head commit").rstrip(".")))
-    before, heading, after = board.reject_parts(v, board.review_to_post(v, root))
+    parts = before, heading, after = board.reject_parts(v, board.review_to_post(v, root))
     if len(before) + len(after) > MAX_COMMENT:
         raise Unanswered("The reasons are longer than a comment on GitHub can be.")
     return {"number": number, "title": _said(v.get("title"), panel_api.MAX_TITLE), "url": panel_api.https_url(v.get("url")),
             "head": head, "state": _said(v.get("state")) or None, "verdict": None if v.get("error") else _said(v["verdict"]),
             "needs_note": bool(board.needs_note(v)), "before": before, "note_heading": heading, "after": after,
+            "digest": board.digest_of(parts),
             "slug": _said(v.get("name") or _slug(root)), "path": _said(root, 4096), "read_at": github.at}
 
 
 # ─── waiting ─────────────────────────────────────────────────────────────────
 
+LINE_RULES = ("test-skipped", "check-weakened")
+
+
+def _placed(entry: dict) -> tuple:
+    """(path, line or None) of a finding that waits."""
+    location = str(entry.get("location") or "")
+    m = re.fullmatch(r"(.*):(\d{1,9})", location)
+    return (m.group(1), int(m.group(2))) if m else (location, None)
+
+
+def marked_line(root: str, entry: dict) -> Optional[str]:
+    return _marked_line(root, entry, *_placed(entry))
+
+
 def _marked_line(root: str, entry: dict, path: str, number: Optional[int]) -> Optional[str]:
     """The line a marked finding is about, read from the working tree, only when it is the very line the grant would
     bind (its fingerprint says so) and carries no secret. None for a finding about a whole file."""
     rule = entry.get("rule")
-    if rule not in ("test-skipped", "check-weakened") or number is None or os.path.isabs(path) or ".." in path.split("/"):
+    if rule not in LINE_RULES or number is None or os.path.isabs(path) or ".." in path.split("/"):
         return None
     full = os.path.join(root, *path.split("/"))
     try:
@@ -433,13 +448,11 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
                                        for i in items])[:MAX_ROWS]]
     allows = []
     for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending])[:MAX_ROWS]:
-        root, location = str(e.get("repo") or ""), str(e.get("location") or "")
-        m = re.fullmatch(r"(.*):(\d{1,9})", location)
-        path, number = (m.group(1), int(m.group(2))) if m else (location, None)
+        root, (path, number) = str(e.get("repo") or ""), _placed(e)
         allows.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
                             "file": _said(path, panel_api.MAX_TEXT), "line": number,
                             "message": _said(e.get("message"), MAX_WORDS),
-                            "marked_line": _marked_line(root, e, path, number) if root in slugs else None,
+                            "marked_line": marked_line(root, e) if root in slugs else None,
                             "covers": commands._covers(str(e.get("rule") or ""))}, **placed))
     return {"changes": changes, "allows": allows,
             "more": max(0, len(items) - MAX_ROWS) + max(0, len(pending) - MAX_ROWS)}

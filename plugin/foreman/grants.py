@@ -14,14 +14,19 @@ The store is a JSON file in the plugin's data directory (``plugin_data_dir``), o
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
+
+logger = logging.getLogger(__name__)
 
 GRANTS_FILE = "foreman-grants.json"
 GRANT_TTL_SECONDS = 24 * 3600
@@ -34,6 +39,47 @@ _SECTIONS = {"pending": "created", "granted": "expires", "denied": "denied_at"} 
 STORE_DIR_OVERRIDE: Optional[str] = None
 
 _lock = threading.Lock()
+LOCK_SECONDS = 2.0
+
+
+@contextmanager
+def _writing() -> Iterator[None]:
+    """One writer at a time, in this process and among the others (each adapter's hook is its own): the store is read,
+    changed and written whole, so another's write in between would undo a person's no. Where a file cannot be locked,
+    or its lock does not come, it goes on without it: a person's answer is not lost for that."""
+    with _lock:
+        held = None
+        try:
+            held = open(store_path() + ".lock", "a+b")
+            limit = time.monotonic() + LOCK_SECONDS
+            while not _try_lock(held):
+                if time.monotonic() > limit:
+                    logger.warning("foreman: the approvals' lock did not come; going on without it")
+                    break
+                time.sleep(0.01)
+        except OSError:
+            logger.warning("foreman: cannot lock the approvals' file; going on without it", exc_info=True)
+        try:
+            yield
+        finally:
+            if held is not None:
+                held.close()  # and with it, the lock
+
+
+def _try_lock(fh) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
 
 
 def store_dir() -> str:
@@ -161,7 +207,7 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
-    with _lock:
+    with _writing():
         data, now = _load(), time.time()
         _prune(data, now)
         for f in findings:
@@ -224,10 +270,10 @@ def _decide(short_id: str, repo: str, sources: tuple, to: str, stamp: dict) -> t
     if len(want_fp) < 4:
         return False, "Give the id Foreman printed (at least 4 characters)."
     in_repo = repo_tag(repo)
-    with _lock:
+    with _writing():
         data = _load()
         _prune(data, time.time())
-        found = {k: v for name in sources for k, v in data[name].items()}
+        found ={k: v for name in sources for k, v in data[name].items()}
         matches = [k for k in found if k.partition(":")[0].startswith(want_fp)
                    and k.partition(":")[2].startswith(want_tag) and (not repo or k.partition(":")[2] == in_repo)]
         if not matches:

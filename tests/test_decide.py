@@ -2,6 +2,8 @@
 marked finding in its own repository, the question in place, and the merge question on the phone."""
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -34,8 +36,23 @@ class Reject(ActCase):
         self.gh.responses[:] = [r for r in self.gh.responses if r[0] != ("pr", "diff", "7")]
         self.gh.add(["pr", "diff", "7"], diff_adding_skip())
 
+    def shown(self):
+        v = board.pr_verdict(self.root, 7, record=False)
+        return board.digest_of(board.reject_parts(v, board.review_to_post(v, self.root)))
+
     def form(self, **more):
+        if "digest" not in more:
+            more["digest"] = self.shown()
         return self.click("reject", **dict({"number": 7, "repo": "acme/widgets", "head": OID}, **more))[1]["text"]
+
+    def test_a_comment_that_is_not_the_one_shown_is_not_posted(self):
+        self.blocked()
+        shown = self.shown()
+        with mock.patch.object(board, "saved_review", return_value=["HIGH app.py:2 not seen"]):
+            self.assertIn("its reasons are not the ones you saw", self.form(note="no", close=True, digest=shown))
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0] != ("pr", "diff", "7")]
+        self.assertIn("its reasons are not the ones you saw", self.form(note="no", close=True, digest=shown))
+        self.assertEqual(self.merges(), [])
 
     def test_the_note_is_only_a_note(self):
         self.blocked()
@@ -117,9 +134,9 @@ class Reject(ActCase):
 
     def test_what_is_not_a_form(self):
         for bad in ({"head": None}, {"head": OID[:12]}, {"head": OID.upper()}, {"head": OID + "\n"}, {"number": "7"},
-                    {"note": 3}, {"note": "x" * 4001}, {"repo": "acme/widgets --close"}):
+                    {"note": 3}, {"note": "x" * 4001}, {"repo": "acme/widgets --close"}, {"digest": None}, {"digest": "0" * 63}):
             with self.subTest(bad=bad):
-                self.refused("reject", **dict({"number": 7, "head": OID}, **bad))
+                self.refused("reject", **dict({"number": 7, "head": OID, "digest": "0" * 64}, **bad))
         self.assertEqual(self.merges(), [])
 
     def test_control_characters_and_half_an_emoji_do_not_stop_it(self):
@@ -128,7 +145,7 @@ class Reject(ActCase):
 
     def test_without_a_repository_nothing_is_posted_or_asked(self):
         board._save_store({"pins": {}, "recent": [self.root]})
-        _got, record = self.click("reject", number=7, head=OID, note="no", cwd=None)
+        _got, record = self.click("reject", number=7, head=OID, digest="0" * 64, note="no", cwd=None)
         self.assertEqual((record["state"], self.merges()), ("done", []))
 
 
@@ -142,6 +159,7 @@ class Preview(ReadCase):
                           "needs_note": False, "problem": None})
         self.assertIn("@\u200bsomeone", got["before"])
         self.assertNotIn("@me", got["before"])
+        self.assertEqual(got["digest"], board.digest_of((got["before"], got["note_heading"], got["after"])))
         for typed, body in (("reject 7", got["before"] + got["after"]),
                             ("reject 7 fix it", got["before"] + got["note_heading"] + "fix it" + got["after"])):
             board.bind(FakeCtx())
@@ -257,7 +275,7 @@ class SayingNo(Marked):
     def test_an_option_it_does_not_know_never_allows(self):
         self.commits()
         [short] = self.waiting()
-        for words in ("allow %s --den" % short, "allow --no " + short, "allow %s -deny" % short):
+        for words in ("allow %s deny" % short, "allow no " + short, "allow %s --deny please" % short, "allow %s --den" % short,"allow --no " + short, "allow %s -deny" % short):
             self.assertIn("Nothing was changed", self.slash(words))
         self.assertEqual(self.waiting(), [short])
         self.assertIn("at least 4 characters", self.slash("allow --deny"))
@@ -320,6 +338,39 @@ class Store(Marked):
                                                 fingerprint=key.partition(":")[0])], self.root)
         self.assertEqual(self.waiting(), [])
 
+    def test_another_process_does_not_undo_the_no(self):
+        self.commits()
+        [key] = grants._load()["pending"]
+        grants.grant(key)
+        # The other process has read the store, with the yes in it, and is about to write it back.
+        other = subprocess.Popen([sys.executable, "-c", """if True:
+            import sys, time
+            sys.path[:0] = sys.argv[1:2]
+            from foreman import detector, grants
+            grants.STORE_DIR_OVERRIDE = sys.argv[2]
+            save = grants._save
+            def slow(data):
+                print("read", flush=True)
+                time.sleep(0.5)
+                save(data)
+            grants._save = slow
+            grants.record_pending([detector.Finding("r", "f", 1, "m", "f", allowed=True, fingerprint="e" * 64)], sys.argv[3])
+            """, os.path.dirname(os.path.dirname(grants.__file__)), grants.store_dir(), self.root], stdout=subprocess.PIPE, text=True)
+        with other:
+            self.assertEqual(other.stdout.readline().strip(), "read")
+            self.assertTrue(grants.deny(key)[0])
+        data = grants._load()
+        self.assertEqual((other.returncode, key in data["denied"], key in data["granted"], len(data["pending"])), (0, True, False, 1))
+        self.assertIsNotNone(self.commits())
+
+    def test_a_lock_that_does_not_come_loses_no_answer(self):
+        self.commits()
+        [key] = grants._load()["pending"]
+        with mock.patch.object(grants, "_try_lock", return_value=False), mock.patch.object(grants, "LOCK_SECONDS", 0.05):
+            self.assertTrue(grants.deny(key)[0])
+        with mock.patch.object(grants, "_try_lock", side_effect=OSError("no locks here")):
+            self.assertTrue(grants.grant(key)[0])
+
     def test_the_newest_denials_are_kept(self):
         self.commits()
         [key] = grants._load()["pending"]
@@ -370,7 +421,8 @@ class Clicks(ActCase):
             go.wait(30)
             return "done"
         clicks = [("allow", {"id": short, "path": self.root}), ("allow", {"id": short, "path": self.tmp}),
-                  ("reject", {"number": 7, "head": OID, "note": "one"}), ("reject", {"number": 7, "head": OID, "note": "two"})]
+                  ("reject", {"number": 7, "head": OID, "digest": "0" * 64, "note": "one"}),
+                  ("reject", {"number": 7, "head": OID, "digest": "0" * 64, "note": "two"})]
         with mock.patch.object(commands, "decide", slow), mock.patch.object(board, "reject", slow):
             ids = [act.rpc(dict(params, action=action, cwd=self.root), session_id=test_act.SID)["id"]
                    for action, params in clicks + clicks]
@@ -403,8 +455,8 @@ class AskedInPlace(Marked):
             self.assertEqual(self.ask(choice), plain)
             self.assertEqual(self.waiting(), [short])
         [(question, choices)] = board._CTX.asked
-        self.assertEqual([c["label"] for c in choices], ["Allow this line", "Do not allow", "Not now"])
-        for words in ("[test-skipped] tests/test_x.py:2", "test skipped or isolated", "in repo", commands._covers("test-skipped")):
+        self.assertEqual([c["label"] for c in choices], ["Allow it", "Do not allow", "Not now"])
+        for words in ("\n  | " + SKIP.strip().splitlines()[0].strip(),"[test-skipped] tests/test_x.py:2", "test skipped or isolated", "in repo", commands._covers("test-skipped")):
             self.assertIn(words, question)
         self.assertIn("did not allow " + short, self.ask("deny"))
         self.assertIn("the user did not allow", self.commits())
@@ -422,11 +474,25 @@ class AskedInPlace(Marked):
         grants._save(data)
         out = self.ask("allow")
         [(question, _choices)] = board._CTX.asked
-        self.assertIn("2 findings wait for you:", question)
+        self.assertIn("2 findings wait for you. The oldest:", question)
         self.assertIn("in other. Allow it", question)
         self.assertIn("waiting for you", out)  # what is left
         self.assertIsNone(self.commits(other))
         self.assertIsNotNone(self.commits())
+
+    def test_a_mark_that_was_reworded_is_not_the_one_asked_about(self):
+        self.commits()
+        data = grants._load()
+        for entry in data["pending"].values():
+            entry["created"] -= 600
+        grants._save(data)
+        self.mark(MARK + " again")
+        self.commits()
+        self.ask("allow")
+        self.assertIn(MARK + " again", board._CTX.asked[0][0])
+        self.assertIsNone(self.commits())  # the yes was for the line that is there
+        self.ask("later")
+        self.assertIn("Its line cannot be shown", board._CTX.asked[0][0])
 
     def test_a_desktop_window_only_lists(self):
         class Window(FakeCtx):
@@ -459,7 +525,7 @@ class OnThePhone(BoardCase):
 
     def test_the_short_question_and_the_same_merge(self):
         self.assertEqual(self.question("mobile", checks=[self.PASSING]),
-                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\nCloses: #3")
+                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\nCloses: #3\nIts branch is deleted.")
         self.assertEqual([a["command"] for _n, a in board._CTX.dispatched],
                          ["gh pr merge 7 --squash --delete-branch --match-head-commit " + OID])
         self.assertTrue(self.question("mobile", checks=[self.FAILING]).startswith("WARNING: CI failing (1 of 1)."))

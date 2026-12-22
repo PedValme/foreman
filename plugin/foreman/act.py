@@ -29,6 +29,7 @@ _RUN = re.compile(r"[0-9a-f]{12}")
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
 _HEAD = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 _FINDING = re.compile(r"[0-9a-f]{8}(?::[0-9a-f]{6})?")  # as ``read`` gives it (``grants._shown_ids``)
 MAX_NOTE = 4000
 
@@ -119,10 +120,13 @@ def _reject(params: dict, keys: tuple) -> tuple:
     head = params.get("head")
     if not isinstance(head, str) or not _HEAD.fullmatch(head):
         raise Refused("Foreman: that form does not say which commit it showed. Nothing was posted.")
+    digest = params.get("digest")
+    if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
+        raise Refused("Foreman: that form does not say which comment it showed. Nothing was posted.")
 
     def do() -> str:
         root, _number_, _rest, problem = board._prepare_pr("%d%s" % (number, repo), keys, "local", "reject")
-        return problem or board.reject(root, number, note, close, True, repo, head)
+        return problem or board.reject(root, number, note, close, True, repo, head, digest)
     running.close_choice(keys)  # the person moved on: no older command goes on with it
     # The note is in the record's words too: another note is another rejection, not the same click twice.
     return do, "reject %d%s%s%s" % (number, repo, " --close" if close else "", " · " + note if note else "")

@@ -510,7 +510,7 @@ async function readsAndWalks() {
     said.every(p => p.id === 'bf281514' && p.path === '/w/app'), JSON.stringify(said))
   S.preview.chat.set([])
   // A rejection: its card opens the form, which shows the comment and is held to its commit.
-  const rejection = { what: 'rejection', problem: null, age: 0, number: 6, title: 't', url: null, head: 'a'.repeat(40), state: 'OPEN', verdict: 'CLEAN', needs_note: true,
+  const rejection = { what: 'rejection', problem: null, age: 0, number: 6, title: 't', url: null, digest: '1'.repeat(64), head: 'a'.repeat(40),state: 'OPEN', verdict: 'CLEAN', needs_note: true,
     before: '### Changes requested ' + evil, note_heading: '\n\n#### Note\n\n', after: '\n\nPosted with Foreman', slug: 'acme/app', path: '/w/app', read_at: new Date().toISOString() }
   answers.rejection = rejection
   answers.change = Object.assign({}, change, { number: 6 })
@@ -530,9 +530,12 @@ async function readsAndWalks() {
   check('reject: a note is needed', m.buttons('Post the comment')[0].disabled === true && m.text().includes('Say why you reject it'), m.text())
   await type('one\n--close @x')
   check('reject: the note is in the comment shown', m.paneEl.querySelector('pre[aria-label="The comment"]').textContent.endsWith('#### Note\n\none\n--close @x\n\nPosted with Foreman'), m.text())
-  answers.rejection = Object.assign({}, rejection, { head: 'b'.repeat(40) })
-  await again()
-  check('reject: another commit has to be read first', m.text().includes('Someone pushed another commit') && m.buttons('Post the comment')[0].disabled === true, m.text())
+  for (const other of [{ digest: '2'.repeat(64) }, { digest: '2'.repeat(64), head: 'b'.repeat(40) }]) {
+    m.buttons('I have read it').forEach(b => b.click())
+    answers.rejection = Object.assign({}, rejection, other)
+    await again()
+    check('reject: another comment has to be read first', m.text().includes('The comment changed while you were here') && m.buttons('Post the comment')[0].disabled === true, m.text())
+  }
   m.buttons('I have read it')[0].click()
   await sleep(30)
   m.paneEl.querySelector('input[type=checkbox]').click()
@@ -546,7 +549,7 @@ async function readsAndWalks() {
   m.buttons('Post and close')[0].click()
   await sleep(50)
   const sent = rejected().slice(-1)[0] || {}
-  check('reject: posts what was shown', sent.number === 6 && sent.repo === 'acme/app' && sent.note === 'one\n--close @x' && sent.close === true && sent.head === 'b'.repeat(40), JSON.stringify(sent))
+  check('reject: posts what was shown', sent.number === 6 && sent.repo === 'acme/app' && sent.note === 'one\n--close @x' && sent.close === true && sent.head === 'b'.repeat(40) && sent.digest === '2'.repeat(64),JSON.stringify(sent))
   check('reject: the form closes', !m.paneEl.querySelector('textarea') && m.buttons('Reject…').length === 1, m.text())
   S.preview.read = p => { if (p.what === 'rejection') throw new Error('gone'); asked.push(p); return slow[p.what] || answers[p.what] }
   answers.change = Object.assign({}, change, { number: 8 })

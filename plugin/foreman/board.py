@@ -10,6 +10,7 @@ subprocess. Everything here is plain text that reads the same in a terminal, the
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -1715,6 +1716,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         if not (running.may_ask() and running._on_phone(_CTX, platform)):  # a small screen: only what decides
             question += (" · %s\nWill run: gh pr merge %d --%s --delete-branch (pinned to %s)\n"
                          "Choose %s to merge, or Cancel." % (trim(ci, 60), number, method, v["head_oid"][:7], label))
+        else:
+            question += "\nIts branch is deleted."
         _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
         if _asker() is None and not running.may_ask():  # a Desktop window: a card, held to this very commit
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
@@ -2007,6 +2010,11 @@ def reject_parts(v: dict, review: Optional[list] = None) -> tuple:
             "\n\n<sub>Posted with `/foreman reject` from %s.</sub>" % host_label())
 
 
+def digest_of(parts: tuple) -> str:
+    """What a form sends back to say which comment it showed (``reject_parts``)."""
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
 def _quote_path(path: str) -> Optional[str]:
     """The path in double quotes for any shell the terminal uses, or None when it holds a character a shell would
     expand or end the quotes on."""
@@ -2047,9 +2055,10 @@ def _head_now(root: str, number: int) -> str:
     return str(now.get("headRefOid") or "") if isinstance(now, dict) else ""
 
 
-def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str = "", head: str = "") -> str:
+def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str = "", head: str = "", digest: str = "") -> str:
     """Post the reasons on the pull request, and close it when asked. ``yes``: closing is already confirmed. ``where``:
-    the command's own ``--repo``, for what to type next. ``head``: the commit a form showed; another one posts nothing."""
+    the command's own ``--repo``, for what to type next. ``head`` and ``digest``: the commit and the comment a form
+    showed; another one posts nothing."""
     v = pr_verdict(root, number)
     if head:  # asked again after the verdict, which may take a while: nothing else holds a comment to a commit
         now = v.get("head_oid") if v.get("head_oid") != head else _head_now(root, number)
@@ -2061,7 +2070,12 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
     if not note and needs_note(v):
         return needs_note(v)
     name = v.get("name") or ""
-    body = reject_comment(v, note, review_to_post(v, root))
+    review = review_to_post(v, root)
+    if digest and digest_of(reject_parts(v, review)) != digest:
+        return ("Foreman posted nothing on PR #%d: its reasons are not the ones you saw (a new review, for example, or "
+                "GitHub did not answer%s). Look at the comment as it is now, then reject it again."
+                % (number, ": " + detector.one_line(v["error"]).rstrip(".") if v.get("error") else ""))
+    body = reject_comment(v, note, review)
     if close and not yes:  # closing is the part that needs a confirmation; it is asked before anything is posted
         rerun = "/foreman reject %d%s --close --yes%s" % (number, where, " " + note if note else "")
         label = "Post and close PR #%d" % number

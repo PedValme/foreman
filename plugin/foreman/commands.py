@@ -216,7 +216,8 @@ _DENY = re.compile("(?:--|[\u2013\u2014])deny")  # a phone's keyboard writes two
 def cmd_allow(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
     words = args.split()
     ids = [w for w in words if not _DENY.fullmatch(w)]
-    if any(w[0] in "-\u2013\u2014" for w in ids):  # never an option read past: the id beside it would be allowed
+    # Never a word read past ("--dney", "no", a second id): the id beside it would be allowed.
+    if len(ids) > 1 or any(w[0] in "-\u2013\u2014" for w in ids):
         return ALLOW_USAGE
     if words:
         return decide(ids[0] if ids else "", deny=len(ids) < len(words))
@@ -238,23 +239,40 @@ def _waiting_line(e: dict) -> str:
                                                   age, ", " + _one(e["repo"]) if e.get("repo") else "")
 
 
-MAX_ASKED_LIST = 5  # lines of the list above the question
+MAX_LOOKED = 20  # findings whose line is looked for before asking
+
+
+def _to_ask(items: list) -> tuple:
+    """(the oldest finding that is still there, its line). One whose mark was reworded since waits for days: asked
+    about first, it would get the yes meant for the line that replaced it."""
+    from . import read
+    items = items[:MAX_LOOKED]
+    places = _board._probe_all(sorted({e["repo"] for e in items if e.get("repo") and os.path.isabs(e["repo"])}))
+    for e in items:
+        root = e.get("repo") or ""
+        line = read.marked_line(root, e) if root in places and places[root][0] else None
+        if line or e.get("rule") not in read.LINE_RULES:
+            return e, line
+    return items[0], None
 
 
 def _ask_about(items: list) -> Optional[str]:
-    """Where Hermes can ask in place, one question about the oldest finding that waits, below the list when there are
-    more: what was decided and what still waits, or None when nothing was."""
-    e, lines = items[0], []
-    if len(items) > 1:
-        lines = ["%d findings wait for you:" % len(items)] + [_waiting_line(i) for i in items[:MAX_ASKED_LIST]]
-        if len(items) > MAX_ASKED_LIST:
-            lines.append("  ... and %d more" % (len(items) - MAX_ASKED_LIST))
-        lines += ["", "The oldest:"]
+    """Where Hermes can ask in place, one question about one finding that waits: what was decided and what still waits,
+    or None when nothing was."""
+    if _board._asker() is None:
+        return None
+    from . import read
+    e, line = _to_ask(items)
     where = " in %s" % _one(os.path.basename(os.path.normpath(e["repo"]))) if e.get("repo") else ""
+    lines = ["%d findings wait for you. The oldest:" % len(items)] if len(items) > 1 else []
     lines += ["The agent marked this `%s`%s. Allow it for 24 hours?" % (MARKER, where),
-              "[%s] %s" % (_one(e.get("rule", "?")), _one(e.get("location", "?"))),
-              _one(e.get("message", ""), 300), _covers(e.get("rule", ""))]
-    answer = _board._confirm("\n".join(lines), [("allow", "Allow this line"), ("deny", "Do not allow"), ("later", "Not now")])
+              "[%s] %s" % (_one(e.get("rule", "?")), _one(e.get("location", "?")))]
+    if line:
+        lines.append("  | " + line)
+    elif e.get("rule") in read.LINE_RULES:
+        lines.append("Its line cannot be shown: the working tree no longer has it as it was marked, or it looks like a secret.")
+    lines += [_one(e.get("message", ""), 300), _covers(e.get("rule", ""))]
+    answer = _board._confirm("\n".join(lines), [("allow", "Allow it"), ("deny", "Do not allow"), ("later", "Not now")])
     if answer not in ("allow", "deny"):
         return None
     said, left = decide(e["key"], deny=answer == "deny"), grants.pending()
@@ -305,7 +323,7 @@ def cmd_help(args: str = "", keys: tuple = (), platform: Optional[str] = None) -
               "A false positive is marked on its line with `%s` (or, for a file, a commit-message line `%s <path>: "
               "<reason>`). The mark never passes alone: it waits until you run `/foreman allow <id>`." % (MARKER, MARKER),
               "Pull requests and issues come from the GitHub CLI (`gh`) with its own login. `/foreman merge` and "
-              "`/foreman reject` write to GitHub only when you type them, through Hermes's terminal tool."]
+              "`/foreman reject` write to GitHub only when you ask for them, typed or in Desktop's pane, through Hermes's terminal tool."]
     return "\n".join(lines)
 
 

@@ -1298,8 +1298,10 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
   const box = useRef(null)
   const d = read.data
   const head = d ? str(d.head) : ''
+  const digest = d ? str(d.digest) : ''
+  const shown = head && `${head} ${digest}`
   useEffect(() => { read.again() }, []) // not what was read a minute ago
-  useEffect(() => { if (head && !seen) setSeen(head) }, [head])
+  useEffect(() => { if (shown && !seen) setSeen(shown) }, [shown])
   useEffect(() => { if (head) safe(() => box.current.focus(), undefined) }, [Boolean(head)])
   const key = `${repo}#${number}`
   const note = notes[key] || ''
@@ -1308,11 +1310,11 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
     return h('section', { className: 'fm-part', 'aria-label': `Reject #${number}` }, h(Note, { read, what: 'the comment' }),
       read.failed ? h('div', { className: 'fm-actions' }, h(Button, { size: 'sm', variant: 'outline', onClick: () => void sendCommand(ctx, { command, mode: 'draft' }) }, 'Type it in the chat')) : null)
   }
-  const moved = Boolean(seen) && head !== seen
+  const moved = Boolean(seen) && shown !== seen
   const missing = d.needs_note === true && !note.trim()
   const post = async () => {
     setSending(true)
-    const started = await perform(ctx, { command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head } }, sid)
+    const started = await perform(ctx, { command: `${command}${closing ? ' --close' : ''}`, act: { action: 'reject', number, repo: slug, note, close: closing, head, digest } }, sid)
     setSending(false)
     if (started) close()
   }
@@ -1324,8 +1326,8 @@ function RejectForm({ ctx, sid, number, repo, slug, close }) {
     h('span', { className: 'fm-reason-why' }, `The comment on GitHub, for ${head.slice(0, 7)}:`),
     h('pre', { className: 'fm-run-output', tabIndex: 0, 'aria-label': 'The comment' }, `${str(d.before)}${note.trim() ? str(d.note_heading) + note.trim() : ''}${str(d.after)}`),
     h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', checked: closing, onChange: e => setClosing(e.target.checked) }), 'Also close the pull request'),
-    moved ? h('p', { className: 'fm-reason-why', role: 'status' }, 'Someone pushed another commit while you were here. The comment above is about the new one: read it again. ',
-      h('button', { type: 'button', className: 'fm-run-show', onClick: () => setSeen(head) }, 'I have read it')) : null,
+    moved ? h('p', { className: 'fm-reason-why', role: 'status' }, 'The comment changed while you were here: another commit, or a new review. Read it again. ',
+      h('button', { type: 'button', className: 'fm-run-show', onClick: () => setSeen(shown) }, 'I have read it')) : null,
     h('div', { className: 'fm-actions' },
       h(Button, { size: 'sm', disabled: moved || missing || sending, onClick: () => void post() }, closing ? 'Post and close' : 'Post the comment'),
       h(Button, { size: 'sm', variant: 'outline', onClick: close }, 'Cancel')))
