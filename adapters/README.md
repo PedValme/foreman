@@ -19,7 +19,8 @@ understands. It adds no rule and loosens none (docs/rules.md, rules 22 to 26).
 | `foreman_hosts/pi.py`, `opencode.py` | The dialects of those two: their guards and their words |
 | `foreman_hosts/panel.py` | What Claude Code's panel shows and does: the Hermes pane's own functions, one answer per run |
 | `claude-code/` | Claude Code's hooks, commands and panel (`panel/register.tsx`), named by `.claude-plugin/plugin.json` at the repository root |
-| `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
+| `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` and `mcp.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
+| `foreman_hosts/codex_dialog.py` | Codex's dialog: the server Codex's plugin starts, and how a hook asks through it |
 | `pi/` | pi's extension (`foreman.ts`) and its [README](pi/README.md) |
 | `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`) and its [README](opencode/README.md) |
 
@@ -69,10 +70,10 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
 | Your commands, no model turn | `/foreman status` (`/foreman:status` where mods are off) | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
-| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | no | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
-| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | no | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
-| Allowing a marked finding | typed in an interactive session | not available yet | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
-| When Foreman must ask you | the permission prompt | refused with the reason | pi's dialog | the permission prompt |
+| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | yes: `foreman` | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
+| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | confirmed in Codex's dialog | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
+| Allowing a marked finding | typed in an interactive session | confirmed in Codex's dialog | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
+| When Foreman must ask you | the permission prompt | Codex's dialog | pi's dialog | the permission prompt |
 | With nobody attending | refused | refused | refused | refused |
 | To try it from a clone | `claude --plugin-dir` | `codex -c hooks.…` | `pi -e` | a link in `.opencode/plugins` (to the folder, for the TUI part) |
 
@@ -92,7 +93,7 @@ has OpenCode's TUI through Foreman's TUI part (`opencode/tui.ts`); OpenCode's se
 command prints the list and what to type. Seen on pi 1.5.0 in real sessions: without a model turn (`pi -p
 "/foreman"`, `verdict`, `pipeline`, `use`), on a repository without a GitHub remote and on one with ten open pull
 requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight open pull requests) in a dialog, and
-`use` in its select dialog. Claude Code has it as a panel (below). Codex has no board.
+`use` in its select dialog. Claude Code has it as a panel (below). In Codex it is a prompt, `foreman`.
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
@@ -137,13 +138,13 @@ in a real session: an assertion loosened from an exact value to "is true", which
 BLOCKED with the line quoted, and the same review asked again returned the stored result with no model call.
 
 **At the end of every turn, only if you turn it on** (`reviewer every-turn on`; off by default, per harness; in
-Codex it is set in Foreman's `config.json`, like the reviewer itself). Then, when the agent is about to finish a
+Codex you confirm it in its dialog). Then, when the agent is about to finish a
 turn that changed code and the gate finds nothing, Foreman itself starts the reviewer on the change, and a
 verified BLOCKING or HIGH finding sends the agent back with it: never twice for the same diff, and in one turn at
 most twice besides the gate's own once (the core's own loop and limits, `plugin/foreman/finish.py`). For one
 change it stops after three send-backs or four reviews: from then on that change is not reviewed at the end of a
 turn, `reviewer` says so, and your own `review` reviews it and gives the four reviews back (on pi and OpenCode,
-`pipeline` shows the change waiting for you; in Claude Code and Codex, which have no `pipeline`, the turn that
+`pipeline` shows the change waiting for you; in Claude Code and Codex the turn that
 reaches the limit ends with a notice to you, once per change, never an instruction to the agent. Seen in Claude
 Code 2.1.332 with `-p`: "Stop says: Foreman: the review at the end of a turn sent it back 3 times…" after the
 agent's last message, and the turn ended. Codex 0.172.0 receives it, but `codex exec` prints nothing of it, in
@@ -158,8 +159,8 @@ next review passed.
 | | Claude Code | Codex | pi | OpenCode |
 |---|---|---|---|---|
 | You ask with | `/foreman:review` | `foreman review` | `/foreman review` | `/foreman review` |
-| You choose who reviews with | `/foreman:reviewer` | a file (not from a prompt) | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
-| At the end of every turn | `/foreman:reviewer every-turn on` | the same file | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
+| You choose who reviews with | `/foreman:reviewer` | `foreman reviewer`, confirmed in Codex's dialog | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
+| At the end of every turn | `/foreman:reviewer every-turn on` | `foreman reviewer every-turn on` | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
 | With nothing chosen | the default model, one effort level up once the session's effort is known | the session's model | the session's model, one thinking level up | the session's model |
 | Does the harness say which model wrote the code | no | yes | yes | yes |
 | The answer's form is held by | the harness (a schema) | the harness (a schema) | a seal made for that request | a seal made for that request |
