@@ -651,11 +651,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `existingSecret…`), in a YAML file, with a lowercase DNS-1123 name as value (`my-tls-cert`, not hexadecimal
   digits alone) are let through;
 - for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
-  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
-  whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
-  from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
-  or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
-  fetch. Other files are read from the diff's lines only;
+  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow or
+  composite action (`action.yml`/`action.yaml`) whose added `if: false`, `continue-on-error: true` or soft failure needs
+  more than the diff's context are rebuilt, from the version the diff was made against. When the clone lacks that version
+  and the base's own differs from it, or the diff does not apply, or the base branch itself is not in the clone, the
+  verdict is `INCOMPLETE` until you fetch. Other files are read from the diff's lines only;
 - in a workflow, a step's `run:` value is read as YAML gives it to the shell (plain, quoted with its escapes and
   line folding, literal `|` and folded `>` blocks with their indentation indicator), and a soft failure (`|| true`,
   `; true`…) counts on the command line whose failure it tolerates (`\` continuations, and a line ending in `||`,

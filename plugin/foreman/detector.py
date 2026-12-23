@@ -153,11 +153,13 @@ NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snap
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
 ACTION_MANIFEST = re.compile(r"(^|/)action\.ya?ml$", re.I)
 _RUNS_KEY = re.compile(r"""^(["']?)runs\1\s*:\s*(?:#.*)?$""")
-_COMPOSITE_USING = re.compile(r"""^\s+(["']?)using\1\s*:\s*(["']?)composite\2\s*(?:#.*)?$""", re.I)
+_USING_KEY = re.compile(r"""^\s+(["']?)using\1\s*:\s*(["']?)([\w-]+)\2\s*(?:#.*)?$""", re.I)
 
 
-def _is_composite_action(lines: Iterable[str]) -> bool:
-    """True when an ``action.yml``/``action.yaml`` declares ``runs.using: composite``."""
+def _is_composite_action(lines: list) -> Optional[bool]:
+    """``True`` when an ``action.yml``/``action.yaml`` declares ``runs.using: composite``, ``False`` when it
+    declares another ``runs.using`` or the whole file has no ``runs.using: composite``, and ``None`` when only
+    part of the file is visible and ``runs.using`` is not among the lines."""
     in_runs = False
     for raw in lines:
         if raw == FILE_EDGE:
@@ -167,9 +169,13 @@ def _is_composite_action(lines: Iterable[str]) -> bool:
             continue
         if not raw[0].isspace():
             in_runs = bool(_RUNS_KEY.match(raw))
-        elif in_runs and _COMPOSITE_USING.match(raw):
-            return True
-    return False
+        elif in_runs:
+            m = _USING_KEY.match(raw)
+            if m:
+                return m.group(3).lower() == "composite"
+    if len(lines) >= 2 and lines[0] == FILE_EDGE and lines[-1] == FILE_EDGE:
+        return False
+    return None
 
 
 def _is_workflow_like(path: Optional[str]) -> bool:
@@ -494,13 +500,23 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
     if not path:
         return False
     before, after = list(before), list(after)
-    if WORKFLOW.search(path) or (
-        ACTION_MANIFEST.search(path) and _is_composite_action(list(reversed(before)) + [text] + after)
-    ):
+    if WORKFLOW.search(path):
         verdict = _workflow_weakens(text, before, after)
         if verdict is None and on_unresolved is not None:
             on_unresolved()
         return bool(verdict)
+    if ACTION_MANIFEST.search(path):
+        composite = _is_composite_action(list(reversed(before)) + [text] + after)
+        if composite is True:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is None and on_unresolved is not None:
+                on_unresolved()
+            return bool(verdict)
+        if composite is None:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is not False and on_unresolved is not None:
+                on_unresolved()
+            return False
     if PYTEST_CONFIG.search(path):
         return any(TEST_PATH.search(v.strip("'\"")) or "test" in v.lower() for v in PYTEST_DROP.findall(text))
     if JS_TEST_CONFIG.search(path):

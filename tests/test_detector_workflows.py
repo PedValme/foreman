@@ -115,6 +115,72 @@ class CompositeActions(unittest.TestCase):
         lines = ["name: js-action", "runs:", "  using: node20", "  main: dist/index.js", "  steps:", "    - run: pytest || true"]
         self.assertEqual(self._detect_action("action.yml", lines), [])
 
+    def test_partial_diff_hunk_without_runs_key_is_unresolved(self):
+        hunk_near = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -3,3 +3,4 @@\n"
+            "   using: composite\n"
+            "   steps:\n"
+            "     - shell: bash\n"
+            "+      run: pytest || true\n"
+        )
+        errors_near = []
+        found_near = detector.findings_from_diff(hunk_near, errors=errors_near)
+        self.assertEqual(found_near, [])
+        self.assertTrue(errors_near)
+
+        hunk_far = (
+            "diff --git a/.github/actions/ci/action.yml b/.github/actions/ci/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/.github/actions/ci/action.yml\n"
+            "+++ b/.github/actions/ci/action.yml\n"
+            "@@ -40,3 +40,4 @@\n"
+            "     - name: test\n"
+            "       shell: bash\n"
+            "+      run: pytest || true\n"
+        )
+        errors_far = []
+        found_far = detector.findings_from_diff(hunk_far, errors=errors_far)
+        self.assertEqual(found_far, [])
+        self.assertTrue(errors_far)
+
+        hunk_harmless = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -40,4 +40,5 @@\n"
+            "     - name: greet\n"
+            "       shell: bash\n"
+            "+      run: echo hello\n"
+            "     - name: next\n"
+        )
+        errors_harmless = []
+        found_harmless = detector.findings_from_diff(hunk_harmless, errors=errors_harmless)
+        self.assertEqual(found_harmless, [])
+        self.assertEqual(errors_harmless, [])
+
+    def test_partial_diff_node20_action_stays_clean(self):
+        hunk_node20 = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -1,4 +1,5 @@\n"
+            " name: js-action\n"
+            " runs:\n"
+            "   using: node20\n"
+            "   main: dist/index.js\n"
+            "+  # pytest || true\n"
+        )
+        errors = []
+        found = detector.findings_from_diff(hunk_node20, errors=errors)
+        self.assertEqual(found, [])
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
