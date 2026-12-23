@@ -27,7 +27,8 @@ From the root, before every commit:
   import it before `foreman`). `python tests/parallel.py` runs the same tests several at a time, one
   process per class: it does not see what one class leaves behind for another, so the first command decides.
 - `hermes plugins validate plugin --install-deps`, where Hermes is installed.
-- `claude plugin validate .` when the Claude Code plugin's files change.
+- `claude plugin validate .` when the Claude Code plugin's files change, and `claude plugin test .` when its panel does
+  (CI has no Claude Code: neither runs there).
 Never weaken a test or the check to make a change pass. The detector, the adapters and their tests are the product's
 controls: a change to them gets a second reviewer before it merges.
 

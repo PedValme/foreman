@@ -10,9 +10,9 @@ const PANE = {
 const WAITING = {
   what: 'waiting',
   problem: null,
-  changes: [{ number: 6, branch: 'retry', title: 'Retry the upload', stage: 'ready', line: 'gate ok > review ok', path: '/r', name: 'widgets', current: true }],
+  changes: [{ number: 6, branch: 'retry', title: 'Retry the upload', stage: 'ready', line: 'gate ok > review ok', path: '/r', repository: 'widgets', current: true }],
   allows: [
-    { id: '3f2a3f2a', label: 'test skipped or isolated', file: 'tests/test_net.py', line: 14, message: 'm', marked_line: null, covers: null, path: '/r', name: 'widgets' },
+    { id: '3f2a3f2a', label: 'test skipped or isolated', file: 'tests/test_net.py', line: 14, message: 'm', marked_line: null, covers: null, path: '/o', repository: 'other', current: false },
   ],
 }
 const REPOSITORY = {
@@ -100,6 +100,7 @@ test('the panel draws what waits on every surface', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: /Retry the upload/ })).toBeDefined()
     expect(await ui.find({ key: 'allow-0' })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /other · tests.test_net.py:14/ })).toBeDefined()
     await ui.unmount()
   }
 })
@@ -122,6 +123,6 @@ test('allow is one press, for that finding of that repository', async ($, on) =>
   await ui.press({ key: 'allow-0' })
   await settle()
   const act = sent.find(s => s.event === 'act')
-  expect(act).toEqual({ cwd: '/r', session: 's1', attended: true, event: 'act', action: 'allow', id: '3f2a3f2a', path: '/r' })
+  expect(act).toEqual({ cwd: '/r', session: 's1', attended: true, event: 'act', action: 'allow', id: '3f2a3f2a', path: '/o' })
   await ui.unmount()
 })

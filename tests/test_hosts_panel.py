@@ -2,12 +2,13 @@
 import io
 import json
 import os
+import re
 import unittest
 from unittest import mock
 
 from tests_support import ROOT, GitRepoCase
 
-from foreman import board, gate, grants, review
+from foreman import board, gate, grants, pipeline, review
 from foreman.detector import MARKER
 from foreman_hosts import claude_code
 
@@ -69,6 +70,31 @@ class Panel(GitRepoCase):
                 mock.patch.object(board, "reject", return_value="posted") as reject:
             self.assertEqual(self.ask(note="no", close=True, **good), {"reply": "posted"})
         self.assertEqual(reject.call_args.args[1:], (7, "no", True, True, "", "a" * 40, "b" * 64))
+
+    def fields(self, name):
+        """The fields the panel's contract says ``name`` has (``adapters/claude-code/types/index.d.ts``)."""
+        with open(os.path.join(ROOT, "adapters", "claude-code", "types", "index.d.ts"), encoding="utf-8") as fh:
+            text = fh.read()
+        body = (re.search(r"(?ms)^export type %s = \{\n(.*?)^\}" % name, text)
+                or re.search(r"(?m)^export type %s = \{(.*)\}$" % name, text)).group(1)
+        while re.search(r"\{[^{}]*\}", body):
+            body = re.sub(r"\{[^{}]*\}", "", body)  # a field's own type
+        return set(re.findall(r"(\w+)\??:", body))
+
+    def test_the_panel_draws_only_fields_foreman_gives(self):
+        # seen in a real session: a field that is not there is drawn as "undefined"
+        self.marked()
+        waiting = self.ask(event="view", what="waiting")
+        self.write("tests/test_b.py", MARKED.replace(MARKER, "x"))
+        repository, change = self.ask(event="view", what="repository"), self.ask(event="view", what="change")
+        item = {"id": "a/b#6", "repo": "a/b", "root": self.root, "stage": "ready", "stages": [], "updated": None,
+                "target": {"kind": "pr", "number": 6, "branch": "x", "title": "t"}}
+        with mock.patch.object(pipeline, "snapshot", return_value={"items": [item]}), mock.patch.object(pipeline, "line", return_value=""):
+            row = self.ask(event="view", what="waiting")["changes"][0]
+        for name, given in (("Waiting", waiting), ("Allow", waiting["allows"][0]), ("WaitingChange", row), ("Change", change),
+                            ("Repository", repository), ("Reason", repository["branch"]["reasons"][0])):
+            self.assertTrue(self.fields(name), name)
+            self.assertLessEqual(self.fields(name), set(given), name)
 
     def test_what_it_does_not_know_is_refused(self):
         for request in (dict(event="view", what="settings"), dict(event="view"), dict(event="act", action="merge", attended=True),

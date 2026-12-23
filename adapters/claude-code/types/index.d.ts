@@ -14,8 +14,8 @@ export type Repository = {
   issues: { number: number; title: string }[]
   github: string | null
 }
-export type WaitingChange = { number: number | null; branch: string; title: string; stage: string; line: string; path: string; name: string; current: boolean }
-export type Allow = { id: string; label: string; file: string; line: number | null; message: string; marked_line: string | null; covers: string | null; path: string; name: string }
+export type WaitingChange = { number: number | null; branch: string; title: string; stage: string; line: string; path: string; repository: string; current: boolean }
+export type Allow = { id: string; label: string; file: string; line: number | null; message: string; marked_line: string | null; covers: string | null; path: string; repository: string; current: boolean }
 export type Waiting = { problem: string | null; changes: WaitingChange[]; allows: Allow[] }
 export type Change = {
   problem: string | null

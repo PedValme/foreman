@@ -201,8 +201,10 @@ export const register: Register = (hook, options) => {
       immediate: true,
     })
     const started = await next(e)
+    if (e.isInteractive) {
+      void lookWaiting($) // what waits in any repository, wherever this session is
+    }
     if (e.isInteractive && (await $.session.repo()) !== null) {
-      void lookWaiting($)
       if ((await $.store.get('closed')) !== true) {
         void showPane($).then(() => lookRepository($))
       }
@@ -339,7 +341,8 @@ export const register: Register = (hook, options) => {
           <Text dimColor>{r.fix ?? r.message}</Text>
         </Box>
       ))
-    const foot = (
+    // what is running and the last result, under the heading: a long list below never hides them
+    const news = (
       <Box flexDirection="column">
         {running.map(j => (
           <Text color="suggestion">
@@ -356,8 +359,9 @@ export const register: Register = (hook, options) => {
     )
     const page = (...parts: RenderChildren[]) => (
       <Box flexDirection="column" overflowY="scroll">
-        {parts}
-        {foot}
+        {parts.slice(0, 1)}
+        {news}
+        {parts.slice(1)}
       </Box>
     )
 
@@ -540,7 +544,7 @@ export const register: Register = (hook, options) => {
             <Text bold>{c.number === null ? c.branch : `#${c.number}`}</Text> {c.title}
           </Text>
           <Text dimColor>
-            {c.current ? '' : `${c.name} · `}
+            {c.current ? '' : `${c.repository} · `}
             {c.line}
           </Text>
           <Box gap={2} flexWrap="wrap">
@@ -575,6 +579,7 @@ export const register: Register = (hook, options) => {
             An exception the agent asked for
           </Text>
           <Text>
+            {a.current ? '' : `${a.repository} · `}
             {place(a.file, a.line)} <Text dimColor>{a.label}</Text>
           </Text>
           {a.marked_line !== null && <Text dimColor>{a.marked_line.trim()}</Text>}
