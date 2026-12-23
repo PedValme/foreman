@@ -625,7 +625,7 @@ def main(stdin=None, stdout=None, env=None) -> int:
     if not isinstance(data, dict):
         return 0
     try:
-        if "hook_event_name" not in data and data.get("event") == "view":  # it only reads: Foreman's own server, for the agent's `foreman_check`
+        if "hook_event_name" not in data and data.get("event") in ("view", "check"):  # they only read: Foreman's own server, for the agent's `foreman_check`
             from . import panel  # late: it loads the board and its reader
             out = panel.answer(host(env, data), data)
         else:

@@ -151,6 +151,28 @@ class Route(base.OpenCodeCase):
                 self.assertIn("nobody is attending", self.answer(dialect, event="act", action="allow", id="abcd1234", path=self.root, **attended)["refused"])
             self.assertIn("refused", self.answer(dialect, event="act", action="merge", attended=True))
 
+    def test_the_agents_check_is_of_the_folder_it_names_or_of_none(self):
+        self.write("tests/test_cart.py", base.SKIPPED)
+        for dialect in (pi, opencode):
+            for path in (None, "", "tests", os.path.join("tests", "test_cart.py"), self.root):
+                self.assertEqual(self.answer(dialect, event="check", path=path)["verdict"], "BLOCKED", path)
+            for path in ("gone", os.path.join(self.root, "gone"), self.tmp, 7):  # never another repository's verdict
+                self.assertIn("refused", self.answer(dialect, event="check", path=path), path)
+
+    def test_a_worktree_git_cannot_read_is_not_the_repository_around_it(self):
+        with open(os.path.join(self.root, ".git", "info", "exclude"), "a", encoding="utf-8") as fh:
+            fh.write("left/\nsub/\n")
+        self.write("left/tests/test_cart.py", base.SKIPPED)
+        self.write("left/.git", "gitdir: %s\n" % os.path.join(self.tmp, "gone"))
+        os.makedirs(os.path.join(self.root, "sub"))
+        before = os.getcwd()
+        os.chdir(self.root)  # where OpenCode's server runs, which is not where its session is
+        try:
+            for cwd, path in ((os.path.join(self.root, "sub"), os.path.join(self.root, "left")), (os.path.join(self.root, "left"), None)):
+                self.assertIn("refused", self.answer(opencode, event="check", cwd=cwd, path=path), path)
+        finally:
+            os.chdir(before)
+
 
 if __name__ == "__main__":
     unittest.main()

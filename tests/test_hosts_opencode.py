@@ -263,6 +263,13 @@ class Plugin(OpenCodeCase):
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         return json.loads(r.stdout.decode())
 
+    def test_an_opencode_that_takes_no_tool_keeps_the_gate(self):
+        for scenario in ("no-tools", "old-tools"):
+            out = self.drive(scenario)
+            self.assertIn("tool.execute.before", out["registered"], scenario)
+            self.assertIn("session.experimental.idle", out["registered"], scenario)
+            self.assertEqual((out["commands"], out["tools"]), (["foreman"], []), scenario)
+
     def test_block_reaches_the_model_as_the_tools_error(self):
         out = self.drive("gate", "def test_total():", SKIP + "\ndef test_total():", SKIPPED)
         self.assertEqual(out["registered"], ["permission.evaluate", "session.experimental.idle", "session.prompt",
@@ -272,6 +279,10 @@ class Plugin(OpenCodeCase):
         self.assertTrue(out["ls"]["ok"])
         self.assertFalse(out["edit"]["ok"])
         self.assertIn("test-skipped", out["edit"]["error"])
+        check = out["check"]  # the agent's own tool: it reads the directory it names, or the session's
+        self.assertEqual((check["tools"], check["call"]["ok"]), (["foreman_check"], True))
+        self.assertIn(check["here"]["verdict"], ("CLEAN", "BLOCKED"))
+        self.assertIsInstance(check["nowhere"], str)  # an error the model reads, not a verdict
         self.assertTrue(out["read"]["ok"])  # reading is never Foreman's to judge
         self.assertFalse(out["write"]["ok"])
         self.assertIn("test-skipped", out["write"]["error"])
@@ -418,7 +429,8 @@ class PluginFile(unittest.TestCase):
         text = self.read("adapters", "opencode", "foreman.ts")
         for line in text.splitlines():
             if line.startswith("import "):
-                self.assertIn('from "node:', line)
+                self.assertRegex(line, r'from "(node:|\.\./shared/check\.ts")')  # Node's, or Foreman's own beside it
+        self.assertNotRegex(self.read("adapters", "shared", "check.ts"), r"(?m)^import |\bimport\(|\brequire\(")  # which has none
         self.assertIn('id: "foreman"', text)
         self.assertIn('"opencode"]', text)  # it names its host to the entry point
 

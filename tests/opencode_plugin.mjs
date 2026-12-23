@@ -22,12 +22,18 @@ let answerModel // the model of the session's latest answer, in its messages (`o
 
 const hooks = {}
 const commands = {}
+const tools = {}
 const seen = { asked: [], synthetic: [] }
 let approve = async () => { throw new Error("rejected: nobody answered") }
 
 const ctx = {
   location: { directory: repo },
-  tool: { hook: async (name, fn) => { hooks["tool." + name] = fn } },
+  tool: { hook: async (name, fn) => { hooks["tool." + name] = fn },
+          // "no-tools": an OpenCode that refuses a plugin's tool, and "old-tools": one with no way to add it
+          ...(scenario === "old-tools" ? {} : { transform: async (fn) => fn({ add: (t) => {
+            if (scenario === "no-tools") throw new Error("not here")
+            tools[t.name] = t
+          } }) }) },
   session: {
     hook: async (name, fn) => { hooks["session." + name] = fn },
     synthetic: async (input) => { seen.synthetic.push(input) },
@@ -70,6 +76,8 @@ if (scenario === "gate") {
   out.merge = await tool("shell", { command: "gh pr merge 7" })
   out.ls = await tool("shell", { command: "ls" })
   out.edit = await tool("edit", { path: "tests/test_cart.py", oldString: rest[0], newString: rest[1] })
+  const check = (input) => tools.foreman_check.execute(input, {}).then((r) => JSON.parse(r.content), (e) => e.message)
+  out.check = { tools: Object.keys(tools), call: await tool("foreman_check", { path: repo }), here: await check({}), nowhere: await check({ path: join(repo, "gone") }) }
   out.read = await tool("read", { path: join(process.env.HOME, ".foreman", "x") })
   out.write = await tool("write", { path: "tests/test_cart.py", content: rest[2] })
   // A file whose own content holds the end line must not hide the hunk after it.
@@ -211,7 +219,8 @@ if (scenario === "gate") {
   out.afterNewRun = seen.synthetic.length
   out.ends = readFileSync(rest[0], "utf-8").trim().split("\n").map((line) => JSON.parse(line))
     .filter((r) => r.event === "turn_end")
-} else if (scenario === "reviewer-env") {
+} else if (scenario === "reviewer-env" || scenario === "no-tools" || scenario === "old-tools") {
+  out.tools = Object.keys(tools)
   out.registered = Object.keys(hooks)
   out.commands = Object.keys(commands)
   out.asked = seen.asked.length

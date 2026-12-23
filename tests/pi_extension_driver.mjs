@@ -10,7 +10,9 @@ const mod = await import(new URL("../adapters/pi/foreman.ts", import.meta.url).h
 
 const handlers = {};
 const commands = {};
+const tools = {};
 mod.default({
+	registerTool: (definition) => (tools[definition.name] = definition),
 	on: (name, fn) => (handlers[name] = fn),
 	registerCommand: (name, options) => (commands[name] = options),
 });
@@ -83,6 +85,8 @@ if (scenario === "gate") {
 	out.tilde_state = await tool("write", { path: "~/.foreman/grants.json", content: "{}" });
 	out.at_settings = await tool("write", { path: "@.pi/settings.json", content: '{"extensions": []}' });
 	out.at_test = await tool("write", { path: "@tests/test_new.py", content: `import pytest\n\n${SKIP}\ndef test_new():\n    pass\n` });
+	const check = (params) => tools.foreman_check.execute("c1", params, undefined, undefined, context(false)).then((r) => JSON.parse(r.content[0].text), (e) => e.message);
+	out.check = { tools: Object.keys(tools), call: (await tool("foreman_check", { path: repo })) ?? null, here: await check({}), there: await check({ path: join(repo, "tests") }), nowhere: await check({ path: join(repo, "gone") }) };
 	out.help = await command("help", false);
 	out.status = await command("status", false);
 	out.help_json = await command("help", false, "json"); // --mode json: standard output is pi's event stream

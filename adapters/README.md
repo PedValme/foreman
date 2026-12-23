@@ -22,6 +22,7 @@ understands. It adds no rule and loosens none (docs/rules.md, rules 22 to 26).
 | `claude-code/` | Claude Code's hooks, commands and panel (`panel/register.tsx`), named by `.claude-plugin/plugin.json` at the repository root |
 | `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` and `mcp.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
 | `foreman_hosts/codex_dialog.py` | Codex's dialog: the server Codex's plugin starts, and how a hook asks through it |
+| `shared/check.ts` | `foreman_check`, the agent's one tool, for Claude Code, pi and OpenCode (Codex's is in `codex_dialog.py`) |
 | `pi/` | pi's extension (`foreman.ts`), how it draws the panel (`panel.ts`) and its [README](pi/README.md) |
 | `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`, and `panel.tsx`, which draws the panel) and its [README](opencode/README.md) |
 
@@ -70,6 +71,7 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
+| The verdict as a tool of the agent's, which only reads | `mcp__foreman__foreman_check` (its mod's) | `foreman_check` | `foreman_check` | `foreman_check` |
 | Your commands, no model turn | `/foreman status` (`/foreman:status` where mods are off) | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
 | The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | yes: `foreman` | yes: `/foreman` opens the panel in the terminal, and the rest answer in the chat | yes: in the TUI (its TUI part) `/foreman` opens the panel and the rest answer in a dialog; as an error notice elsewhere |
 | Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | confirmed in Codex's dialog | typed or from the panel, confirmed in pi's selector | in the TUI only (its TUI part), typed or from the panel, confirmed in its select dialog |
@@ -77,6 +79,11 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 | When Foreman must ask you | the permission prompt | Codex's dialog | pi's dialog | the permission prompt |
 | With nobody attending | refused | refused | refused | refused |
 | To try it from a clone | `claude --plugin-dir` | `codex -c hooks.…` | `pi -e` | a link in `.opencode/plugins` (to the folder, for the TUI part) |
+
+`foreman_check` lets the agent read the verdict before it tries to commit, instead of finding out by being refused. It answers for
+the folder it names, or the session's, never for another repository: a folder that is not there, or in none, is an error. Seen
+with a stand-in for the model on Claude Code 2.1.357, pi 1.11.0 and OpenCode 2.3.2 and 2.6.7: offered, called, and its answer read. The review
+is not a tool here: Foreman starts it when you ask, never the agent that wrote the code.
 
 The same everywhere: the gate is the Hermes plugin's, on the agent's own machine, so the independent control stays
 the required check in CI (`examples/foreman-check.yml`); Foreman's hooks and state are files, guarded against the

@@ -30,8 +30,9 @@ Answer (always one JSON object)::
     {"question": {"id": "...", "question": "...", "options": [{"value": "...", "label": "..."}]}}
                                                   (command) the person picks one option; then the command again
 
-Two more events, ``view`` and ``act``, are a panel's: what it shows and what its buttons do, with their answers
-(``panel.py``). Like ``command``, they are sent only for the person, never from a tool the model can call.
+Three more events are answered by ``panel.py``. ``view`` and ``act`` are a panel's: what it shows and what its buttons do;
+like ``command``, they are sent only for the person, never from a tool the model can call. ``check`` is that tool's
+(``foreman_check``), and only reads.
 
 What every extension must get right, so the harnesses behave alike:
 
@@ -91,7 +92,7 @@ from typing import Callable, Optional
 from . import core
 
 EVENTS = ("shell", "scheduled", "write", "patch", "turn_start", "turn_end", "command")
-PANEL_EVENTS = ("view", "act")
+PANEL_EVENTS = ("view", "act", "check")
 
 
 def _text(value) -> str:

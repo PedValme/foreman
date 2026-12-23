@@ -3,6 +3,9 @@ buttons do, one request and one answer per run of this program.
 
 - ``{"event": "view", "what": ...}``: what the Hermes pane reads (``plugin/foreman/read.py``), by the same functions. It
   reads git and the person's ``gh``, never a model, and records nothing.
+- ``{"event": "check", "path": ...}``: what the agent's one tool reads (``foreman_check``): the change of the branch it works
+  on. The person's pinned repository is not the agent's, and a folder that is not there, or is in no repository, is
+  refused: a verdict of somewhere else must not pass for the one it asked about.
 - ``{"event": "act", "action": "allow" | "deny" | "reject", ...}``: what the pane's forms do (``plugin/foreman/act.py``),
   by the same functions: a rejection is held to the commit and the comment the form showed, an allow to one finding of
   one repository. Only for a press or a command of the person's (``attended``); the agent cannot run this program
@@ -15,6 +18,7 @@ In Hermes a view is worked out in a thread and the pane asks again; this program
 from __future__ import annotations
 
 import contextvars
+import os
 
 from foreman import act, board, read, where
 
@@ -46,11 +50,30 @@ def _view(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
     elif what == AS_POSTED:
         change = str(act._number(request))
     board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
+    return _look(host, what, repo, change, keys, request.get("fresh") is True)
+
+
+def _look(host: core.Host, what: str, repo, change, keys: tuple, fresh: bool) -> dict:
     try:
-        out = dict({"what": what, "problem": None}, **read.WHAT[what](repo, change, keys, request.get("fresh") is True))
+        out = dict({"what": what, "problem": None}, **read.WHAT[what](repo, change, keys, fresh))
     except read.Unanswered as e:
         out = {"what": what, "problem": str(e)}
     return out if what == AS_POSTED and not out["problem"] else _words(host, out)
+
+
+def _check(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
+    given = request.get("path")
+    if given is not None and not isinstance(given, str):
+        raise act.Refused("Foreman: `path` is a folder's name.")
+    path = os.path.join(cwd, os.path.expanduser(given)) if given and given.strip() else cwd
+    path = os.path.dirname(path) if os.path.isfile(path) else path
+    if not os.path.isabs(path) or not os.path.isdir(path):
+        raise act.Refused("Foreman: there is no folder at %s." % (path or "the session's directory"))
+    root = where.repository(path)  # of this folder or none: never the one a view falls back to
+    if root is None:
+        raise act.Refused("Foreman: %s is not in a git repository that git can read." % path)
+    board.CHAT.set((root, "where you asked", path))
+    return _look(host, "change", None, None, (), False)
 
 
 def _act(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
@@ -63,17 +86,19 @@ def _act(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
     return {"reply": core.reword(host, act._in_chat(cwd, keys, work)())}
 
 
+DO = {"view": _view, "act": _act, "check": _check}
+
+
 def answer(host: core.Host, request: dict) -> dict:
     event = request.get("event")
-    if event not in ("view", "act"):
+    if event not in DO:
         if event != "command":
-            raise ValueError("unknown event %r (known: view, act, command)" % (event,))
+            raise ValueError("unknown event %r (known: %s, command)" % (event, ", ".join(DO)))
         return neutral.answer(host, request)
     cwd, session = neutral._text(request.get("cwd")), neutral._text(request.get("session"))
-    do = _view if event == "view" else _act
     try:
         with standin._bound(host, standin._Context(host, cwd, None)):
             # in a context of its own, as Hermes's pane reads: the chat it is about and what gh answered end with it
-            return contextvars.copy_context().run(do, host, request, cwd, standin._keys(session))
+            return contextvars.copy_context().run(DO[event], host, request, cwd, standin._keys(session))
     except act.Refused as e:
         return {"refused": core.reword(host, str(e))}

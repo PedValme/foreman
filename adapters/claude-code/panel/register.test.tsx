@@ -30,7 +30,7 @@ const QUESTION = { id: 'q1', question: 'Merge PR #6 of acme/widgets (abc1234, sq
 
 const TYPED = { command: 'foreman', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
 
-type Sent = { event: string; number?: number; repo?: string; note?: string; args?: string; what?: string; action?: string; attended?: boolean; answer?: { id: string; value: string } }
+type Sent = { event: string; path?: string; number?: number; repo?: string; note?: string; args?: string; what?: string; action?: string; attended?: boolean; answer?: { id: string; value: string } }
 
 /** The engine beneath the mod, with a Foreman that answers from memory; what it was asked is kept. */
 function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCode: number; stdout: string; stderr: string }, say?: (request: Sent) => unknown) {
@@ -41,6 +41,8 @@ function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCo
   on('session.cwd', () => ({ value: '/r' }))
   on('session.id', () => ({ value: 's1' }))
   on('session.repo', () => ({ value: null }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__foreman__${e.name}` } }))
+  on('tool.check', () => ({ decision: 'allow' }))
   on('command.register', () => ({ value: { command: 'foreman' } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: '1' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -95,6 +97,17 @@ test('a command the person did not type finds nobody attending', async ($, on) =
     expect(command?.attended).toBe(kind === 'composer')
     await settle()
   }
+})
+
+test('the agent reads the verdict of the directory it names, and decides nothing', async ($, on) => {
+  const { sent } = engine(on, undefined, request => (request.event === 'check' ? { what: 'change', problem: null, verdict: 'BLOCKED' } : undefined))
+  await $.session.start({ cwd: '/r', isInteractive: false } as never)
+  const got = (await $.tool.call({ tool: 'mcp__foreman__foreman_check', path: '/other' } as never)) as { result?: unknown }
+  expect(String(got.result)).toContain('BLOCKED')
+  const asked = sent.filter(s => s.event === 'check')
+  expect(asked.length).toBe(1)
+  expect(asked[0]?.path).toBe('/other')
+  expect(asked[0]?.attended).toBe(undefined)
 })
 
 test('the panel draws what waits on every surface', async ($, on) => {
