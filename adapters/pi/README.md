@@ -148,8 +148,8 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   reviewed when you ask.
 - **After a turn you interrupted** (or typed into), the next one also checks what that one left, and what you changed
   yourself in between may be taken for the agent's.
-- Paths are read as pi's own tools read them (a leading `@` dropped, `~/` expanded, relative to the session's
-  directory).
+- Paths are read as pi's own tools read them (`~/` expanded, relative to the session's directory). pi 1.11 keeps a
+  leading `@` and Unicode spaces, an older pi drops them: where that names two files, both are inspected.
 - "A person is at the interface" is pi's `ctx.hasUI`: true in the terminal UI and in RPC mode, false in `-p` and
   `--mode json`. A program driving pi's RPC mode counts as a person, for `/foreman allow` and for `/foreman merge`
   and its selector alike; the guard above, not this flag, is what keeps the agent's own shell from them.

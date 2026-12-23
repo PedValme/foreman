@@ -304,6 +304,21 @@ class TheExtension(PiCase):
         self.assertEqual(out["bad_url_request"], [{"cwd": "/repo", "session": "s", "turn": "", "event": "write",
                                                    "path": "file://host/x"}])
 
+    def test_a_path_is_inspected_as_written_and_as_an_older_pi_reads_it(self):
+        old = "def test_total():\n    assert 1 + 1 == 2\n"
+        self.write("@scope/tests/test_cart.py", old)
+        self.write("tests/it\u2019s.py", "a\n")
+        out = self.drive("as-written", OLD=old, NEW=SKIP + "\n" + old)
+        here = lambda path: os.path.abspath(os.path.join("/repo", path))
+        self.assertEqual(out["at"], [here("@scope/tests/test_a.py"), here("scope/tests/test_a.py")])
+        self.assertEqual(out["wide"], [here("tests/a\u3000b.py"), here("tests/a b.py")])
+        self.assertEqual(out["plain"], [here("tests/a.py")])
+        self.assertEqual(out["edits"], [here("@scope/a.py"), here("scope/a.py")] * 2)
+        self.assertEqual([os.path.basename(p) for p in out["curly_edit"]], ["it's.py", "it\u2019s.py"])
+        self.assertEqual([os.path.basename(p) for p in out["curly_write"]], ["it's.py"])
+        self.assertTrue(out["edit"]["block"])
+        self.assertIn("@scope/tests/test_cart.py", out["edit"]["reason"])
+
     @unittest.skipIf(os.name == "nt", "the stand-in interpreter is a POSIX shell script")
     def test_the_extension_stops_sending_the_agent_back_on_its_own(self):
         # Python decides how often (once for the gate; up to three where the review at the end of every turn is
