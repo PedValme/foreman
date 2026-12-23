@@ -66,10 +66,10 @@ def is_there(session: str, seconds: float = 0.0) -> bool:
     """Whether this session has a server to ask through."""
     try:
         conn, token = _connect(session, seconds)
-    except Nobody:
+        with conn:
+            conn.sendall((json.dumps({"token": token}) + "\n").encode("utf-8"))
+    except (Nobody, OSError):  # it ended meanwhile: never an error, which would let a refused call run
         return False
-    with conn:
-        conn.sendall((json.dumps({"token": token}) + "\n").encode("utf-8"))
     return True
 
 
@@ -162,12 +162,28 @@ class Server:
                     return
                 if not isinstance(request.get("message"), str):
                     return  # only whether somebody is here
-                value = self.elicit(request["message"], [(str(v), str(label)) for v, label in request.get("options") or []])
+                value = self.elicit(request["message"], [(str(v), str(label)) for v, label in request.get("options") or []], conn)
                 conn.sendall((json.dumps({"value": value}) + "\n").encode("utf-8"))
             except (OSError, ValueError, TypeError):
                 return
 
-    def elicit(self, message: str, options: list) -> Optional[str]:
+    @staticmethod
+    def _hung_up(conn) -> bool:
+        """The hook that asked is gone (Codex stopped it): its answer would go nowhere."""
+        try:
+            conn.setblocking(False)
+            return conn.recv(1, socket.MSG_PEEK) == b""
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+        finally:
+            try:
+                conn.settimeout(5)
+            except OSError:
+                pass
+
+    def elicit(self, message: str, options: list, conn=None) -> Optional[str]:
         if not self.can_ask or not options:
             return None
         box = {"done": threading.Event(), "result": None}
@@ -180,7 +196,13 @@ class Server:
         self.send({"id": key, "method": "elicitation/create", "params": {
             "mode": "form", "message": message,
             "requestedSchema": {"type": "object", "properties": {FIELD: field}, "required": [FIELD]}}})
-        box["done"].wait(ANSWER_SECONDS)
+        until = time.monotonic() + ANSWER_SECONDS
+        while not box["done"].wait(0.5):
+            if time.monotonic() >= until or (conn is not None and self._hung_up(conn)):
+                # nobody waits for the answer any more: a form left open would take a yes that does nothing
+                self.asked.pop(key, None)
+                self.send({"method": "notifications/cancelled", "params": {"requestId": key, "reason": "Foreman stopped waiting"}})
+                return None
         self.asked.pop(key, None)
         result = box["result"] if isinstance(box["result"], dict) else {}
         content = result.get("content") if isinstance(result.get("content"), dict) else {}
@@ -188,10 +210,20 @@ class Server:
 
     # Codex
     def meet(self, session: str) -> None:
-        """Leaves the way here for this session's hooks."""
+        """Leaves the way here for this session's hooks. A subagent's hooks name its parent's session and it has a server of
+        its own: the first one that still answers keeps the door, which is the one whose terminal the person looks at."""
         path = _door(session)
-        if not path or path in self.doors:
+        if not path:
             return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                door = json.load(fh)
+            if door["token"] == self.token:
+                return
+            socket.create_connection(("127.0.0.1", int(door["port"])), 1).close()
+            return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # no door, or of a server that ended
         fresh = "%s.%d" % (path, os.getpid())
         with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
             json.dump({"port": self.listening.getsockname()[1], "token": self.token}, fh)

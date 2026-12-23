@@ -21,6 +21,7 @@ class FakeCodex:
     """Codex at the other end of the server's pipes: it draws nothing, keeps each form, and answers as told."""
 
     def __init__(self, can_ask=True):
+        self.cancelled = []
         self.forms, self.replies, self.pick = [], {}, None  # pick(form) -> the whole MCP result
         a, b = os.pipe()
         c, d = os.pipe()
@@ -44,7 +45,10 @@ class FakeCodex:
                 self.write(id=m["id"], result=self.pick(m["params"]))
                 continue
             with self.got:
-                self.replies[m["id"]] = m
+                if m.get("method") == "notifications/cancelled":
+                    self.cancelled.append(m["params"]["requestId"])
+                else:
+                    self.replies[m["id"]] = m
                 self.got.notify_all()
 
     def request(self, method, **params):
@@ -102,13 +106,65 @@ class Dialog(GitRepoCase):
         command = "git push origin \"$BRANCH\""
         self.codex.pick = picks("yes")
         self.assertIsNone(self.shell(command))
-        self.assertIn("Let the agent run it?", self.codex.forms[0]["message"])
+        self.assertIn("The agent wants to run", self.codex.forms[0]["message"])
         self.codex.pick = picks("no")
         self.assertIn("The user said no", self.shell(command))
         for result in ({"action": "decline"}, {"action": "cancel"}, {"action": "accept"}, {"action": "accept", "content": {}},
                        {"action": "accept", "content": {codex_dialog.FIELD: "sure"}}, {"action": "decline", "content": {codex_dialog.FIELD: "yes"}}, None):
             self.codex.pick = lambda form, result=result: result
             self.assertIn("Nobody answered", self.shell(command), result)
+
+    def test_the_dialog_shows_the_whole_call(self):
+        self.codex.pick = picks("no")
+        for command in ("git push --force origin \"$B\"", "git add -A && git commit -F /nope && rm -rf ../data"):
+            self.shell(command)
+            self.assertIn("in %s:\n%s" % (self.root, command), self.codex.forms[-1]["message"])
+        self.shell("git push origin \"$B\" #" + "x" * 5000)
+        self.assertIn("more characters)", self.codex.forms[-1]["message"])
+
+    def test_a_server_that_dies_never_turns_a_refusal_into_a_pass(self):
+        import io
+        data = {"hook_event_name": "PreToolUse", "session_id": SESSION, "turn_id": "t1", "cwd": self.root, "tool_name": "Bash",
+                "tool_input": {"command": "codex features disable hooks"}}
+        broken = mock.MagicMock()
+        broken.sendall.side_effect = BrokenPipeError()
+        for connect in ({"return_value": (broken, "t")}, {"side_effect": ConnectionResetError()}):
+            out = io.StringIO()
+            with mock.patch.object(codex_dialog, "_connect", **connect):
+                self.assertEqual(codex.main(io.StringIO(json.dumps(data)), out, {}), 0)
+            self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_subagents_server_does_not_take_the_door_and_a_dead_ones_is_taken(self):
+        self.codex.pick = picks("no")
+        other = FakeCodex()
+        other.pick = picks("yes")
+        other.request("tools/call", name="session", arguments={"id": SESSION})
+        self.assertIn("The user said no", self.shell("git push origin \"$B\""))
+        self.assertEqual(other.forms, [])
+        self.codex.close()  # the first ends: the next prompt of the one that is left opens the way again
+        self.codex.close = other.close
+        other.request("tools/call", name="session", arguments={"id": SESSION})
+        self.assertIsNone(self.shell("git push origin \"$B\""))
+
+    def test_a_form_nobody_waits_for_is_taken_away(self):
+        waits = threading.Event()
+        self.addCleanup(waits.set)
+        self.codex.pick = lambda form: waits.wait(20) and None
+        with mock.patch.object(codex_dialog, "ANSWER_SECONDS", 0.2):
+            self.assertIn("Nobody answered", self.shell("git push origin \"$B\""))
+        waits.set()
+        with self.codex.got:
+            self.assertTrue(self.codex.got.wait_for(lambda: self.codex.cancelled, 10))
+        self.assertEqual(self.codex.cancelled, ["foreman-1"])
+
+    def test_the_agents_tool_can_only_look(self):
+        import io
+        for request in ({"event": "command", "args": "reviewer gpt-x low", "attended": True},
+                        {"event": "act", "action": "allow", "id": "3f2a3f2a", "path": self.root, "attended": True}):
+            out = io.StringIO()
+            codex.main(io.StringIO(json.dumps(dict(request, cwd=self.root))), out, {})
+            self.assertEqual(out.getvalue(), "", request)
+        self.assertFalse(os.path.exists(os.path.join(grants.store_dir(), "config.json")))
 
     def test_a_blocker_is_never_asked_about(self):
         self.codex.pick = picks("yes")
@@ -137,7 +193,11 @@ class Dialog(GitRepoCase):
         self.assertEqual(len(grants.pending()), 1)
         self.codex.pick = picks("yes")
         self.assertIn("allowed " + wanted, self.typed("foreman allow " + wanted))
-        self.assertIn("tests/test_cart.py:4", self.codex.forms[-1]["message"])  # what they are saying yes to
+        for shown in ("tests/test_cart.py:4", MARKER + " flaky", "It covers that marked line"):  # what they say yes to
+            self.assertIn(shown, self.codex.forms[-1]["message"])
+        asked = len(self.codex.forms)
+        self.assertNotIn("allowed", self.typed("foreman allow 0000ffff"))
+        self.assertEqual(len(self.codex.forms), asked)  # nothing waits with that id: nothing to ask
         self.assertIsNone(self.shell("git commit -m x"))
 
     def test_the_reviewer_changes_only_once_confirmed(self):
@@ -177,7 +237,7 @@ class Dialog(GitRepoCase):
             self.assertEqual(self.typed("foreman reject 7 --close not needed"), codex.NOT_CONFIRMED)
             self.assertNotIn("act", [r["event"] for r in sent])
             self.codex.pick = picks("yes")
-            self.assertEqual(self.typed("foreman reject #7 --close not needed"), "posted")
+            self.assertEqual(self.typed("foreman reject #7\t--close\tnot needed"), "posted")
         self.assertIn("BEFORE NOTE not needed AFTER", self.codex.forms[-1]["message"])
         self.assertIn("and close it", self.codex.forms[-1]["message"])
         self.assertEqual({k: sent[-1][k] for k in ("number", "note", "close", "head", "digest", "repo")},

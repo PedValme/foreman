@@ -388,10 +388,15 @@ def codex_words(text: str) -> str:
     return text
 
 
-def _put(session: str, decision: dict) -> Optional[dict]:
-    """What needs a person, put to them: None when they let the call run. Unchanged where nobody could be asked."""
+def _cut(text: str) -> str:
+    return text if len(text) <= MAX_SHOWN else text[:MAX_SHOWN] + "\n… (%d more characters)" % (len(text) - MAX_SHOWN)
+
+
+def _put(session: str, decision: dict, call: str = "") -> Optional[dict]:
+    """What needs a person, put to them with the whole call: None when they let it run. Unchanged where nobody could be
+    asked."""
     try:
-        said = codex_dialog.ask(session, decision["message"] + "\n\nLet the agent run it?", [("no", "No"), ("yes", "Yes, run it")])
+        said = codex_dialog.ask(session, "%s\n\nThe agent wants to run%s\n\nLet it?" % (decision["message"], _cut(call)), [("no", "No"), ("yes", "Yes, run it")])
     except codex_dialog.Nobody:
         return decision
     if said == "yes":
@@ -400,9 +405,17 @@ def _put(session: str, decision: dict) -> Optional[dict]:
     return {"action": core.BLOCK, "message": "%s\n(%s)" % (decision["message"], why)}
 
 
-def _pre_tool_answer(decision: Optional[dict], session: str = "") -> Optional[dict]:
+def _call(data: dict) -> str:
+    """The call as the person has to see it before letting it run: its folder, and every word of it."""
+    args = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    text = _command(args)
+    return " in %s:\n%s" % (_where(_text(data.get("cwd")), args) or _text(data.get("cwd")) or "a folder it does not say",
+                            text if isinstance(text, str) else json.dumps(args))
+
+
+def _pre_tool_answer(decision: Optional[dict], session: str = "", call: str = "") -> Optional[dict]:
     if decision and decision["action"] != core.BLOCK:
-        decision = _put(session, decision)
+        decision = _put(session, decision, call)
     if not decision:
         return None
     message = decision["message"] if codex_dialog.is_there(session) else codex_words(decision["message"])
@@ -477,19 +490,21 @@ def _asked(h: core.Host, args: str, cwd: str, session: str) -> str:
     return "Foreman: the question kept changing, so nothing was done."
 
 
-def _finding(wanted: str) -> str:
-    from foreman import grants
-    for entry in grants.pending():
-        if entry.get("id") == wanted.partition(":")[0]:
-            return "\n[%s] %s: %s\nin %s" % tuple(core.gate.detector.one_line(str(entry.get(k) or "")) for k in
-                                               ("rule", "location", "message", "repo"))
+def _finding(h: core.Host, wanted: str, cwd: str, session: str) -> str:
+    """The finding with this id as the panel shows it: where, its line, and what a yes covers. "" when none waits."""
+    from . import panel  # late: it loads the board
+    for a in panel.answer(h, {"event": "view", "what": "waiting", "cwd": cwd, "session": session}).get("allows") or []:
+        if a["id"] == wanted:
+            return "\n".join(line for line in (
+                "[%s] %s%s" % (a["rule"], a["file"], ":%d" % a["line"] if a["line"] else ""), a["message"],
+                "in " + a["path"], (a["marked_line"] or "").strip(), a["covers"] or "") if line)
     return ""
 
 
 def _reject(h: core.Host, rest: str, cwd: str, session: str) -> str:
     """The comment a rejection posts, shown whole or cut with a word, and posted only as it was shown."""
     from . import panel  # late: it loads the board
-    number, _, note = rest.strip().lstrip("#").partition(" ")
+    number, note = (rest.strip().lstrip("#").split(None, 1) + [""])[:2]
     close = bool(re.match(r"--close\b", note.strip()))
     note = re.sub(r"^--close\b", "", note.strip()).strip()
     where = {"cwd": cwd, "session": session, "number": int(number)}
@@ -499,9 +514,8 @@ def _reject(h: core.Host, rest: str, cwd: str, session: str) -> str:
     if form["needs_note"] and not note:
         return "Foreman found nothing to give as a reason for rejecting PR #%s: add a note after its number." % number
     text = form["before"] + (form["note_heading"] + note if note else "") + form["after"]
-    shown = text if len(text) <= MAX_SHOWN else text[:MAX_SHOWN] + "\n… (%d more characters)" % (len(text) - MAX_SHOWN)
     if codex_dialog.ask(session, "Post this on PR #%s of %s%s?\n\n%s" % (
-            number, form["slug"], ", and close it" if close else "", shown), _YES_NO) != "yes":
+            number, form["slug"], ", and close it" if close else "", _cut(text)), _YES_NO) != "yes":
         return NOT_CONFIRMED
     done = panel.answer(h, dict(where, event="act", action="reject", note=note, close=close, repo=form["path"],
                                 head=form["head"], digest=form["digest"]))
@@ -517,8 +531,14 @@ def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
         return _reject(h, rest, cwd, session)
     if name == "allow":
         wanted = " ".join(w for w in rest.split() if w != "--deny")
-        question = ("Say no to this exception the agent asked for?%s" if "--deny" in rest.split() else
-                    "Allow this exact finding for 24 hours?%s") % (_finding(wanted) or "\n" + wanted)
+        finding = _finding(h, wanted, cwd, session)
+        if finding:
+            question = ("Say no to this exception the agent asked for?\n\n" if "--deny" in rest.split() else
+                        "Allow this exact finding for 24 hours?\n\n") + finding
+        elif "--deny" in rest.split():
+            question = "Take back the exception %s, if you gave it?" % wanted
+        else:  # nothing to decide: the command says what it knows of that id
+            return typed_words(core.person_reply(h, "allow " + rest, cwd, session))
     else:
         question = "Change who reviews in Codex, or when, to `%s`?" % rest
     if codex_dialog.ask(session, question, _YES_NO) != "yes":
@@ -562,7 +582,7 @@ def answer(data: dict, env=None) -> Optional[dict]:
     event = data.get("hook_event_name")
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("turn_id"))
     if event == "PreToolUse":
-        return _pre_tool_answer(_pre_tool(h, data), session)
+        return _pre_tool_answer(_pre_tool(h, data), session, _call(data))
     if event == "UserPromptSubmit":
         reply = person_reply(h, data.get("prompt"), cwd, session)
         if reply is not None:
@@ -605,7 +625,7 @@ def main(stdin=None, stdout=None, env=None) -> int:
     if not isinstance(data, dict):
         return 0
     try:
-        if "hook_event_name" not in data and "event" in data:  # Foreman's own server, for the agent's `foreman_check`
+        if "hook_event_name" not in data and data.get("event") == "view":  # it only reads: Foreman's own server, for the agent's `foreman_check`
             from . import panel  # late: it loads the board and its reader
             out = panel.answer(host(env, data), data)
         else:

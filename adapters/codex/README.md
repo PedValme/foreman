@@ -81,7 +81,7 @@ in `-s workspace-write`:
 - **What only you can decide is asked in Codex's own dialog.** `foreman allow [--deny] <id>`, `foreman merge [pr]`,
   `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there: a
   prompt does not show who typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's
-  notes; a rejection, the comment it posts. The first option is always the one that does nothing.
+  notes; a rejection, the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 
 When Foreman must ask you (it could not read a command, or the working directory does not exist), the same dialog asks
@@ -89,7 +89,7 @@ whether the agent may run it. Esc, or no answer in nine minutes, refuses the cal
 
 The dialog comes from a small server of Foreman's that the plugin starts (`mcp.json`, `foreman_hosts/codex_dialog.py`;
 [why](../../docs/decisions/0015.md)). Without it (hooks installed by hand) the four commands above say so and do nothing,
-and a call that needs you is refused with the reason. With approvals off or full access Codex answers no by itself, so to
+and a call that needs you is refused with the reason. With approvals off or full access Codex's terminal answers no by itself, so to
 decide there, use a session that asks for approval (`-a on-request`). `codex exec` has nobody to ask.
 
 The plugin also gives the agent one tool, `foreman_check` (the verdict as JSON; it only reads), and Codex a status line you can
@@ -180,8 +180,8 @@ Limits in Codex:
 - **A command typed into a running interactive shell skips the gate.** Codex's documentation says `write_stdin` (the
   agent typing into a shell it started with a terminal) does not run `PreToolUse` again. Not tried here: the models
   asked to do it declined. The commit gate in CI still sees what it commits.
-- **Subagents are not verified**: whether a subagent's prompt fires `UserPromptSubmit`, and what its hooks receive,
-  was not tried.
+- **Subagents were not seen in a session.** By Codex's source their hooks name the parent's session, so what needs you is
+  asked in the parent's terminal. The same session resumed in a second terminal asks in the first while that one is open.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
