@@ -8,5 +8,14 @@
   "license": "MIT",
   "keywords": ["git", "testing", "security", "hooks"],
   "hooks": "./adapters/claude-code/hooks.json",
-  "commands": "./adapters/claude-code/commands"
+  "commands": "./adapters/claude-code/commands",
+  "types": "./adapters/claude-code/types/index.d.ts",
+  "userConfig": {
+    "notify": {
+      "type": "boolean",
+      "title": "Notify me on this computer",
+      "description": "A system notice when something new waits for your decision",
+      "default": false
+    }
+  }
 }

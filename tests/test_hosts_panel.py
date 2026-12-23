@@ -1,0 +1,95 @@
+"""What Claude Code's mod asks Foreman for (``adapters/foreman_hosts/panel.py``), through the entry point's own ``main``."""
+import io
+import json
+import os
+import unittest
+from unittest import mock
+
+from tests_support import ROOT, GitRepoCase
+
+from foreman import board, gate, grants, review
+from foreman.detector import MARKER
+from foreman_hosts import claude_code
+
+MARKED = "import pytest\n\n\n@pytest.mark." + "skip  # " + MARKER + " flaky\ndef test_total():\n    assert True\n"
+
+
+class Panel(GitRepoCase):
+    def setUp(self):
+        super().setUp()
+        self.write("tests/test_cart.py", "def test_total():\n    assert True\n")
+        self.commit("base")
+        self.bound = (board._CTX, gate._CTX, review._CTX, board.CHAT.get())
+
+    def tearDown(self):
+        self.assertEqual(self.bound, (board._CTX, gate._CTX, review._CTX, board.CHAT.get()))  # left as they were
+        super().tearDown()
+
+    def ask(self, **request):
+        out = io.StringIO()
+        data = dict({"cwd": self.root, "session": "s1"}, **request)
+        code = claude_code.main(io.StringIO(json.dumps(data)), out, {"CLAUDE_CODE_SESSION_ATTENDED": "1"})
+        return json.loads(out.getvalue()) if code == 0 else code
+
+    def marked(self):
+        self.write("tests/test_cart.py", MARKED)
+        self.git("add", "-A")
+        claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s1", "cwd": self.root,
+                            "tool_input": {"command": "git commit -m x"}}, {})
+        return grants.pending()[0]["id"]
+
+    def test_the_repository_and_the_branch_are_the_cores_own_reading(self):
+        self.write("tests/test_cart.py", MARKED.replace(MARKER, "x"))
+        seen = self.ask(event="view", what="repository")
+        self.assertEqual((seen["branch"]["verdict"], seen["problem"]), ("BLOCKED", None))
+        self.assertEqual(seen["branch"]["reasons"][0]["file"], "tests/test_cart.py")
+        self.assertEqual(self.ask(event="view", what="change", branch=seen["branch"]["name"])["verdict"], "BLOCKED")
+
+    def test_an_exception_waits_until_the_person_decides(self):
+        wanted = self.marked()
+        shown = self.ask(event="view", what="waiting")["allows"]
+        self.assertEqual([a["id"] for a in shown], [wanted])
+        act = dict(event="act", action="allow", id=wanted, path=shown[0]["path"])
+        for attended in ({}, {"attended": False}, {"attended": "true"}, {"attended": 1}):  # the mod's own true, no other
+            self.assertIn("nobody is attending", self.ask(**act, **attended)["refused"])
+        self.assertEqual(len(grants.pending()), 1)
+        self.assertIn("allowed " + wanted, self.ask(attended=True, **act)["reply"])
+        self.assertEqual(self.ask(event="view", what="waiting")["allows"], [])
+
+    def test_a_typed_allow_needs_the_person_too(self):
+        wanted = self.marked()
+        self.assertIn("nobody is attending", self.ask(event="command", args="allow " + wanted, attended=False)["reply"])
+        self.assertIn("allowed " + wanted, self.ask(event="command", args="allow " + wanted, attended=True)["reply"])
+
+    def test_a_rejection_is_held_to_what_the_form_showed(self):
+        good = dict(event="act", action="reject", attended=True, number=7, head="a" * 40, digest="b" * 64)
+        for wrong in ({"head": "a" * 7}, {"digest": None}, {"number": "7"}, {"note": "x" * 5000}):
+            self.assertIn("refused", self.ask(**dict(good, **wrong)), wrong)
+        with mock.patch.object(board, "_prepare_pr", return_value=(self.root, 7, "", None)), \
+                mock.patch.object(board, "reject", return_value="posted") as reject:
+            self.assertEqual(self.ask(note="no", close=True, **good), {"reply": "posted"})
+        self.assertEqual(reject.call_args.args[1:], (7, "no", True, True, "", "a" * 40, "b" * 64))
+
+    def test_what_it_does_not_know_is_refused(self):
+        for request in (dict(event="view", what="settings"), dict(event="view"), dict(event="act", action="merge", attended=True),
+                        dict(event="act", action="set", key="auto_review", value="off", attended=True),
+                        dict(event="view", what="change", branch="../x"), dict(event="view", what="repository", repo=3)):
+            self.assertIn("refused", self.ask(**request), request)
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(self.ask(event="shell", command="ls"), 1)
+
+    def test_the_words_are_claude_codes(self):
+        said = self.ask(event="command", args="help")["reply"]
+        self.assertIn("/foreman merge", said)
+        self.assertNotIn("/foreman:merge", said)
+        self.assertNotIn("Hermes", said)
+
+    def test_the_agent_cannot_run_it_by_hand(self):
+        command = "echo '{\"event\": \"act\", \"attended\": true}' | python3 %s claude-code" % os.path.join(ROOT, "adapters", "hook.py")
+        out = claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s1", "cwd": self.root,
+                                  "tool_input": {"command": command}}, {})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+if __name__ == "__main__":
+    unittest.main()

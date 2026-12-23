@@ -14,13 +14,14 @@ Claude Code runs a command hook with one JSON object on standard input and reads
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
 import sys
 from typing import Optional
 
-from . import core
+from . import core, neutral
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
@@ -254,6 +255,14 @@ def answer(data: dict, env=None) -> Optional[dict]:
     return None
 
 
+def panel_host(request: dict, env=None) -> core.Host:
+    """The same harness for what its mod sends (``adapters/claude-code/panel``): the board, merge and reject too, because
+    a mod can ask the person, and Claude Code tells it whether a command was typed (``origin.kind``), which it does not
+    tell a hook. ``attended`` is the mod's own word: a press in the panel, or a command the person typed."""
+    return dataclasses.replace(host(env, {}), person=lambda sub: "/foreman " + sub, attended=lambda: neutral.attended(request),
+                               board=core.BOARD_READS + core.BOARD_WRITES)
+
+
 def _failed(data: dict, error: Exception) -> Optional[dict]:
     """The adapter itself failed. A command the gate would have inspected goes to the person; nothing else is
     held up by Foreman's own fault."""
@@ -281,7 +290,11 @@ def main(stdin=None, stdout=None, env=None) -> int:
     if not isinstance(data, dict):
         return 0
     try:
-        out = answer(data, env)
+        if "hook_event_name" not in data and "event" in data:  # the mod's question, not a hook's input
+            from . import panel  # late: it loads the board and its reader
+            out = panel.answer(panel_host(data, env), data)
+        else:
+            out = answer(data, env)
     except Exception as e:  # never a stack trace instead of a decision
         sys.stderr.write("Foreman: %s: %s\n" % (type(e).__name__, e))
         out = _failed(data, e)

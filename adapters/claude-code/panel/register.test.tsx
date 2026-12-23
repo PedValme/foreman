@@ -1,0 +1,127 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'foreman',
+  component: 'Pane',
+  requestId: 'foreman',
+  props: { title: 'Foreman', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+const WAITING = {
+  what: 'waiting',
+  problem: null,
+  changes: [{ number: 6, branch: 'retry', title: 'Retry the upload', stage: 'ready', line: 'gate ok > review ok', path: '/r', name: 'widgets', current: true }],
+  allows: [
+    { id: '3f2a3f2a', label: 'test skipped or isolated', file: 'tests/test_net.py', line: 14, message: 'm', marked_line: null, covers: null, path: '/r', name: 'widgets' },
+  ],
+}
+const REPOSITORY = {
+  what: 'repository',
+  problem: null,
+  name: 'widgets',
+  slug: 'acme/widgets',
+  path: '/r',
+  branch: { name: 'fix', verdict: 'CLEAN', reasons: [], problem: null, uncommitted: 0 },
+  prs: [],
+  issues: [],
+  github: null,
+}
+const QUESTION = { id: 'q1', question: 'Merge PR #6 of acme/widgets (abc1234, squash) into main?', options: [{ value: 'merge', label: 'Merge PR #6' }, { value: 'cancel', label: 'Cancel' }] }
+
+const TYPED = { command: 'foreman', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
+
+type Sent = { event: string; args?: string; what?: string; action?: string; attended?: boolean; answer?: { id: string; value: string } }
+
+/** The engine beneath the mod, with a Foreman that answers from memory; what it was asked is kept. */
+function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCode: number; stdout: string; stderr: string }) {
+  const sent: Sent[] = []
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.cwd', () => ({ value: '/r' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.repo', () => ({ value: null }))
+  on('command.register', () => ({ value: { command: 'foreman' } }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: '1' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', (_, e) => {
+    const request = JSON.parse(e.init?.stdin ?? '{}') as Sent
+    sent.push(request)
+    const answer =
+      request.event === 'view'
+        ? request.what === 'waiting'
+          ? WAITING
+          : REPOSITORY
+        : request.args?.startsWith('merge') && request.answer === undefined
+          ? { question: QUESTION }
+          : { reply: 'said' }
+    const ran = broken ?? { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
+    return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  return { sent, settle: () => clock.settle() }
+}
+
+test('a merge is one press, then a card, and only the card merges', async ($, on) => {
+  const { sent, settle } = engine(on)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'merge-0' })
+  const asked = sent.filter(s => s.event === 'command')
+  expect(asked.length).toBe(1)
+  expect(asked[0]?.args).toBe('merge 6 --repo "/r"')
+  expect(asked[0]?.answer).toBe(undefined)
+  expect((await ui.find({ type: 'Text', text: /abc1234/ }))?.text).toBe(QUESTION.question)
+  await ui.press({ key: 'pick-0' })
+  await settle()
+  expect(sent.filter(s => s.event === 'command')[1]?.answer).toEqual({ id: 'q1', value: 'merge' })
+  await ui.unmount()
+})
+
+test('a command the person did not type finds nobody attending', async ($, on) => {
+  const { sent, settle } = engine(on)
+  for (const kind of ['scheduled-trigger', 'peer', 'sdk', 'bridge', 'composer'] as const) {
+    sent.length = 0
+    await $.command.run({ ...TYPED, origin: { kind }, args: 'allow 3f2a3f2a' })
+    const command = sent.find(s => s.event === 'command')
+    expect(command?.args).toBe('allow 3f2a3f2a')
+    expect(command?.attended).toBe(kind === 'composer')
+    await settle()
+  }
+})
+
+test('the panel draws what waits on every surface', async ($, on) => {
+  const { settle } = engine(on)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect(await ui.find({ type: 'Text', text: /Retry the upload/ })).toBeDefined()
+    expect(await ui.find({ key: 'allow-0' })).toBeDefined()
+    await ui.unmount()
+  }
+})
+
+test('an answer Foreman could not give is said, and nothing is drawn from it', async ($, on) => {
+  const { settle } = engine(on, { exitCode: 1, stdout: '', stderr: 'Foreman: boom' })
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /could not run: Foreman: boom/ })).toBeDefined()
+  expect(await ui.find({ key: 'merge-0' })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('allow is one press, for that finding of that repository', async ($, on) => {
+  const { sent, settle } = engine(on)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'allow-0' })
+  await settle()
+  const act = sent.find(s => s.event === 'act')
+  expect(act).toEqual({ cwd: '/r', session: 's1', attended: true, event: 'act', action: 'allow', id: '3f2a3f2a', path: '/r' })
+  await ui.unmount()
+})
