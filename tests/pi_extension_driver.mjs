@@ -137,6 +137,21 @@ if (scenario === "gate") {
 	out.unicode_spaces = r("tests/test\u00A0a\u2003b\u3000c.py", "/repo", "linux");
 	out.bad_url = r("file://host/x", "/repo", "linux");
 	out.bad_url_request = mod.toolRequests("my_tool", { path: "file://host/x" }, { cwd: "/repo", session: "s", turn: "" });
+} else if (scenario === "as-written") {
+	// pi 1.11 writes to the path as given; an older pi, to the one without its `@` and with plain spaces
+	const base = { cwd: "/repo", session: "s", turn: "" };
+	const paths = (name, input) => mod.toolRequests(name, input, base).map((r) => r.path);
+	out.at = paths("write", { path: "@scope/tests/test_a.py", content: "x" });
+	out.wide = paths("write", { path: "tests/a\u3000b.py", content: "x" });
+	out.plain = paths("write", { path: "tests/a.py", content: "x" });
+	out.edits = paths("edit", { path: "@scope/a.py", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "d" }] });
+	// `edit` finds a file whose name has the curly apostrophe macOS writes; `write` would create another file
+	const here = { ...base, cwd: repo };
+	const name = "tests/it's.py";
+	out.curly_edit = mod.toolRequests("edit", { path: name, oldText: "a", newText: "b" }, here).map((r) => r.path);
+	out.curly_write = mod.toolRequests("write", { path: name, content: "b" }, here).map((r) => r.path);
+	const args = { path: "@scope/tests/test_cart.py", edits: [{ oldText: process.env.OLD, newText: process.env.NEW }] };
+	out.edit = await tool("edit", args, context(true));
 } else if (scenario === "quick") {
 	out.gated = JSON.parse(process.env.QUICK_COMMANDS).map((c) => mod.looksGated(c));
 } else if (scenario === "ask") {

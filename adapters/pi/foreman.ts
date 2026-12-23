@@ -105,16 +105,16 @@ function windowsShellPath(p: string): string {
 	return `${match[1].toUpperCase()}:\\${(match[2] ?? "").split("/").join("\\")}`;
 }
 
-/** The file a pi tool will touch, resolved as pi's own tools do (`resolveToCwd`, `normalizePath`): Unicode spaces
- * made plain, a leading `@` dropped, on Windows a shell-style `/c/…` read as `C:\…`, `~` and `~/` expanded, a
+/** The file a pi tool will touch, resolved as pi's own tools do (`resolveToCwd`, `normalizePath`): before pi 1.11,
+ * Unicode spaces made plain and a leading `@` dropped (since then, with `asWritten`, both kept); on Windows a shell-style `/c/…` read as `C:\…`, `~` and `~/` expanded, a
  * `file://` URL read as a path, the rest resolved against the session's directory. A path pi itself could not
  * resolve is sent as it was given, never an error. */
-export function resolvePiPath(path: string, cwd: string, platform: string = process.platform): string {
+export function resolvePiPath(path: string, cwd: string, platform: string = process.platform, asWritten = false): string {
 	const win = platform === "win32";
 	const paths = win ? win32 : posix;
 	try {
-		let p = path.replace(UNICODE_SPACES, " ");
-		if (p.startsWith("@")) {
+		let p = asWritten ? path : path.replace(UNICODE_SPACES, " ");
+		if (!asWritten && p.startsWith("@")) {
 			p = p.slice(1);
 		}
 		if (win) {
@@ -136,28 +136,44 @@ export function resolvePiPath(path: string, cwd: string, platform: string = proc
 	}
 }
 
+/** Every file a path given to a pi tool may name, each once. pi 1.11 takes it as written; an older pi drops a leading
+ * `@` and makes Unicode spaces plain. The extension cannot ask pi which it does, so where the two differ both files are
+ * inspected. A tool that needs the file to exist (`edit`) also tries the spellings macOS gives names: those there are. */
+export function piPaths(path: string, cwd: string, existing = false): string[] {
+	const out = [resolvePiPath(path, cwd, process.platform, true), resolvePiPath(path, cwd)];
+	if (existing) {
+		for (const p of [path, path.replace(UNICODE_SPACES, " ")]) {
+			const nfd = p.normalize("NFD");
+			const spellings = [p.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, p.replace(/'/g, "\u2019"), nfd.replace(/'/g, "\u2019")];
+			out.push(...spellings.map((s) => resolvePiPath(s, cwd, process.platform, true)).filter((s) => existsSync(s)));
+		}
+	}
+	return [...new Set(out)];
+}
+
 function text(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
 
-/** The requests one tool call becomes: none (not Foreman's business), or one per change it makes. */
+/** The requests one tool call becomes: none (not Foreman's business), or one per change it makes and file it may name. */
 export function toolRequests(toolName: string, input: Record<string, unknown>, base: Request): Request[] {
-	const where = (value: unknown) => resolvePiPath(text(value), text(base.cwd));
+	const where = (value: unknown, existing = false) => piPaths(text(value), text(base.cwd), existing);
 	if (SHELL_TOOLS.has(toolName)) {
 		return [{ ...base, event: "shell", command: text(input.command) }];
 	}
 	if (toolName === "write") {
-		return [{ ...base, event: "write", path: where(input.path), content: text(input.content) }];
+		return where(input.path).map((path) => ({ ...base, event: "write", path, content: text(input.content) }));
 	}
 	if (toolName === "edit") {
 		const edits: unknown[] = Array.isArray(input.edits) ? [...input.edits] : [];
 		if (typeof input.oldText === "string" && typeof input.newText === "string") {
 			edits.push({ oldText: input.oldText, newText: input.newText }); // the older single-edit form
 		}
+		const paths = where(input.path, true);
 		const out = edits
 			.filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
-			.map((e) => ({ ...base, event: "write", path: where(input.path), old: text(e.oldText), new: text(e.newText) }));
-		return out.length ? out : [{ ...base, event: "write", path: where(input.path) }];
+			.flatMap((e) => paths.map((path) => ({ ...base, event: "write", path, old: text(e.oldText), new: text(e.newText) })));
+		return out.length ? out : paths.map((path) => ({ ...base, event: "write", path }));
 	}
 	if (READ_TOOLS.has(toolName)) {
 		return [];
@@ -165,7 +181,7 @@ export function toolRequests(toolName: string, input: Record<string, unknown>, b
 	// Another tool (an extension's, an MCP server's): if it names a file, Foreman's own files stay out of its reach.
 	for (const key of PATH_KEYS) {
 		if (typeof input[key] === "string" && input[key]) {
-			return [{ ...base, event: "write", path: where(input[key]) }];
+			return where(input[key]).map((path) => ({ ...base, event: "write", path }));
 		}
 	}
 	return [];
@@ -263,7 +279,11 @@ export default function foreman(pi: ExtensionAPI) {
 			if (answer.action === "block") {
 				return { block: true, reason: message };
 			}
-			return personDecides(ctx, message); // "ask", and anything this extension does not know
+			// "ask", and anything this extension does not know; a yes is to this request, not to the call's others
+			const refused = await personDecides(ctx, message);
+			if (refused) {
+				return refused;
+			}
 		}
 		return undefined;
 	});
