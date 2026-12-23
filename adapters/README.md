@@ -45,7 +45,9 @@ marketplace and plugin) and `.codex-plugin/` (Codex's plugin, in the same market
 | Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` |
 | Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate`, then trust its hooks with `/hooks` in Codex |
 | pi | `pi install git:github.com/PedValme/foreman` (`-l` for one project) |
-| OpenCode | `opencode plugin add git+https://github.com/PedValme/foreman.git` |
+| OpenCode 2 (`@opencode/cli`) | `opencode plugin add git+https://github.com/PedValme/foreman.git` |
+
+OpenCode 1.x (the `opencode-ai` package) does not load the plugin and says so only in its log: nothing is checked there.
 
 Seen on macOS on 2026-11-24 (Claude Code 2.1.332, Codex CLI 0.171.0, pi 1.5.0, OpenCode 2.3.2), each in a
 temporary configuration directory, from a copy of this repository served as a git remote on the machine itself
@@ -59,10 +61,11 @@ listed `git:github.com/PedValme/foreman` and answered `/foreman help`; Claude Co
 enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into its package cache as
 `foreman-gate`. Each harness's README has the details.
 
-| | Claude Code | Codex | pi | OpenCode |
+| | Claude Code | Codex | pi | OpenCode 2 |
 |---|---|---|---|---|
 | A rigged commit, push or pull request; an agent-run merge | refused | refused | refused | refused |
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
+| The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
 | Your commands, no model turn | `/foreman:status` | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
 | The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | no | no | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |

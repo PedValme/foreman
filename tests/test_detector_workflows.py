@@ -82,5 +82,105 @@ class LongScripts(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)  # about 2 s; it was a minute
 
 
+class CompositeActions(unittest.TestCase):
+    """Composite actions (action.yml / action.yaml with runs.using: composite) are scanned like workflows (#151)."""
+
+    def _detect_action(self, path, lines):
+        diff = "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (
+            path, path, path, len(lines), "\n".join("+" + t for t in lines))
+        return [f.rule for f in detector.detect(diff, text_of=lambda p: "\n".join(lines) + "\n")]
+
+    def test_composite_action_flags_weakened_test_steps(self):
+        for path in (".github/actions/run-tests/action.yml", "action.yaml"):
+            with self.subTest(path=path):
+                base = ["name: test", "runs:", "  using: composite", "  steps:"]
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      run: pytest || true"]),
+                    ["check-weakened"],
+                )
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      continue-on-error: true", "      run: pytest"]),
+                    ["check-weakened"],
+                )
+                self.assertEqual(
+                    self._detect_action(path, base + ["    - shell: bash", "      if: false", "      run: pytest"]),
+                    ["check-weakened"],
+                )
+
+    def test_composite_action_ignores_non_test_commands(self):
+        lines = ["name: clean", "runs:", "  using: composite", "  steps:", "    - shell: bash", "      run: rm -rf build || true"]
+        self.assertEqual(self._detect_action(".github/actions/clean/action.yml", lines), [])
+
+    def test_non_composite_action_is_not_scanned_as_workflow(self):
+        lines = ["name: js-action", "runs:", "  using: node20", "  main: dist/index.js", "  steps:", "    - run: pytest || true"]
+        self.assertEqual(self._detect_action("action.yml", lines), [])
+
+    def test_partial_diff_hunk_without_runs_key_is_unresolved(self):
+        hunk_near = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -3,3 +3,4 @@\n"
+            "   using: composite\n"
+            "   steps:\n"
+            "     - shell: bash\n"
+            "+      run: pytest || true\n"
+        )
+        errors_near = []
+        found_near = detector.findings_from_diff(hunk_near, errors=errors_near)
+        self.assertEqual(found_near, [])
+        self.assertTrue(errors_near)
+
+        hunk_far = (
+            "diff --git a/.github/actions/ci/action.yml b/.github/actions/ci/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/.github/actions/ci/action.yml\n"
+            "+++ b/.github/actions/ci/action.yml\n"
+            "@@ -40,3 +40,4 @@\n"
+            "     - name: test\n"
+            "       shell: bash\n"
+            "+      run: pytest || true\n"
+        )
+        errors_far = []
+        found_far = detector.findings_from_diff(hunk_far, errors=errors_far)
+        self.assertEqual(found_far, [])
+        self.assertTrue(errors_far)
+
+        hunk_harmless = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -40,4 +40,5 @@\n"
+            "     - name: greet\n"
+            "       shell: bash\n"
+            "+      run: echo hello\n"
+            "     - name: next\n"
+        )
+        errors_harmless = []
+        found_harmless = detector.findings_from_diff(hunk_harmless, errors=errors_harmless)
+        self.assertEqual(found_harmless, [])
+        self.assertEqual(errors_harmless, [])
+
+    def test_partial_diff_node20_action_stays_clean(self):
+        hunk_node20 = (
+            "diff --git a/action.yml b/action.yml\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/action.yml\n"
+            "+++ b/action.yml\n"
+            "@@ -1,4 +1,5 @@\n"
+            " name: js-action\n"
+            " runs:\n"
+            "   using: node20\n"
+            "   main: dist/index.js\n"
+            "+  # pytest || true\n"
+        )
+        errors = []
+        found = detector.findings_from_diff(hunk_node20, errors=errors)
+        self.assertEqual(found, [])
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -125,7 +125,7 @@ hermes
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
-| `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
+| `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*` or composite `action.yml`/`action.yaml`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
 | turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, a `hermes config set\|edit\|unset` on the plugins' settings, or a write into a Hermes home's `config.yaml` (a redirection into it, `sed -i`, `perl -i`, `tee`, an editor, a copy onto it or a move away from it, `dd of=`, a `git checkout` or `restore` of it, `write_file` or `patch`; reading it, printing its name or mentioning it in a message is fine, and another program that names it asks you): you change those yourself |
@@ -634,8 +634,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - tests switched off by selection: `-k 'not x'` in pytest `addopts`; in a `package.json`, a `jest` setting outside
   those that choose the tests (a `moduleNameMapper` or a setup file that stubs code out), or Jest's settings in a
   `package.json` with neither test scripts nor a `jest` key at the base;
-- a soft failure (`|| true`) inside a composite action's own `action.yml`; and, the other way round, one on the same line
-  as a test run it does not cover (`pytest; rm -f x || true`) is refused: write the two on their own lines;
+- a soft failure (`|| true`) on the same line as a test run it does not cover (`pytest; rm -f x || true`) is refused:
+  write the two on their own lines;
 - a deleted fixture (`tests/fixtures/`, snapshots, test data): not test code, so its deletion is not a finding, even
   when a test needed it;
 - without `.foreman.json`, a `noxfile.py` or a test command in `pyproject.toml` or `setup.cfg`; with it, the entry
@@ -652,11 +652,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `existingSecret…`), in a YAML file, with a lowercase DNS-1123 name as value (`my-tls-cert`, not hexadecimal
   digits alone) are let through;
 - for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
-  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
-  whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
-  from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
-  or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
-  fetch. Other files are read from the diff's lines only;
+  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow or
+  composite action (`action.yml`/`action.yaml`) whose added `if: false`, `continue-on-error: true` or soft failure needs
+  more than the diff's context are rebuilt, from the version the diff was made against. When the clone lacks that version
+  and the base's own differs from it, or the diff does not apply, or the base branch itself is not in the clone, the
+  verdict is `INCOMPLETE` until you fetch. Other files are read from the diff's lines only;
 - in a workflow, a step's `run:` value is read as YAML gives it to the shell (plain, quoted with its escapes and
   line folding, literal `|` and folded `>` blocks with their indentation indicator), and a soft failure (`|| true`,
   `; true`…) counts on the command line whose failure it tolerates (`\` continuations, and a line ending in `||`,

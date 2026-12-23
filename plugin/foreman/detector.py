@@ -163,6 +163,35 @@ COLLECTED_NAME = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go|rb|exs)|[^
 NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snapshots|testdata|__mocks__)/")
 # Lines that neutralise a check, in well-known places only.
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
+ACTION_MANIFEST = re.compile(r"(^|/)action\.ya?ml$", re.I)
+_RUNS_KEY = re.compile(r"""^(["']?)runs\1\s*:\s*(?:#.*)?$""")
+_USING_KEY = re.compile(r"""^\s+(["']?)using\1\s*:\s*(["']?)([\w-]+)\2\s*(?:#.*)?$""", re.I)
+
+
+def _is_composite_action(lines: list) -> Optional[bool]:
+    """``True`` when an ``action.yml``/``action.yaml`` declares ``runs.using: composite``, ``False`` when it
+    declares another ``runs.using`` or the whole file has no ``runs.using: composite``, and ``None`` when only
+    part of the file is visible and ``runs.using`` is not among the lines."""
+    in_runs = False
+    for raw in lines:
+        if raw == FILE_EDGE:
+            continue
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not raw[0].isspace():
+            in_runs = bool(_RUNS_KEY.match(raw))
+        elif in_runs:
+            m = _USING_KEY.match(raw)
+            if m:
+                return m.group(3).lower() == "composite"
+    if len(lines) >= 2 and lines[0] == FILE_EDGE and lines[-1] == FILE_EDGE:
+        return False
+    return None
+
+
+def _is_workflow_like(path: Optional[str]) -> bool:
+    return bool(path and (WORKFLOW.search(path) or ACTION_MANIFEST.search(path)))
 # A failing command made to succeed: `|| true`, `|| :`, `|| exit 0`, `|| echo …`, `; true`, `; exit 0`.
 WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
                            r"|\bcontinue-on-error:\s*true\b")
@@ -491,6 +520,18 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
         if verdict is None and on_unresolved is not None:
             on_unresolved()
         return bool(verdict)
+    if ACTION_MANIFEST.search(path):
+        composite = _is_composite_action(list(reversed(before)) + [text] + after)
+        if composite is True:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is None and on_unresolved is not None:
+                on_unresolved()
+            return bool(verdict)
+        if composite is None:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is not False and on_unresolved is not None:
+                on_unresolved()
+            return False
     if PYTEST_CONFIG.search(path):
         return any(TEST_PATH.search(v.strip("'\"")) or "test" in v.lower() for v in PYTEST_DROP.findall(text))
     if JS_TEST_CONFIG.search(path):
@@ -1629,7 +1670,7 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
-        if path and WORKFLOW.search(path):
+        if _is_workflow_like(path):
             # Every workflow line is read with the value, step or job it belongs to, which may reach further than
             # the diff's context shows: the whole file when it is known, else the whole hunk.
             if path not in texts:
