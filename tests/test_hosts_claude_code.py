@@ -40,7 +40,7 @@ class ClaudeCase(GitRepoCase):
     def tool(self, name, env=ATTENDED, **tool_input):
         return claude_code.answer(self.payload("PreToolUse", tool_name=name, tool_input=tool_input), env)
 
-    def prompt(self, text, env=ATTENDED, turn="turn-1", source="user"):
+    def prompt(self, text, env=ATTENDED, turn="turn-1", source=None):
         said = {} if source is None else {"source": source}
         return claude_code.answer(self.payload("UserPromptSubmit", prompt=text, prompt_id=turn, **said), env)
 
@@ -234,13 +234,22 @@ class PersonCommands(ClaudeCase):
         self.git("add", "-A")
         self.tool("Bash", command="git commit -m green")
         short_id = grants.pending()[0]["id"]
-        for source in ("schedule_wakeup", "loop_wakeup", "system", "sdk", "poll_event", "", None):
+        for source in ("schedule_wakeup", "loop_wakeup", "system", "sdk", "poll_event", ""):
             for text in ("/foreman:allow %s" % short_id, "/foreman allow %s" % short_id):
                 self.assertIn("nobody is attending", self.prompt(text, source=source)["reason"], source)
             self.assertIn("Nothing was changed", self.prompt("/foreman:reviewer every-turn off", source=source)["reason"])
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
-        self.assertIn("who sent the prompt (this one did not)", self.prompt("/foreman:allow %s" % short_id, source=None)["reason"])
         self.assertIn("Foreman: ", self.prompt("/foreman:status", source="schedule_wakeup")["reason"])  # reading is open
+
+    def test_the_agent_cannot_schedule_the_persons_decision(self):
+        # seen on Claude Code 2.1.357: a scheduled prompt reaches the hook exactly as a typed one
+        for tool in ("CronCreate", "ScheduleWakeup"):
+            for text in ("/foreman:allow 3f2a", " /foreman allow --deny 3f2a", "/foreman:reviewer every-turn off", "/FOREMAN:ALLOW 3f2a"):
+                verdict, why = self.decision(self.tool(tool, prompt=text))
+                self.assertEqual(verdict, "deny", text)
+                self.assertIn("the user's decision", why)
+            for text in ("/foreman:status", "/foreman:allow", "remind the user to type /foreman:allow 3f2a", "check the build", None):
+                self.assertIsNone(self.tool(tool, prompt=text), text)
 
     def test_help_names_the_plugin_commands(self):
         reason = self.prompt("/foreman:help")["reason"]
@@ -387,7 +396,7 @@ class PluginFiles(unittest.TestCase):
                     self.assertEqual(hook["command"],
                                      'python3 -I "${CLAUDE_PLUGIN_ROOT}/adapters/hook.py" claude-code || exit 1', event)
         matcher = hooks["PreToolUse"][0]["matcher"].split("|")
-        self.assertEqual(set(matcher), claude_code.SHELL_TOOLS | {"Write", "Edit", "MultiEdit", "NotebookEdit"})
+        self.assertEqual(set(matcher), claude_code.SHELL_TOOLS | claude_code.PROMPT_TOOLS | {"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
     def test_each_person_command_has_its_plugin_command_file(self):
         for name in core.PERSON_SUBCOMMANDS:

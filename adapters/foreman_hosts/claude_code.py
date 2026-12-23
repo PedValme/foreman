@@ -23,6 +23,7 @@ from . import core
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
+PROMPT_TOOLS = {"CronCreate", "ScheduleWakeup"}  # they store a prompt that Claude Code later sends as if typed
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}  # Monitor runs a `command` too (one that follows a socket has none)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the installed plugin
 
@@ -99,14 +100,16 @@ def _effort(data: dict) -> str:
     return level if level in EFFORTS else ""
 
 
-UNNAMED_SOURCE = "an interactive session where Claude Code tells Foreman who sent the prompt (this one did not)"
-
-
-def _typed(data: dict) -> bool:
-    """Whether a person typed this prompt. Claude Code runs UserPromptSubmit too for prompts nobody typed: a task the
-    agent scheduled, a wakeup, another agent's message. Its ``source`` tells them apart; without it Foreman cannot,
-    so nobody counts as attending (docs/rules.md, rule 24)."""
-    return data.get("hook_event_name") != "UserPromptSubmit" or data.get("source") == "user"
+def _schedules_a_decision(prompt) -> Optional[dict]:
+    """The agent stores a prompt that would come back as the person's own `/foreman:allow <id>`. Claude Code runs
+    UserPromptSubmit for a scheduled prompt exactly as for a typed one (seen on 2.1.357: an attended session, and no
+    ``source`` in either), so it is refused here, when the agent stores it (docs/rules.md, rule 24)."""
+    m = core._PERSON_COMMAND.match(prompt) if isinstance(prompt, str) else None
+    words = (m.group(1) or "").split() if m else []
+    if len(words) < 2 or words[0].lower() not in ("allow", "reviewer"):
+        return None
+    return {"action": core.BLOCK, "message": "Foreman blocked this call: `/foreman:%s` is the user's decision, typed by "
+                                             "them and never scheduled. Ask them instead." % words[0].lower()}
 
 
 def _short(text: str, limit: int = 300) -> str:
@@ -175,9 +178,7 @@ def host(env=None, data=None) -> core.Host:
         cli=CLI, switches_off=lambda command, cwd="": _switches_off(command, homes, cwd),
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         # Claude Code sets it for its hooks: "1" in an interactive session, "0" with -p or the SDK.
-        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" and _typed(data),
-        attended_where=UNNAMED_SOURCE if data.get("hook_event_name") == "UserPromptSubmit"
-        and "source" not in data else "",
+        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" and data.get("source", "user") == "user",
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/claude-code/hooks.json)
     )
@@ -193,6 +194,8 @@ def _pre_tool(h: core.Host, data: dict) -> Optional[dict]:
     if not isinstance(args, dict):
         return None
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("prompt_id"))
+    if tool in PROMPT_TOOLS:
+        return _schedules_a_decision(args.get("prompt"))
     if tool in SHELL_TOOLS:
         return core.pre_shell(h, args.get("command"), cwd, session, turn)
     if tool == "Write":
