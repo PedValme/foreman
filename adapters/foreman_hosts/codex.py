@@ -519,7 +519,7 @@ def _reject(h: core.Host, rest: str, cwd: str, session: str) -> str:
         return NOT_CONFIRMED
     done = panel.answer(h, dict(where, event="act", action="reject", note=note, close=close, repo=form["path"],
                                 head=form["head"], digest=form["digest"]))
-    return typed_words(done.get("reply") or done["refused"])
+    return done.get("reply") or done["refused"]  # it quotes the comment: as posted, word for word
 
 
 def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:

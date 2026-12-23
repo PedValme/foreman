@@ -98,7 +98,9 @@ choose in `/statusline`, **Foreman: what waits for you**. It replaces Codex's ow
 Seen on Codex CLI 0.180.0 with the plugin installed in a temporary `CODEX_HOME` and a stand-in for the model: the board, an
 exception allowed in the dialog, a push Foreman could not read asked about and refused, and the status line. The dialog itself:
 drawn with approvals on request and with `approvals_reviewer = "auto_review"`, declined by Codex with `-a never` and with full
-access, cancelled by `codex exec`. Tested, not seen: merge, reject and the change of reviewer; the desktop app.
+access, cancelled by `codex exec`. And on throwaway pull requests of the demo repository, a merge (reviewed by `gpt-6-luna`, asked with
+its commit, merged by squash) and a rejection with a note that closed the pull request. Tested, not seen: the change of
+reviewer; the desktop app.
 
 The review at the end of every turn is off unless you turn it on, with `foreman reviewer every-turn on` (or in Foreman's
 `config.json`, `{"each_turn": {"codex": true}}`; `foreman reviewer` shows whether it is on): then a turn that changed code
