@@ -40,8 +40,9 @@ class ClaudeCase(GitRepoCase):
     def tool(self, name, env=ATTENDED, **tool_input):
         return claude_code.answer(self.payload("PreToolUse", tool_name=name, tool_input=tool_input), env)
 
-    def prompt(self, text, env=ATTENDED, turn="turn-1"):
-        return claude_code.answer(self.payload("UserPromptSubmit", prompt=text, prompt_id=turn), env)
+    def prompt(self, text, env=ATTENDED, turn="turn-1", source="user"):
+        said = {} if source is None else {"source": source}
+        return claude_code.answer(self.payload("UserPromptSubmit", prompt=text, prompt_id=turn, **said), env)
 
     def stop(self, turn="turn-1"):
         return claude_code.answer(self.payload("Stop", stop_hook_active=False, prompt_id=turn), ATTENDED)
@@ -96,6 +97,14 @@ class PreToolUse(ClaudeCase):
                         "npx @anthropic-ai/claude-code plugin disable foreman", "bunx claude plugin disable foreman",
                         "npm exec -- claude plugins uninstall foreman"):
             self.assertEqual(self.decision(self.tool("Bash", command=command))[0], "deny", command)
+
+    def test_the_agent_cannot_turn_every_plugin_off(self):
+        for command in ("claude plugin disable --all", "claude plugins disable -a", "claude plugin disable -s user --all",
+                        "cd /tmp && npx @anthropic-ai/claude-code plugin disable --all --json"):
+            self.assertEqual(self.decision(self.tool("Bash", command=command))[0], "deny", command)
+        for command in ("claude plugin disable another-plugin", "claude plugin list --all",
+                        "git commit --allow-empty -m 'claude plugin disable --all'"):
+            self.assertIsNone(self.tool("Bash", command=command), command)
 
     def test_the_agent_cannot_remove_the_foreman_gate_marketplace_or_its_plugin(self):
         # Removing the marketplace uninstalls its plugins (seen on Claude Code 2.1.332).
@@ -217,6 +226,21 @@ class PersonCommands(ClaudeCase):
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
         self.assertIn("allowed %s" % short_id, self.prompt("/foreman:allow %s" % short_id)["reason"])
         self.assertIsNone(self.tool("Bash", command="git commit -m green"))
+
+    def test_a_prompt_nobody_typed_allows_nothing(self):
+        # Claude Code runs the hook too for a task the agent scheduled or another agent's message, in the same
+        # interactive session
+        self.write("tests/test_cart.py", MARKED)
+        self.git("add", "-A")
+        self.tool("Bash", command="git commit -m green")
+        short_id = grants.pending()[0]["id"]
+        for source in ("schedule_wakeup", "loop_wakeup", "system", "sdk", "poll_event", "", None):
+            for text in ("/foreman:allow %s" % short_id, "/foreman allow %s" % short_id):
+                self.assertIn("nobody is attending", self.prompt(text, source=source)["reason"], source)
+            self.assertIn("Nothing was changed", self.prompt("/foreman:reviewer every-turn off", source=source)["reason"])
+        self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
+        self.assertIn("update Claude Code", self.prompt("/foreman:allow %s" % short_id, source=None)["reason"])
+        self.assertIn("Foreman: ", self.prompt("/foreman:status", source="schedule_wakeup")["reason"])  # reading is open
 
     def test_help_names_the_plugin_commands(self):
         reason = self.prompt("/foreman:help")["reason"]

@@ -246,6 +246,9 @@ Limits to know:
   `CLAUDE_CONFIG_DIR` given as an absolute path, its entry point run by hand), which stops
   the plain attempt, not a disguised one. "A person is at the session" tells an interactive session from `-p` and no
   more: it is that guard, not the session being interactive, that keeps the agent's shell from `allow`.
+- **What needs you counts only for a prompt you typed.** Claude Code runs the same hook for a task the agent scheduled
+  or another agent's message, and says so in the prompt's `source`; for those, and where Claude Code does not name the
+  source, `allow` and a change of reviewer do nothing.
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Claude Code shows the error and goes on without the gate. When the hook runs and
   cannot inspect a commit, push or pull request, the call goes to you instead.

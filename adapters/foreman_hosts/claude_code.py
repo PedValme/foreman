@@ -29,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # `claude plugin disable foreman`, and `claude plugin marketplace remove foreman-gate`, which uninstalls the
 # marketplace's plugins with it (seen on Claude Code 2.1.332).
 _PLUGIN_OFF = re.compile(r"(?i)\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b")
+_ALL_OFF = re.compile(r"(?i)\bplugins?\s+disable\b.*\s(?:--all|-a)(?!\S)")  # every plugin, so this one too
 _FOREMAN = re.compile(r"(?i)\bforeman\b")
 _SETTINGS = re.compile(r"(?i)\.claude[/\\](?:managed-)?settings(?:\.local)?\.json")
 _PLUGINS_DIR = re.compile(r"(?i)\.claude[/\\]plugins\b")
@@ -48,7 +49,7 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
         return _is_config(path) or any(h.is_file(path) for h in homes)
     for prog, words in core.programs(command):
         text = " ".join(words)
-        if prog in CLI and _PLUGIN_OFF.search(text) and _FOREMAN.search(text):
+        if prog in CLI and (_PLUGIN_OFF.search(text) and _FOREMAN.search(text) or _ALL_OFF.search(text)):
             return True
         # git that records a path or a message edits no settings
         if core.git_records(words, command, cwd, settings) if prog == "git" else core.only_reads(prog, words):
@@ -96,6 +97,17 @@ def _effort(data: dict) -> str:
     effort = data.get("effort") if isinstance(data, dict) else None
     level = effort.get("level") if isinstance(effort, dict) else None
     return level if level in EFFORTS else ""
+
+
+UNNAMED_SOURCE = ("an interactive session of a Claude Code that tells Foreman who sent the prompt (this one did not: "
+                  "update Claude Code)")
+
+
+def _typed(data: dict) -> bool:
+    """Whether a person typed this prompt. Claude Code runs UserPromptSubmit too for prompts nobody typed: a task the
+    agent scheduled, a wakeup, another agent's message. Its ``source`` tells them apart; without it Foreman cannot,
+    so nobody counts as attending (docs/rules.md, rule 24)."""
+    return data.get("hook_event_name") != "UserPromptSubmit" or data.get("source") == "user"
 
 
 def _short(text: str, limit: int = 300) -> str:
@@ -164,7 +176,9 @@ def host(env=None, data=None) -> core.Host:
         cli=CLI, switches_off=lambda command, cwd="": _switches_off(command, homes, cwd),
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         # Claude Code sets it for its hooks: "1" in an interactive session, "0" with -p or the SDK.
-        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1",
+        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" and _typed(data),
+        attended_where=UNNAMED_SOURCE if data.get("hook_event_name") == "UserPromptSubmit"
+        and "source" not in data else "",
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/claude-code/hooks.json)
     )
