@@ -249,9 +249,10 @@ Limits to know:
   `CLAUDE_CONFIG_DIR` given as an absolute path, its entry point run by hand), which stops
   the plain attempt, not a disguised one. "A person is at the session" tells an interactive session from `-p` and no
   more: it is that guard, not the session being interactive, that keeps the agent's shell from `allow`.
-- **A scheduled prompt looks like yours.** Claude Code sends a prompt the agent scheduled as it sends one you typed (seen on
-  2.1.357), so Foreman refuses the agent's `CronCreate` or `ScheduleWakeup` whose prompt is `/foreman:allow <id>` or a change
-  of reviewer. Where Claude Code does say who sent a prompt (`source`), only yours counts.
+- **A scheduled prompt looks like yours.** Claude Code sends a prompt the agent scheduled as it sends one you typed (seen
+  on 2.1.357 with `CronCreate`), so Foreman refuses the agent's `CronCreate` or `ScheduleWakeup` whose prompt is
+  `/foreman:allow <id>` or a change of reviewer. Where Claude Code does say who sent a prompt (`source`), only yours
+  counts.
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Claude Code shows the error and goes on without the gate. When the hook runs and
   cannot inspect a commit, push or pull request, the call goes to you instead.

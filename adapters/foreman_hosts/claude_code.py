@@ -8,8 +8,9 @@ Claude Code runs a command hook with one JSON object on standard input and reads
   ``-p``, Claude Code refuses it).
 - ``Stop``: ``{"decision": "block", "reason": …}`` keeps the agent working with the reason as its next instruction.
 - ``UserPromptSubmit``: ``{"decision": "block", "reason": …}`` shows the reason to the person and no model turn
-  happens. Only the person's typing fires it, so it is where Foreman's commands live: the plugin's
-  ``/foreman:status``, ``/foreman:allow`` and ``/foreman:help`` are answered here before they reach the model.
+  happens. It is where Foreman's commands live: the plugin's ``/foreman:status``, ``/foreman:allow`` and
+  ``/foreman:help`` are answered here before they reach the model. A prompt the agent schedules fires it too, which
+  ``_schedules_a_decision`` is for.
 """
 from __future__ import annotations
 
@@ -102,8 +103,9 @@ def _effort(data: dict) -> str:
 
 def _schedules_a_decision(prompt) -> Optional[dict]:
     """The agent stores a prompt that would come back as the person's own `/foreman:allow <id>`. Claude Code runs
-    UserPromptSubmit for a scheduled prompt exactly as for a typed one (seen on 2.1.357: an attended session, and no
-    ``source`` in either), so it is refused here, when the agent stores it (docs/rules.md, rule 24)."""
+    UserPromptSubmit for a scheduled prompt exactly as for a typed one (seen on 2.1.357 with ``CronCreate``: an
+    attended session, and no ``source`` in either), so it is refused here, when the agent stores it (docs/rules.md,
+    rule 24)."""
     m = core._PERSON_COMMAND.match(prompt) if isinstance(prompt, str) else None
     words = (m.group(1) or "").split() if m else []
     if len(words) < 2 or words[0].lower() not in ("allow", "reviewer"):
