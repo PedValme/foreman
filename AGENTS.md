@@ -45,8 +45,8 @@ controls: a change to them gets a second reviewer before it merges.
   `finish.py`'s messages is checked against the adapters' tests.
 - `hermes plugins install --ref` needs the full 40-character commit. With a gateway running, a slash command runs
   inside the gateway process, whose directory is the Hermes home, not the user's.
-- Claude Code's prompt rejects a `/foreman` that is not a real command before any hook sees it, so the person's
-  commands there are plugin commands (`/foreman:status`). Outside Hermes Foreman's state is `~/.foreman`: remove
+- Claude Code's prompt rejects a slash command that does not exist before any hook sees it: `/foreman` is the panel's
+  (a mod's command) and `/foreman:status` the plugin's, which works with mods off. Outside Hermes Foreman's state is `~/.foreman`: remove
   what a manual test leaves there.
 - The real-panel test (`test_desktop_panel_sequences`) is skipped where Hermes's `node_modules` is not flat (every
   pnpm install): set `FOREMAN_NODE_MODULES` to a folder that links `react`, `react-dom`, `scheduler` and `jsdom`.

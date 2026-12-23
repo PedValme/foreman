@@ -109,10 +109,12 @@ def _schedules_a_decision(prompt) -> Optional[dict]:
     rule 24)."""
     m = core._PERSON_COMMAND.match(prompt) if isinstance(prompt, str) else None
     words = (m.group(1) or "").split() if m else []
-    if len(words) < 2 or words[0].lower() not in ("allow", "reviewer"):
+    name = words[0].lower() if words else ""
+    if name not in core.BOARD_WRITES and (len(words) < 2 or name not in ("allow", "reviewer")):
         return None
-    return {"action": core.BLOCK, "message": "Foreman blocked this call: `/foreman:%s` is the user's decision, typed by "
-                                             "them and never scheduled. Ask them instead." % words[0].lower()}
+    return {"action": core.BLOCK, "message": "Foreman blocked this call: `%s` is the user's decision, typed by them and "
+                                             "never scheduled. Ask them instead."
+                                             % (("/foreman " if name in core.BOARD_WRITES else "/foreman:") + name)}
 
 
 def _short(text: str, limit: int = 300) -> str:
@@ -183,6 +185,7 @@ def host(env=None, data=None) -> core.Host:
         # Claude Code sets it for its hooks: "1" in an interactive session, "0" with -p or the SDK.
         attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" and data.get("source", "user") == "user",
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session,
+        writes_elsewhere=True,  # its panel's `/foreman merge` and `reject` (``panel_host``)
         turn_review=True,  # the Stop hook waits ten minutes (adapters/claude-code/hooks.json)
     )
     return h
@@ -259,7 +262,8 @@ def panel_host(request: dict, env=None) -> core.Host:
     """The same harness for what its mod sends (``adapters/claude-code/panel``): the board, merge and reject too, because
     a mod can ask the person, and Claude Code tells it whether a command was typed (``origin.kind``), which it does not
     tell a hook. ``attended`` is the mod's own word: a press in the panel, or a command the person typed."""
-    return dataclasses.replace(host(env, {}), person=lambda sub: "/foreman " + sub, attended=lambda: neutral.attended(request),
+    said = {"session_id": _text(request.get("session"))}  # the session's effort is what its hooks noted under its id
+    return dataclasses.replace(host(env, said), person=lambda sub: "/foreman " + sub, attended=lambda: neutral.attended(request),
                                board=core.BOARD_READS + core.BOARD_WRITES)
 
 

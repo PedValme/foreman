@@ -15,6 +15,13 @@ from foreman_hosts import claude_code
 MARKED = "import pytest\n\n\n@pytest.mark." + "skip  # " + MARKER + " flaky\ndef test_total():\n    assert True\n"
 
 
+def read_rejection():
+    """The fields of a rejection, which only GitHub's answer fills: as ``read._rejection`` returns them."""
+    with open(os.path.join(ROOT, "plugin", "foreman", "read.py"), encoding="utf-8") as fh:
+        body = fh.read().split("def _rejection(")[1].split("\n\n\n")[0]
+    return {"problem"} | set(re.findall(r'"(\w+)": ', body.split("return {")[1]))
+
+
 class Panel(GitRepoCase):
     def setUp(self):
         super().setUp()
@@ -92,7 +99,7 @@ class Panel(GitRepoCase):
         with mock.patch.object(pipeline, "snapshot", return_value={"items": [item]}), mock.patch.object(pipeline, "line", return_value=""):
             row = self.ask(event="view", what="waiting")["changes"][0]
         for name, given in (("Waiting", waiting), ("Allow", waiting["allows"][0]), ("WaitingChange", row), ("Change", change),
-                            ("Repository", repository), ("Reason", repository["branch"]["reasons"][0])):
+                            ("Repository", repository), ("Rejection", {k: 1 for k in read_rejection()}), ("Reason", repository["branch"]["reasons"][0])):
             self.assertTrue(self.fields(name), name)
             self.assertLessEqual(self.fields(name), set(given), name)
 
@@ -109,6 +116,22 @@ class Panel(GitRepoCase):
         self.assertIn("/foreman merge", said)
         self.assertNotIn("/foreman:merge", said)
         self.assertNotIn("Hermes", said)
+
+    def test_the_agent_cannot_type_or_schedule_a_merge(self):
+        def tool(name, **given):
+            out = claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": name, "session_id": "s1", "cwd": self.root,
+                                      "tool_input": given}, {})
+            return out and out["hookSpecificOutput"]["permissionDecision"]
+        for text in ("/foreman merge 7 --yes", "/foreman reject 7 no", "/foreman merge"):
+            self.assertEqual(tool("Bash", command='claude "%s"' % text), "deny", text)
+            self.assertEqual(tool("CronCreate", prompt=text), "deny", text)
+        for text in ("/foreman verdict 7", "tell the user to type /foreman merge 7"):
+            self.assertIsNone(tool("CronCreate", prompt=text), text)
+
+    def test_the_review_knows_the_sessions_effort(self):
+        claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s1", "cwd": self.root,
+                            "effort": {"level": "medium"}, "tool_input": {"command": "ls"}}, {})
+        self.assertIn("one level above", self.ask(event="command", args="reviewer")["reply"])
 
     def test_the_agent_cannot_run_it_by_hand(self):
         command = "echo '{\"event\": \"act\", \"attended\": true}' | python3 %s claude-code" % os.path.join(ROOT, "adapters", "hook.py")

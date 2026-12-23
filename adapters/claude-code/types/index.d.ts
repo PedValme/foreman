@@ -1,6 +1,6 @@
 /** What Foreman's panel keeps for the session (`$.state`), as `adapters/foreman_hosts/panel.py` answers it. */
 export type Station = { name: string; status: string | null; detail?: string }
-export type Line = { stage: string; text: string; stages?: Station[]; events?: { at: string; text: string }[] | null } | null
+export type Line = { stage: string; text: string; stages?: Station[]; stale: boolean | null } | null
 export type Reason = { label: string; file: string | null; line: number | null; message: string; fix: string | null }
 export type Finding = { severity: string; file: string; line: number | null; title: string; why: string }
 export type PullRequest = { number: number; title: string; branch: string; line: Line; draft: boolean; mergeable: string; ci: string }
@@ -42,6 +42,7 @@ export type Rejection = {
   head: string
   digest: string
   before: string
+  note_heading: string
   after: string
   needs_note: boolean
   path: string
@@ -66,6 +67,7 @@ declare module 'claude-code' {
       rejection: Shaped<Rejection | null>
       jobs: Shaped<Job[]>
       said: Shaped<Said>
+      trouble: Shaped<Record<string, string>>
       note: string
       isClosing: boolean
       isOpen: boolean

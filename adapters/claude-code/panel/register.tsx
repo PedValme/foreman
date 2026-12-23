@@ -25,6 +25,8 @@ const change = atom({ plugin: 'foreman', key: 'change' } as const, null, { shape
 const rejection = atom({ plugin: 'foreman', key: 'rejection' } as const, null, { shape: 'rejection-1' })
 const jobs = atom({ plugin: 'foreman', key: 'jobs' } as const, [], { shape: 'jobs-1' })
 const said = atom({ plugin: 'foreman', key: 'said' } as const, null, { shape: 'said-1' })
+// why a view could not be read, by view: apart from `said`, so that a refresh never hides what an action answered
+const trouble = atom({ plugin: 'foreman', key: 'trouble' } as const, {}, { shape: 'trouble-1' })
 const note = atom({ plugin: 'foreman', key: 'note' } as const, '')
 const isClosing = atom({ plugin: 'foreman', key: 'isClosing' } as const, false)
 const isOpen = atom({ plugin: 'foreman', key: 'isOpen' } as const, false)
@@ -61,11 +63,13 @@ async function look($: EngineInterface, request: { what: string } & Record<strin
   // an answer to something else has none of the lists a screen draws
   const isMine = (answer as { what?: unknown }).what === request.what
   const problem = problemOf(answer) ?? (isMine ? undefined : 'Foreman gave no answer.')
-  if (problem !== undefined) {
-    await tell($, problem, true)
-    return undefined
-  }
-  return answer
+  await update($, trouble, all => ({ ...all, [request.what]: problem ?? '' }))
+  return problem === undefined ? answer : undefined
+}
+
+/** Whether the person is still on the screen an answer was asked for: a late one must not replace another change's. */
+async function isStill($: EngineInterface, asked: Screen): Promise<boolean> {
+  return JSON.stringify(await read($, screen)) === JSON.stringify(asked)
 }
 
 function count(w: Waiting | null): number {
@@ -98,9 +102,10 @@ async function refresh($: EngineInterface, fresh = false) {
 
 async function openChange($: EngineInterface, to: { number?: number; branch?: string; repo: string }) {
   await update($, change, () => null)
-  await update($, screen, (): Screen => ({ at: 'change', ...to }))
+  const asked: Screen = { at: 'change', ...to }
+  await update($, screen, () => asked)
   const answer = await look($, { what: 'change', ...to })
-  if (answer !== undefined) {
+  if (answer !== undefined && (await isStill($, asked))) {
     await update($, change, () => answer as unknown as Change)
   }
 }
@@ -109,47 +114,69 @@ async function openReject($: EngineInterface, number: number, repo: string) {
   await update($, rejection, () => null)
   await update($, note, () => '')
   await update($, isClosing, () => false)
-  await update($, screen, (): Screen => ({ at: 'reject', number, repo }))
+  const asked: Screen = { at: 'reject', number, repo }
+  await update($, screen, () => asked)
   const answer = await look($, { what: 'rejection', number, repo })
-  if (answer !== undefined) {
+  if (answer !== undefined && (await isStill($, asked))) {
     await update($, rejection, () => answer as unknown as Rejection)
   }
 }
 
-/** Runs one thing the person asked for, in view from its start to its result (docs/rules.md, rule 28). */
-async function work($: EngineInterface, label: string, request: Record<string, unknown>): Promise<Answer> {
+/** Runs one thing the person asked for, in view from its start to its result (docs/rules.md, rule 28). One at a time: a
+ * second press before the buttons are drawn away does nothing, and answers undefined. */
+async function work($: EngineInterface, label: string, request: Record<string, unknown>): Promise<Answer | undefined> {
   const since = await $.clock.now()
   const job: Job = { id: since, label, since }
-  await update($, said, () => null)
+  let isMine = false
   await update($, tick, () => since)
-  await update($, jobs, list => [...list, job])
+  await update($, jobs, list => {
+    isMine = list.length === 0
+    return isMine ? [job] : list
+  })
+  if (!isMine) {
+    return undefined
+  }
+  await update($, said, () => null)
   const answer = await ask($, { attended: true, ...request }, ACT_MS)
   await update($, jobs, list => list.filter(j => j.id !== job.id))
   return answer
 }
 
-async function finish($: EngineInterface, label: string, answer: Answer) {
+/** The result, in the panel until it is read. A refusal is an answer too, so the toast claims nothing of its own. */
+async function finish($: EngineInterface, label: string, answer: Answer, from: Screen, unknown = '') {
   const problem = problemOf(answer)
-  await tell($, problem ?? answer.reply ?? '', problem !== undefined)
-  await update($, screen, () => HOME)
-  $.ui.toast(problem === undefined ? `${label}: done` : `${label}: not done`)
+  await tell($, problem === undefined ? (answer.reply ?? '') : `${problem}${unknown}`, problem !== undefined)
+  if (await isStill($, from)) {
+    await update($, screen, () => HOME) // not from another screen, where the person may be writing a note
+  }
+  $.ui.toast(problem === undefined ? `${label}: Foreman answered, see its panel` : `${label}: could not run`)
   await refresh($, true)
 }
 
 /** A `/foreman` command from a button. A merge answers with its question, which becomes the card to confirm. */
 async function run($: EngineInterface, label: string, args: string, answer?: { id: string; value: string }) {
+  const from = await read($, screen)
   const got = await work($, label, { event: 'command', args, ...(answer === undefined ? {} : { answer }) })
+  if (got === undefined) {
+    return
+  }
   const question = got.question
   if (question !== undefined) {
     await update($, screen, (): Screen => ({ at: 'ask', args, question }))
     await showPane($)
     return
   }
-  await finish($, label, got)
+  // stopped at the time limit, or lost: gh may have merged before that
+  const unknown = args.startsWith('merge') ? ' It is not known whether it merged: open the change to see.' : ''
+  await finish($, label, got, from, unknown)
 }
 
 async function act($: EngineInterface, label: string, request: Record<string, unknown>) {
-  await finish($, label, await work($, label, { event: 'act', ...request }))
+  const from = await read($, screen)
+  const got = await work($, label, { event: 'act', ...request })
+  if (got !== undefined) {
+    await finish($, label, got, from, request.action === 'reject' ? ' It is not known whether it was posted: look at the pull request.' : '')
+  }
 }
 
 /** `repo` as a command takes it: a path in quotes, so one with spaces stays one word. */
@@ -168,7 +195,9 @@ async function openReviewer($: EngineInterface) {
 
 async function setReviewer($: EngineInterface, args: string) {
   const answer = await work($, 'Reviewer', { event: 'command', args: `reviewer ${args}` })
-  await update($, reviewer, () => problemOf(answer) ?? answer.reply ?? '')
+  if (answer !== undefined) {
+    await update($, reviewer, () => problemOf(answer) ?? answer.reply ?? '')
+  }
 }
 
 const MARK: Record<string, [string, string]> = {
@@ -186,7 +215,9 @@ const MARK: Record<string, [string, string]> = {
 const place = (file: string | null, line: number | null) => (file === null ? '' : line === null ? file : `${file}:${line}`)
 
 export const register: Register = (hook, options) => {
+  let isPersonHere = false
   hook('session.start', async ($, e, next) => {
+    isPersonHere = e.isInteractive
     // the seconds of what is running: nothing is written, so nothing is drawn again, while nothing runs
     $.clock.every(1000, async () => {
       if ((await read($, jobs)).length > 0) {
@@ -223,7 +254,14 @@ export const register: Register = (hook, options) => {
     }
     // Only what Claude Code says the person typed may decide: a scheduled or relayed command finds nobody attending.
     const attended = e.origin.kind === 'composer'
-    const answer = await ask($, { event: 'command', args, attended }, ACT_MS)
+    // what may take minutes or writes is in the panel from its start, and never beside another
+    const isLong = /^(review|merge|reject)\b/.test(args)
+    const answer = isLong
+      ? await work($, `/foreman ${args}`, { event: 'command', args, attended })
+      : await ask($, { event: 'command', args, attended }, ACT_MS)
+    if (answer === undefined) {
+      return { text: 'Foreman is still working on the last thing you asked: see its panel.', isTextDisplayOnly: true }
+    }
     const question = answer.question
     if (question !== undefined) {
       await update($, screen, (): Screen => ({ at: 'ask', args, question }))
@@ -247,6 +285,9 @@ export const register: Register = (hook, options) => {
 
   hook('turn.complete', async ($, e, next) => {
     const done = await next(e)
+    if (e.agentId !== undefined || !isPersonHere) {
+      return done // a subagent's turn, or a session with nobody to show it to
+    }
     const before = count(await read($, waiting))
     void (async () => {
       await lookWaiting($)
@@ -318,8 +359,17 @@ export const register: Register = (hook, options) => {
         {e.surface === 'terminal' && <Text dimColor>{rule}</Text>}
       </Box>
     )
-    const stations = (list: Station[] | undefined) =>
-      list === undefined ? null : (
+    const more = (n: number) => (n > SHOWN ? <Text dimColor>and {n - SHOWN} more: `/foreman` in the chat lists them all</Text> : null)
+    const failed = await read($, trouble)
+    const unread = (what: string, reading: string) => (
+      <Text dimColor={!failed[what]} color={failed[what] ? 'error' : undefined}>
+        {failed[what] || reading}
+      </Text>
+    )
+    const stations = (list: Station[] | undefined, isStale = false) =>
+      list === undefined ? null : isStale ? (
+        <Text dimColor>New commits since Foreman last looked at it.</Text>
+      ) : (
         <Box gap={2} flexWrap="wrap">
           {list.map(s => {
             const [mark, color] = MARK[s.status ?? ''] ?? ['○', undefined]
@@ -412,7 +462,7 @@ export const register: Register = (hook, options) => {
       const text = await read($, note)
       const closes = await read($, isClosing)
       if (r === null || r.problem !== null) {
-        return page(heading(`Reject #${at.number}`), <Text dimColor>{r?.problem ?? 'Reading the change…'}</Text>)
+        return page(heading(`Reject #${at.number}`), r?.problem ? <Text color="error">{r.problem}</Text> : unread('rejection', 'Reading the change…'))
       }
       const canPost = !isBusy && (!r.needs_note || text.trim() !== '')
       return page(
@@ -422,7 +472,11 @@ export const register: Register = (hook, options) => {
           {r.before.split('\n').map(l => (
             <Text>{l === '' ? ' ' : l}</Text>
           ))}
-          <Text dimColor>{text === '' ? '+ your note' : text}</Text>
+          {text === '' ? (
+            <Text dimColor>+ your note</Text>
+          ) : (
+            [...r.note_heading.split('\n'), ...text.split('\n')].map(l => <Text>{l === '' ? ' ' : l}</Text>)
+          )}
           {r.after.split('\n').map(l => (
             <Text>{l === '' ? ' ' : l}</Text>
           ))}
@@ -469,7 +523,7 @@ export const register: Register = (hook, options) => {
       const c = await read($, change)
       const title = at.number === undefined ? (at.branch ?? 'This branch') : `#${at.number}`
       if (c === null || c.problem !== null) {
-        return page(heading(title), <Text dimColor>{c?.problem ?? 'Reading the change…'}</Text>)
+        return page(heading(title), c?.problem ? <Text color="error">{c.problem}</Text> : unread('change', 'Reading the change…'))
       }
       const target = c.number === null ? c.branch : String(c.number)
       return page(
@@ -478,9 +532,10 @@ export const register: Register = (hook, options) => {
           {c.slug} · {c.branch}
           {c.base === null ? '' : ` → ${c.base}`}
         </Text>,
-        stations(c.line?.stages),
+        stations(c.line?.stages, c.line?.stale === true),
         section(c.verdict ?? 'NO VERDICT', c.reasons.length === 0 ? undefined : c.reasons.length),
         ...reasons(c.reasons),
+        more(c.reasons.length),
         c.review === null ? null : section(`REVIEW: ${c.review.verdict}${c.review.stale === true ? ' (of an earlier version)' : ''}`),
         ...(c.review?.findings ?? []).slice(0, SHOWN).map(f => (
           <Box flexDirection="column">
@@ -490,6 +545,7 @@ export const register: Register = (hook, options) => {
             <Text dimColor>{f.why}</Text>
           </Box>
         )),
+        more(c.review?.findings.length ?? 0),
         c.ci === null ? null : <Text dimColor>CI: {c.ci} (shown, never decides)</Text>,
         c.closes.length === 0 ? null : <Text dimColor>Closes {c.closes.join(', ')}</Text>,
         c.waits.length === 0 ? null : section('BEFORE IT CAN MERGE'),
@@ -521,7 +577,7 @@ export const register: Register = (hook, options) => {
     return page(
       heading('Foreman', true),
       repo === null || repo.problem !== null ? (
-        <Text dimColor>{repo?.problem ?? 'Reading the repository…'}</Text>
+        repo?.problem ? <Text dimColor>{repo.problem}</Text> : unread('repository', 'Reading the repository…')
       ) : (
         <Box flexDirection="column">
           <Text>
@@ -531,13 +587,13 @@ export const register: Register = (hook, options) => {
             </Text>
           </Text>
           <Box gap={2} flexWrap="wrap">
-            <Button key="branch" label="this branch" onPress={() => openChange($, { repo: repo.path, branch: repo.branch.name })} />
+            <Button key="branch" label="this branch" onPress={() => openChange($, { repo: repo.path })} />
             <Button key="refresh" label="refresh" onPress={() => refresh($, true)} />
           </Box>
         </Box>
       ),
-      section('WAITING FOR YOU', count(w)),
-      count(w) === 0 ? <Text dimColor>Nothing waits for you.</Text> : null,
+      section('WAITING FOR YOU', w === null ? undefined : count(w)),
+      w === null || failed.waiting ? unread('waiting', 'Reading…') : count(w) === 0 ? <Text dimColor>Nothing waits for you.</Text> : null,
       ...(w?.changes ?? []).slice(0, SHOWN).map((c, i) => (
         <Box flexDirection="column" borderStyle="round" borderColor={i === 0 ? 'suggestion' : 'promptBorder'} paddingX={1}>
           <Text>
@@ -550,7 +606,7 @@ export const register: Register = (hook, options) => {
           <Box gap={2} flexWrap="wrap">
             {!isBusy && c.number !== null && (
               <Button
-                key={`merge-${i}`}
+                key={`merge:${c.path}#${c.number}`}
                 label="merge"
                 hotkey={i === 0 ? 'm' : undefined}
                 variant={i === 0 ? 'primary' : 'secondary'}
@@ -559,21 +615,21 @@ export const register: Register = (hook, options) => {
             )}
             {!isBusy && c.number !== null && (
               <Button
-                key={`reject-${i}`}
+                key={`reject:${c.path}#${c.number}`}
                 label="reject"
                 hotkey={i === 0 ? 'r' : undefined}
                 onPress={() => openReject($, c.number ?? 0, c.path)}
               />
             )}
             <Button
-              key={`open-${i}`}
+              key={`open:${c.path}#${c.number ?? c.branch}`}
               label="open"
               onPress={() => openChange($, { repo: c.path, ...(c.number === null ? { branch: c.branch } : { number: c.number }) })}
             />
           </Box>
         </Box>
       )),
-      ...(w?.allows ?? []).slice(0, SHOWN).map((a, i) => (
+      ...(w?.allows ?? []).slice(0, SHOWN).map(a => (
         <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={1}>
           <Text bold color="warning">
             An exception the agent asked for
@@ -587,22 +643,24 @@ export const register: Register = (hook, options) => {
           {!isBusy && (
             <Box gap={2} flexWrap="wrap">
               <Button
-                key={`allow-${i}`}
+                key={`allow:${a.path}#${a.id}`}
                 label="allow for 24 h"
                 onPress={() => act($, `Allow ${a.id}`, { action: 'allow', id: a.id, path: a.path })}
               />
-              <Button key={`deny-${i}`} label="do not allow" onPress={() => act($, `Not allow ${a.id}`, { action: 'deny', id: a.id, path: a.path })} />
+              <Button key={`deny:${a.path}#${a.id}`} label="do not allow" onPress={() => act($, `Not allow ${a.id}`, { action: 'deny', id: a.id, path: a.path })} />
             </Box>
           )}
         </Box>
       )),
+      more(Math.max(w?.changes.length ?? 0, w?.allows.length ?? 0)),
       others.length === 0 ? null : section('OTHER PULL REQUESTS', others.length),
       ...others.slice(0, SHOWN).map(p => (
         <Box flexDirection="column">
           <Button key={`pr-${p.number}`} plain label={`#${p.number} ${p.title}`} onPress={() => openChange($, { repo: repo?.path ?? '', number: p.number })} />
-          {stations(p.line?.stages)}
+          {stations(p.line?.stages, p.line?.stale === true)}
         </Box>
       )),
+      more(others.length),
       repo?.github ? <Text dimColor>GitHub: {repo.github}</Text> : null,
     )
   })
