@@ -99,8 +99,7 @@ def _effort(data: dict) -> str:
     return level if level in EFFORTS else ""
 
 
-UNNAMED_SOURCE = ("an interactive session of a Claude Code that tells Foreman who sent the prompt (this one did not: "
-                  "update Claude Code)")
+UNNAMED_SOURCE = "an interactive session where Claude Code tells Foreman who sent the prompt (this one did not)"
 
 
 def _typed(data: dict) -> bool:

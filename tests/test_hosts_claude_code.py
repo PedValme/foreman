@@ -239,7 +239,7 @@ class PersonCommands(ClaudeCase):
                 self.assertIn("nobody is attending", self.prompt(text, source=source)["reason"], source)
             self.assertIn("Nothing was changed", self.prompt("/foreman:reviewer every-turn off", source=source)["reason"])
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
-        self.assertIn("update Claude Code", self.prompt("/foreman:allow %s" % short_id, source=None)["reason"])
+        self.assertIn("who sent the prompt (this one did not)", self.prompt("/foreman:allow %s" % short_id, source=None)["reason"])
         self.assertIn("Foreman: ", self.prompt("/foreman:status", source="schedule_wakeup")["reason"])  # reading is open
 
     def test_help_names_the_plugin_commands(self):
