@@ -1,5 +1,6 @@
 {
   "description": "Foreman's gate: before a shell command or a write, when the person types a prompt, and before the agent finishes a turn.",
+  "modules": ["./panel/register.tsx"],
   "hooks": {
     "PreToolUse": [
       {

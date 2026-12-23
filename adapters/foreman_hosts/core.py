@@ -92,6 +92,8 @@ class Host:
     # The board's subcommands this harness answers (standin.py): "board", "verdict", "use"… () when it has none.
     # Only a harness whose own command mechanism runs Foreman's command with no model turn lists any.
     board: tuple = ()
+    # This harness has merge and reject in a part of its own (Claude Code's panel), though ``board`` here lists neither.
+    writes_elsewhere: bool = False
     # The harness's end-of-turn hook waits long enough for a review (minutes): only then can the person turn on
     # the review at the end of every turn. Where it does not, that review would be started and cut off each turn:
     # a session paid for and never read.
@@ -591,7 +593,7 @@ def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
         logger.warning("foreman: the host's switch-off check failed", exc_info=True)
     if _person_only(host, command):
         return {"action": BLOCK, "message": _PERSON_ONLY % host.person("allow <id>")}
-    if any(name in host.board for name in BOARD_WRITES) and _person_only(host, command, _WRITE_WORDS):
+    if (host.writes_elsewhere or any(name in host.board for name in BOARD_WRITES)) and _person_only(host, command, _WRITE_WORDS):
         return {"action": BLOCK, "message": _PERSON_WRITES % host.person("merge <pr>")}
     if host.fresh_session is not None and _person_only(host, command, _EACH_TURN_WORDS):
         return {"action": BLOCK, "message": _PERSON_WHEN % host.person("reviewer every-turn on|off")}

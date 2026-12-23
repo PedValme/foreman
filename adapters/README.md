@@ -17,7 +17,8 @@ understands. It adds no rule and loosens none (docs/rules.md, rules 22 to 26).
 | `foreman_hosts/reviewer.py` | The review outside Hermes: a fresh session of the harness, and who it is |
 | `foreman_hosts/standin.py` | The board outside Hermes: `plugin/foreman/board.py` on a stand-in for Hermes's context |
 | `foreman_hosts/pi.py`, `opencode.py` | The dialects of those two: their guards and their words |
-| `claude-code/` | Claude Code's hooks and commands, named by `.claude-plugin/plugin.json` at the repository root |
+| `foreman_hosts/panel.py` | What Claude Code's panel shows and does: the Hermes pane's own functions, one answer per run |
+| `claude-code/` | Claude Code's hooks, commands and panel (`panel/register.tsx`), named by `.claude-plugin/plugin.json` at the repository root |
 | `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
 | `pi/` | pi's extension (`foreman.ts`) and its [README](pi/README.md) |
 | `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`) and its [README](opencode/README.md) |
@@ -67,9 +68,9 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
-| Your commands, no model turn | `/foreman:status` | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
-| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | no | no | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
-| Merge and reject with reasons (`/foreman merge`, `reject`) | no | no | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
+| Your commands, no model turn | `/foreman status` (`/foreman:status` where mods are off) | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
+| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | no | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
+| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | no | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
 | Allowing a marked finding | typed in an interactive session | not available yet | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
 | When Foreman must ask you | the permission prompt | refused with the reason | pi's dialog | the permission prompt |
 | With nobody attending | refused | refused | refused | refused |
@@ -91,7 +92,7 @@ has OpenCode's TUI through Foreman's TUI part (`opencode/tui.ts`); OpenCode's se
 command prints the list and what to type. Seen on pi 1.5.0 in real sessions: without a model turn (`pi -p
 "/foreman"`, `verdict`, `pipeline`, `use`), on a repository without a GitHub remote and on one with ten open pull
 requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight open pull requests) in a dialog, and
-`use` in its select dialog. Claude Code and Codex have no board.
+`use` in its select dialog. Claude Code has it as a panel (below). Codex has no board.
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
@@ -232,7 +233,23 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   found an assertion loosened to "is true" in the working tree and the `Stop` hook sent the agent back with the
   finding.
 
-What it does not do: the board, merge and reject with reasons (Foreman on Hermes Agent and on pi have them).
+### The panel
+
+`/foreman` opens a panel beside the chat (above the prompt in a narrow terminal): what waits for you in any repository,
+this branch's verdict, the open pull requests, and each change with its reasons, its review and what is missing before it
+can merge. Its buttons do what the typed commands do, by the same code: **merge** checks and reviews, then asks on a card;
+**reject** shows the comment it will post and takes your note; **allow** and **do not allow** decide one exception the
+agent asked for. In a git repository it opens by itself; close it and it stays closed until you type `/foreman`, with one
+line above the prompt when something waits. `Notify me on this computer`, off by default, is in `/config`.
+
+It is a Claude Code mod (2.1.287 or later). Where mods are off there is no panel and no `/foreman`, and the gate and the
+`/foreman:…` commands work as before ([why](../docs/decisions/0014.md)). It needs `gh` for pull requests.
+
+Seen on Claude Code 2.1.357 in a terminal: `/foreman use`, the panel at 170 and at 96 columns with a repository's real pull
+requests, an exception allowed with its button, and on throwaway pull requests of the demo repository a merge (reviewed,
+asked on its card with the commit, merged by squash) and a rejection with a note, posted word for word as the form showed
+it, that closed the pull request. Tested, not seen: the reviewer's page and Claude's desktop
+app. Editors' extensions are out of scope.
 
 Limits to know:
 
