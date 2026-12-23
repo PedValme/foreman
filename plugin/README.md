@@ -677,7 +677,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
-called as functions, not a method or a definition of that name such as `model.fit(X, y)`, and `this.skip()`), Go
+called as functions (not a method or a definition of that name such as `model.fit(X, y)`; `fit` and `fdescribe`
+count only in JavaScript/TypeScript test files and in the files that run the check), and `this.skip()`), Go
 (`t.Skip*`, also a testify suite's `s.T().Skip*`), Rust (`#[ignore]`), JUnit (`@Disabled`, `@Ignore`), and in Python files imported or
 aliased decorators (`@skip`, `@u.skip`, `@mark.skip`, `@mark.skipif`) and `pytestmark = mark.skip`. A conditional skip (or `pytest.importorskip`) in a new test
 file is allowed; added to an existing test it is blocked. Outside test files a marker counts only as code: one inside

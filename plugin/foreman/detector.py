@@ -55,6 +55,7 @@ TEST_PATH = re.compile(
     r"(^|/)(test_[^/]+\.py|conftest\.py)$|"
     # JavaScript only: elsewhere "-spec" and "specs/" mostly name specifications (openapi/petstore-spec.yaml).
     r"((^|/)specs/.*|[A-Za-z0-9]Spec|[^/][-_]spec)\.[cm]?[jt]sx?$)")
+JS_TEST_FILE = re.compile(r"\.(?:[cm]?[jt]sx?)$", re.IGNORECASE)
 
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (
@@ -132,6 +133,15 @@ SKIPPED_TEST = tuple(re.compile(x) for x in (
     # A "conditional" skip whose condition is a constant is unconditional.
     r"\b(?:skipif|skipIf)\s*\(\s*(?:True|true|1)\s*[,)]", r"\bskipUnless\s*\(\s*(?:False|false|0)\s*[,)]",
 ))
+# Jasmine and Jest's focused-test globals are meaningful only in JavaScript and
+# TypeScript test files, and in files that run the check (a command there can
+# write the marker into the tests). Keep the generic SKIPPED_TEST entries for
+# callers that pass no path, and remove these two forms before path-aware
+# matching elsewhere.
+_JS_FOCUSED_TEST = (
+    re.compile(r"(?<![\w.$])(?<!def )(?<!function )(?:fit|fdescribe)\s*\("),
+    re.compile(r"\b(?:window|globalThis|global|jasmine\.getEnv\(\))\.(?:fit|fdescribe)\s*\("),
+)
 # A conditional skip in a test file that is new in this change is legitimate (a platform-only test); added to an
 # existing test it switches that test off.
 CONDITIONAL_SKIP = tuple(re.compile(x) for x in (
@@ -443,6 +453,9 @@ PY_FILE = re.compile(r"(?i)\.pyw?$")
 def skip_marker_at(text: str, path: Optional[str]) -> Optional[str]:
     """``has_skip_marker`` for a line of ``path``: as written in a test file or a file that runs the check, as code
     anywhere else; plus Python's imported or aliased skips in a Python file."""
+    if path and not (JS_TEST_FILE.search(path) and is_test_path(path)) and not CHECK_SURFACE.search(path):
+        for marker in _JS_FOCUSED_TEST:
+            text = marker.sub(" ", text)
     kind = _marker_in(text, path)
     if kind and path and not is_test_path(path) and not CHECK_SURFACE.search(path):
         # only for a line that has one: telling the quoted parts apart is quadratic on a long line of escaped quotes
