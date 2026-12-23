@@ -617,6 +617,25 @@ def pre_shell(host: Host, command, cwd: str = "", session: str = "", turn: str =
     return _decision(host, out)
 
 
+_LATER = ("Foreman blocked this scheduled command: it runs `%s` later, when nobody has read the change it would publish. "
+          "Run it yourself when the change is ready: Foreman reads it then.")
+_SAYS = {"commit": "git commit", "push": "git push", "pr-create": "gh pr create", "pr-merge": "gh pr merge"}
+
+
+def pre_scheduled(host: Host, command, cwd: str = "") -> Optional[dict]:
+    """Before the agent stores ``command`` to run by itself later, where the harness calls no hook when it runs: the
+    diff it will publish does not exist yet, so a command the gate would inspect is refused whatever the tree holds."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    guard = _guard_command(host, command, cwd)
+    if guard or not looks_gated(command):
+        return guard
+    kinds = [a.kind for a in gate.parse_actions(command, cwd or os.getcwd())]
+    if not kinds:
+        return None
+    return {"action": BLOCK, "message": _LATER % _SAYS.get(kinds[0], kinds[0])}
+
+
 def looks_gated(command) -> bool:
     """True when ``command`` may be one the gate inspects (its own quick filter): what an adapter asks a person
     about when the inspection itself failed."""
