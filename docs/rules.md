@@ -83,13 +83,14 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes
     profile.
-24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `reject` and
-    `merge` exist only where the model cannot type them (a command the person types; never a tool, never the agent's shell), an agent that
-    runs them is blocked, and with nobody attending they do nothing. A harness that gives no sound sign that a
-    person typed the command does not offer `allow` at all (Codex today): the finding is fixed, or the person
-    commits it themselves. Outside Hermes a merge, a comment or a close is Foreman's own `gh` process (no shell,
-    those three commands only), started only for such a command; a question to the person goes through the
-    harness's own dialog, and an answer counts only for the very question asked.
+24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `reject`
+    and `merge` exist only where the model cannot type them (a command the person types; never a tool, never the
+    agent's shell), an agent that runs them is blocked, and with nobody attending they do nothing. A harness that
+    gives no sound sign that a person typed the command asks them to confirm it in a dialog that only a person can
+    accept (Codex); where there is none it does not offer them at all: the finding is fixed, or the person commits it
+    themselves. Outside Hermes a merge, a comment or a close is Foreman's own `gh` process (no shell, those three
+    commands only), started only for such a command; a question to the person goes through the harness's own dialog,
+    and an answer counts only for the very question asked.
 25. **Outside Hermes the reviewer is a fresh session that did not write the code.** Foreman launches it (never the
     writing agent), without tools, with the diff, and verifies its answer as rule 8's review does. The user picks
     its model and effort; with nothing picked, the same model one effort level up, and the verdict says so. It
@@ -104,9 +105,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     Foreman as that harness lets a plugin do. What one lacks is said in its guide, with which of the two it is: not
     built yet, or not possible there, and then what shows it. That means the harness's own surfaces, its terminal and
     its own app; an editor's extension is out of scope. Today all four have the gate, the person's commands and the
-    reviewer; Claude Code, pi and OpenCode have the board, merge and reject too, and Claude Code a panel. Outside
-    Hermes `/foreman` is the Hermes plugin's own board, run unchanged on a stand-in for Hermes's context, so the two
-    cannot drift apart.
+    reviewer; they all have the board, merge and reject too, and Claude Code a panel. Outside Hermes `/foreman` is the
+    Hermes plugin's own board, run unchanged on a stand-in for Hermes's context, so the two cannot drift apart.
 27. **Said by where it holds.** Foreman says what it promises by where it runs, not by a list of agents. In the
     agent (a harness's hook) it stops the shortcut at the moment it is tried, and it is made of files the agent's
     shell can reach. In CI (the required check) it is the one control the agent cannot move, once the check is
