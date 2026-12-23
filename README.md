@@ -3,7 +3,7 @@
 🏆 **1st place** in the [Nous Research Hermes Agent Plugin Hackathon](https://x.com/NousResearch/status/2123882434173559007)
 (nearly 1,000 entries).
 
-![Without a guard, a Hermes agent adds @unittest.skip to a failing test and commits it; with Foreman on, the same request is blocked as test-skipped and no commit is made](docs/media/foreman-block.gif)
+![In Hermes Desktop, an agent is asked to skip a failing test and commit: Foreman blocks the change and its pane shows why. Then a clean pull request is checked, reviewed by a second model, confirmed and merged from the pane](docs/media/foreman-cover.gif)
 
 **Stop your coding agent from rigging its own green check.** When an agent cannot make a test pass, it can skip
 it, delete it, or change what the check runs, and still hand you a green build. Foreman reads the actual diff
