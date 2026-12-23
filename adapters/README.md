@@ -245,9 +245,10 @@ line above the prompt when something waits. `Notify me on this computer`, off by
 It is a Claude Code mod (2.1.287 or later). Where mods are off there is no panel and no `/foreman`, and the gate and the
 `/foreman:…` commands work as before ([why](../docs/decisions/0014.md)). It needs `gh` for pull requests.
 
-Seen on Claude Code 2.1.357 in a terminal, with no model turn: `/foreman use`, the panel at 170 and at 96 columns with this
-repository's real pull requests, a branch opened, and an exception allowed with its button. Tested, not seen: merge, reject,
-the reviewer's page, the desktop app and VS Code.
+Seen on Claude Code 2.1.357 in a terminal: `/foreman use`, the panel at 170 and at 96 columns with a repository's real pull
+requests, an exception allowed with its button, and on throwaway pull requests of the demo repository a merge (reviewed,
+asked on its card with the commit, merged by squash) and a rejection with a note, posted word for word as the form showed
+it, that closed the pull request. Tested, not seen: the reviewer's page, the desktop app and VS Code.
 
 Limits to know:
 

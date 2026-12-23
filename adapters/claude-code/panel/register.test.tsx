@@ -161,6 +161,7 @@ test('a late answer never replaces the form on screen', async ($, on) => {
   await first
   await settle()
   expect(await ui.find({ type: 'Text', text: /^about 7$/ })).toBeDefined()
+  expect(await ui.find({ key: 'read' })).toBe(undefined) // no earlier result stands over a form
   await ui.input({ key: 'note', text: 'for seven' })
   expect(await ui.find({ type: 'Text', text: /^#### Note$/ })).toBeDefined()
   await ui.press({ key: 'post' })

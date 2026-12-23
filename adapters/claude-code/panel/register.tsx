@@ -391,7 +391,8 @@ export const register: Register = (hook, options) => {
           <Text dimColor>{r.fix ?? r.message}</Text>
         </Box>
       ))
-    // what is running and the last result, under the heading: a long list below never hides them
+    // what is running and the last result, under the heading: a long list below never hides them.
+    // On another screen the last result is one line: whole, it would read as part of that form
     const news = (
       <Box flexDirection="column">
         {running.map(j => (
@@ -399,7 +400,12 @@ export const register: Register = (hook, options) => {
             ◐ {j.label} {Math.max(0, Math.round((now - j.since) / 1000))}s
           </Text>
         ))}
-        {last !== null && last.text !== '' && (
+        {last !== null && last.text !== '' && at.at !== 'home' && (
+          <Text dimColor wrap="truncate-end">
+            {last.text.trim().split('\n').pop()}
+          </Text>
+        )}
+        {last !== null && last.text !== '' && at.at === 'home' && (
           <Box flexDirection="column" marginTop={1}>
             <Text color={last.isBad ? 'error' : undefined}>{last.text}</Text>
             <Button key="read" label="ok" onPress={() => update($, said, () => null)} />
