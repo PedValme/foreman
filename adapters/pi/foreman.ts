@@ -279,7 +279,11 @@ export default function foreman(pi: ExtensionAPI) {
 			if (answer.action === "block") {
 				return { block: true, reason: message };
 			}
-			return personDecides(ctx, message); // "ask", and anything this extension does not know
+			// "ask", and anything this extension does not know; a yes is to this request, not to the call's others
+			const refused = await personDecides(ctx, message);
+			if (refused) {
+				return refused;
+			}
 		}
 		return undefined;
 	});
