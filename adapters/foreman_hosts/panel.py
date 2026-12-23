@@ -1,4 +1,4 @@
-"""Foreman's panel in a harness that can draw one beside the chat (Claude Code's mod): what it shows and what its
+"""Foreman's panel in a harness that can draw one (Claude Code's mod, pi, OpenCode's TUI): what it shows and what its
 buttons do, one request and one answer per run of this program.
 
 - ``{"event": "view", "what": ...}``: what the Hermes pane reads (``plugin/foreman/read.py``), by the same functions. It

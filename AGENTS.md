@@ -12,7 +12,7 @@ this way, in [docs/decisions/](docs/decisions/). Code, documents, commits and me
   outside `plugin/`. Requires Hermes >= 0.23.4.
 - `adapters/` holds the other harnesses' adapters (its README says what each file is): `foreman_hosts/core.py` is
   the host-neutral half, one module per harness is its dialect, `neutral.py` is the protocol a harness's own
-  extension speaks when it is code (pi's and OpenCode's `.ts` files), `reviewer.py` is the review as a fresh session
+  extension speaks when it is code (pi's and OpenCode's `.ts` files; `shared/panel.ts` is the panel both draw), `reviewer.py` is the review as a fresh session
   of the harness, `standin.py` runs the Hermes plugin's board, merge and reject on a stand-in for Hermes's context,
   and `hook.py` is the entry point they all run (`python3 -I`, Python 3.9+). They import the gate from
   `plugin/foreman/`; `plugin/` never imports them.

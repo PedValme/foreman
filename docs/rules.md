@@ -105,7 +105,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     Foreman as that harness lets a plugin do. What one lacks is said in its guide, with which of the two it is: not
     built yet, or not possible there, and then what shows it. That means the harness's own surfaces, its terminal and
     its own app; an editor's extension is out of scope. Today all four have the gate, the person's commands and the
-    reviewer; they all have the board, merge and reject too, and Claude Code a panel. Outside Hermes `/foreman` is the
+    reviewer; they all have the board, merge and reject too, and Claude Code, pi and OpenCode a panel. Outside Hermes `/foreman` is the
     Hermes plugin's own board, run unchanged on a stand-in for Hermes's context, so the two cannot drift apart.
 27. **Said by where it holds.** Foreman says what it promises by where it runs, not by a list of agents. In the
     agent (a harness's hook) it stops the shortcut at the moment it is tried, and it is made of files the agent's

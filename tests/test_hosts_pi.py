@@ -18,6 +18,7 @@ from foreman_hosts import core, neutral, pi
 # Built from parts, as in the other tests: Foreman reads its own test files, and a literal marker here would be
 # a finding in this repository's pull requests.
 SKIP = "@pytest.mark." + "skip"
+EVENTS = ["agent_before_settle", "agent_settled", "before_agent_start", "session_shutdown", "session_start", "tool_call"]
 SKIPPED = "import pytest\n\n\n" + SKIP + "\ndef test_total():\n    assert 1 + 1 == 2\n"
 MARKED = ("import pytest\n\n\n" + SKIP + "  # " + MARKER + " flaky upstream\ndef test_total():\n"
           "    assert 1 + 1 == 2\n")
@@ -340,7 +341,7 @@ class TheExtension(PiCase):
         self.write(".pi/settings.json", '{"extensions": ["/src/foreman/adapters/pi/foreman.ts"]}')
         self.git("add", "-A")
         out = self.drive("gate")
-        self.assertEqual(out["registered"], {"events": ["agent_before_settle", "before_agent_start", "tool_call"],
+        self.assertEqual(out["registered"], {"events": EVENTS,
                                              "commands": ["foreman"]})
         for key in ("commit", "merge", "powershell_merge", "edit", "legacy_edit", "write", "other_tool_on_state",
                     "two_edits", "tilde_state", "at_settings", "at_test"):
@@ -361,7 +362,7 @@ class TheExtension(PiCase):
         for value in ("1", "0" * 32, ""):
             out = self.drive("stood-down", FOREMAN_REVIEWER=value)
             self.assertEqual(out["registered"]["commands"], ["foreman"], value)
-            self.assertEqual(out["registered"]["events"], ["agent_before_settle", "before_agent_start", "tool_call"])
+            self.assertEqual(out["registered"]["events"], EVENTS)
 
     def test_a_turn_is_sent_back_once_and_a_turn_that_talked_is_not(self):
         out = self.drive("turn")

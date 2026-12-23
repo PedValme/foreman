@@ -30,6 +30,9 @@ Answer (always one JSON object)::
     {"question": {"id": "...", "question": "...", "options": [{"value": "...", "label": "..."}]}}
                                                   (command) the person picks one option; then the command again
 
+Two more events, ``view`` and ``act``, are a panel's: what it shows and what its buttons do, with their answers
+(``panel.py``). Like ``command``, they are sent only for the person, never from a tool the model can call.
+
 What every extension must get right, so the harnesses behave alike:
 
 - **The request's shape is checked.** A ``shell`` without a string ``command``, a ``patch`` without a string
@@ -88,6 +91,7 @@ from typing import Callable, Optional
 from . import core
 
 EVENTS = ("shell", "scheduled", "write", "patch", "turn_start", "turn_end", "command")
+PANEL_EVENTS = ("view", "act")
 
 
 def _text(value) -> str:
@@ -190,7 +194,11 @@ def main(make_host: Callable[[dict], core.Host], stdin=None, stdout=None) -> int
         sys.stderr.write("Foreman: the request is not a JSON object.\n")
         return 1
     try:
-        out = answer(make_host(request), request)
+        if request.get("event") in PANEL_EVENTS:
+            from . import panel  # late: it loads the board and its reader, and imports this module
+            out = panel.answer(make_host(request), request)
+        else:
+            out = answer(make_host(request), request)
     except Exception as e:  # never a stack trace instead of a decision
         sys.stderr.write("Foreman: %s: %s\n" % (type(e).__name__, e))
         out = _failed(request, e)

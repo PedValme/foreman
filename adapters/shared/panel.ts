@@ -1,0 +1,547 @@
+/**
+ * Foreman's panel in a terminal harness whose extension is code (pi, OpenCode's TUI): what is on it, which key does
+ * what, and what is running. It draws nothing and decides nothing. Each harness draws `view()` its own way
+ * (`../pi/panel.ts`, `../opencode/panel.tsx`), and every answer and action is one run of `adapters/hook.py`
+ * (`../foreman_hosts/panel.py`), the code the typed commands run.
+ *
+ * Every request here says `attended`: the harness calls `press` only for a key or a click of the person in its panel.
+ * One letter never merges, posts or allows: that is asked first in the harness's own dialog.
+ *
+ * No import beyond types, so that every runtime loads it as it is (pi's, OpenCode's, and node's in the tests).
+ */
+import type { Change, Question, Reason, Rejection, Repository, Station, Waiting } from "../claude-code/types/index.d.ts"
+
+export type Tone = "accent" | "dim" | "ok" | "warn" | "bad"
+export type Span = { text: string; tone?: Tone; bold?: boolean }
+export type Line = Span[]
+export type Action = { key: string; label: string; run: () => void }
+/** One part of the panel. With an `id` it can be selected, and `actions` are its own. */
+export type Block = { id?: string; heading?: { title: string; count?: number }; lines: Line[]; actions: Action[] }
+export type View = { title: string; lines: Line[]; blocks: Block[]; actions: Action[]; selected?: string }
+export type Where = { cwd: string; session: string; model?: string; effort?: string }
+
+export type Host = {
+  where: () => Where
+  /** Foreman's answer to one request; rejects when it could not run. */
+  ask: (request: Record<string, unknown> & { event: string }, limitMs: number) => Promise<unknown>
+  /** The harness's own dialog: the value picked, or null when it was closed without picking. */
+  choose: (title: string, options: { value: string; label: string }[]) => Promise<string | null>
+  write: (title: string, value: string) => Promise<string | undefined>
+  /** The panel is on screen and has the person's keys: only then may a dialog open over what they are doing. */
+  isFront: () => boolean
+  close: () => void
+  notice: (text: string, isBad: boolean) => void
+  changed: () => void
+}
+
+type Answer = { reply?: string; refused?: string; problem?: string | null; question?: Question; error?: string }
+type Screen =
+  | { at: "home" }
+  | { at: "change"; number?: number; branch?: string; repo: string }
+  | { at: "reject"; number: number; repo: string }
+  | { at: "reviewer" }
+
+const VIEW_MS = 90_000 // a verdict has 60 seconds, and gh its own time
+const ACT_MS = 720_000 // neutral.py: twelve minutes for a command that can merge, so gh is never stopped half way
+const SHOWN = 6
+const MAX_QUESTIONS = 3 // neutral.py: at most three questions for one command
+const HOME: Screen = { at: "home" }
+
+const MARK: Record<string, [string, Tone]> = {
+  pass: ["✓", "ok"],
+  notes: ["✓", "ok"],
+  approved: ["✓", "ok"],
+  done: ["✓", "ok"],
+  fail: ["✗", "bad"],
+  error: ["✗", "bad"],
+  rejected: ["✗", "bad"],
+  refused: ["✗", "bad"],
+}
+
+/** Text of a file, a pull request or a model as it may go to a terminal: no control character but the line break. */
+export function plain(text: unknown): string {
+  return typeof text === "string" ? text.replace(/\t/g, "  ").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "") : ""
+}
+
+const span = (text: string, tone?: Tone, bold?: boolean): Span => ({ text: plain(text), ...(tone ? { tone } : {}), ...(bold ? { bold } : {}) })
+const line = (text: string, tone?: Tone, bold?: boolean): Line => [span(text, tone, bold)]
+const lines = (text: string, tone?: Tone): Line[] => plain(text).split("\n").map((l) => line(l, tone))
+const place = (file: string | null, at: number | null) => (file === null ? "" : at === null ? file : `${file}:${at}`)
+/** `repo` as a command takes it: a path in quotes, so one with spaces stays one word. */
+const on = (repo: string) => (repo === "" ? "" : ` --repo "${repo.replace(/(["\\])/g, "\\$1")}"`)
+const problemOf = (a: Answer) => a.refused ?? (a.error === undefined ? undefined : `Foreman could not run: ${a.error}`)
+
+function stations(list: Station[] | undefined, isStale: boolean): Line[] {
+  if (isStale) return [line("New commits since Foreman last looked at it.", "dim")]
+  if (!list?.length) return []
+  return [list.flatMap((s, i) => {
+    const [mark, tone] = MARK[s.status ?? ""] ?? ["○", "dim" as Tone]
+    return [...(i ? [span("  ")] : []), span(`${mark} ${s.name === "owner" ? "you" : s.name}`, tone)]
+  })]
+}
+
+export type Panel = ReturnType<typeof createPanel>
+
+export function createPanel(host: Host) {
+  let screen: Screen = HOME
+  let waiting: Waiting | null = null
+  let repository: Repository | null = null
+  let change: Change | null = null
+  let rejection: Rejection | null = null
+  let reviewer = ""
+  let note = ""
+  let closes = false
+  let selected: string | undefined
+  let said: { text: string; isBad: boolean } | null = null
+  let job: { label: string; since: number } | null = null
+  let isAsking = false // a dialog of this panel is open: its keys are the dialog's
+  let pending: { label: string; args: string; question: Question; from: Screen; asked: number } | null = null
+  let tick: ReturnType<typeof setInterval> | undefined
+  const trouble: Record<string, string> = {} // why a view could not be read, by view: never over an action's answer
+  const latest: Record<string, number> = {} // the last look at each view: an older one that lands later is dropped
+
+  let waited: number | undefined // how many things waited when the person was last told; unknown until the first look
+  let touches = 0 // the person's keys in the panel: whether they went on to something else
+
+  /** Where the person is, or undefined once the harness has left this session (pi's context then throws). */
+  const here = (): string | undefined => {
+    try {
+      const w = host.where()
+      return `${w.session}\n${w.cwd}`
+    } catch {
+      return undefined
+    }
+  }
+  let place_ = here()
+
+  /** Another session or folder: what was read belongs to the one before. What runs, and its result, stay. */
+  function moved(): boolean {
+    const now = here()
+    if (now === undefined) return true
+    if (now === place_) return false
+    waited = undefined
+    place_ = now
+    waiting = repository = change = rejection = null
+    screen = HOME
+    selected = undefined
+    for (const what of Object.keys(trouble)) delete trouble[what]
+    return true
+  }
+
+  async function ask(request: Record<string, unknown> & { event: string }, limitMs: number): Promise<Answer> {
+    try {
+      const answer = await host.ask({ ...host.where(), ...request }, limitMs)
+      return answer !== null && typeof answer === "object" ? (answer as Answer) : { error: "no answer" }
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) }
+    }
+  }
+
+  async function look(what: string, more: Record<string, unknown> = {}): Promise<Answer | undefined> {
+    moved()
+    if (here() === undefined) return undefined
+    const turn = (latest[what] = (latest[what] ?? 0) + 1)
+    const asked = place_
+    const answer = await ask({ event: "view", what, ...more }, VIEW_MS)
+    if (moved() || asked !== place_ || latest[what] !== turn) return undefined
+    const isMine = (answer as { what?: unknown }).what === what // else it has none of the lists a screen draws
+    const problem = problemOf(answer) ?? (isMine ? undefined : "Foreman gave no answer.")
+    trouble[what] = problem ?? ""
+    host.changed()
+    return problem === undefined ? answer : undefined
+  }
+
+  const count = () => (waiting === null ? 0 : waiting.changes.length + waiting.allows.length)
+
+  /** How many more wait than when the person was last told; 0 for a look that failed or was dropped. */
+  async function lookWaiting(): Promise<number> {
+    const answer = await look("waiting")
+    host.changed()
+    if (!answer) return 0
+    waiting = answer as unknown as Waiting
+    const more = waited === undefined ? 0 : Math.max(0, count() - waited)
+    waited = count()
+    host.changed()
+    return more
+  }
+
+  async function lookRepository(fresh = false) {
+    const answer = await look("repository", { fresh })
+    if (answer) repository = answer as unknown as Repository
+    host.changed()
+  }
+
+  /** Reads what is always on screen again. Never rejects; answers as `lookWaiting`. */
+  async function refresh(fresh = false): Promise<number> {
+    return (await Promise.all([lookWaiting(), lookRepository(fresh)]))[0]
+  }
+
+  function go(to: Screen) {
+    screen = to
+    selected = undefined
+    host.changed()
+  }
+
+  async function openChange(to: { number?: number; branch?: string; repo: string }) {
+    const asked: Screen = { at: "change", ...to }
+    change = null
+    trouble.change = ""
+    go(asked)
+    const answer = await look("change", to)
+    if (answer && screen === asked) change = answer as unknown as Change
+    host.changed()
+  }
+
+  async function openReject(number: number, repo: string) {
+    const asked: Screen = { at: "reject", number, repo }
+    rejection = null
+    note = ""
+    closes = false
+    trouble.rejection = ""
+    go(asked)
+    const answer = await look("rejection", { number, repo })
+    if (answer && screen === asked) rejection = answer as unknown as Rejection
+    host.changed()
+  }
+
+  /** Runs one thing the person asked for, in view from its start to its end (docs/rules.md, rule 28), and one at a
+   * time: undefined when another is running. */
+  async function during<T>(label: string, work: () => Promise<T>): Promise<T | undefined> {
+    if (job !== null) return undefined
+    job = { label, since: Date.now() }
+    said = null
+    tick = setInterval(host.changed, 1000)
+    ;(tick as { unref?: () => void }).unref?.()
+    host.changed()
+    try {
+      return await work()
+    } finally {
+      clearInterval(tick)
+      job = null
+      host.changed()
+    }
+  }
+
+  function tell(text: string, isBad: boolean) {
+    try {
+      host.notice(text, isBad)
+    } catch {} // the session was left: `/foreman pipeline` still has it
+  }
+
+  /** The result stays in the panel until it is read; where the panel is not in front, the harness's notice says it. */
+  function finish(label: string, text: string, isBad: boolean, from: Screen) {
+    said = { text, isBad }
+    if (screen === from) go(HOME) // not from another screen, where the person may be writing a note
+    if (!host.isFront()) tell(isBad ? `${label}: ${text}` : text, isBad)
+    host.changed()
+    void refresh(true)
+  }
+
+  async function dialog<T>(open: () => Promise<T>): Promise<T | undefined> {
+    if (isAsking) return undefined
+    isAsking = true
+    try {
+      return await open()
+    } catch {
+      return undefined
+    } finally {
+      isAsking = false
+      host.changed()
+    }
+  }
+
+  /** A `/foreman` command from the panel. One that has to be confirmed answers with its question. */
+  async function run(label: string, args: string, from: Screen = screen, answer?: { id: string; value: string }, asked = 0) {
+    const mark = touches
+    const got = await during(label, () => ask({ event: "command", args, attended: true, ...(answer ? { answer } : {}) }, ACT_MS))
+    if (got === undefined) return
+    if (got.question !== undefined) {
+      if (asked >= MAX_QUESTIONS) return finish(label, "Nothing was done: the question kept changing.", true, from)
+      pending = { label, args, question: got.question, from, asked }
+      host.changed()
+      // a review takes minutes: its question never opens under a key meant for what the person went on to
+      if (host.isFront() && !isAsking && touches === mark) return answerPending()
+      return tell(`${label}: Foreman needs your answer, first in its panel (/foreman).`, false)
+    }
+    const problem = problemOf(got)
+    // stopped at the time limit, or lost: gh may have merged before that
+    const unknown = got.error !== undefined && args.startsWith("merge") ? " It is not known whether it merged: open the change to see." : ""
+    finish(label, problem === undefined ? (got.reply ?? "Foreman gave no reply.") : `${problem}${unknown}`, problem !== undefined, from)
+  }
+
+  async function answerPending() {
+    const p = pending
+    if (p === null || job !== null) return
+    // the dialog starts on its first option: doing nothing
+    const options = [...p.question.options].sort((a, b) => Number(b.value === "cancel") - Number(a.value === "cancel"))
+    const picked = await dialog(() => host.choose(plain(p.question.question), options.map((o) => ({ ...o, label: plain(o.label) }))))
+    if (picked === undefined || pending !== p) return
+    pending = null
+    if (picked === null) return finish(p.label, "Nothing was done: you closed the question.", false, p.from)
+    await run(p.label, p.args, p.from, { id: p.question.id, value: picked }, p.asked + 1)
+  }
+
+  /** What the panel's forms do, once the person confirmed it in a dialog. Its first option is always to do nothing. */
+  async function act(label: string, question: string, yes: string, request: Record<string, unknown>, unknown = "") {
+    const from = screen
+    if (job !== null) return
+    const picked = await dialog(() => host.choose(plain(question), [{ value: "cancel", label: "Cancel" }, { value: "yes", label: yes }]))
+    if (picked !== "yes") return
+    const got = await during(label, () => ask({ event: "act", attended: true, ...request }, ACT_MS))
+    if (got === undefined) return
+    const problem = problemOf(got)
+    finish(label, problem === undefined ? (got.reply ?? "Foreman gave no reply.") : `${problem}${got.error === undefined ? "" : unknown}`, problem !== undefined, from)
+  }
+
+  async function openReviewer() {
+    const asked: Screen = { at: "reviewer" }
+    reviewer = ""
+    go(asked)
+    const answer = await ask({ event: "command", args: "reviewer", attended: true }, VIEW_MS)
+    if (screen === asked) reviewer = problemOf(answer) ?? answer.reply ?? ""
+    host.changed()
+  }
+
+  async function setReviewer(args: string) {
+    const answer = await during("Reviewer", () => ask({ event: "command", args: `reviewer ${args}`, attended: true }, VIEW_MS))
+    if (answer) reviewer = problemOf(answer) ?? answer.reply ?? ""
+    host.changed()
+  }
+
+  // ── what is drawn ──
+
+  const go_ = (work: () => unknown) => () => void Promise.resolve(work()).catch(() => host.changed())
+  const more = (n: number): Block[] => (n > SHOWN ? [{ lines: [line(`and ${n - SHOWN} more`, "dim")], actions: [] }] : [])
+  const unread = (what: string, reading: string): Line => (trouble[what] ? line(trouble[what], "bad") : line(reading, "dim"))
+  const seconds = () => (job === null ? 0 : Math.max(0, Math.round((Date.now() - job.since) / 1000)))
+
+  function news(): Line[] {
+    const out: Line[] = []
+    if (job !== null) out.push(line(`◐ ${job.label} ${seconds()}s`, "accent"))
+    // on another screen the last result is one line: whole, it would read as part of that form
+    if (said !== null && screen.at === "home") out.push(...lines(said.text, said.isBad ? "bad" : undefined))
+    else if (said !== null) out.push(line(said.text.trim().split("\n").pop() ?? "", "dim"))
+    return out
+  }
+
+  const mergeAction = (number: number, repo: string): Action =>
+    ({ key: "m", label: "merge", run: go_(() => run(`Merge #${number}`, `merge ${number}${on(repo)}`)) })
+  const rejectAction = (number: number, repo: string): Action => ({ key: "r", label: "reject", run: go_(() => openReject(number, repo)) })
+
+  function reasons(list: Reason[]): Block[] {
+    return [...list.slice(0, SHOWN).map((r): Block => ({
+      lines: [[span("✗ ", "bad"), span(r.label, undefined, true), span(` ${place(r.file, r.line)}`)], ...lines(r.fix ?? r.message, "dim")],
+      actions: [],
+    })), ...more(list.length)]
+  }
+
+  function home(): Omit<View, "selected"> {
+    const isFree = job === null
+    const prs = repository?.prs ?? []
+    const blocks: Block[] = []
+    if (pending !== null) {
+      const p = pending
+      blocks.push({ id: "question", lines: [[span("● ", "warn"), span(p.label, undefined, true), span(" needs your answer")], line(p.question.question.split("\n")[0], "dim")],
+        actions: isFree ? [{ key: "enter", label: "answer", run: go_(answerPending) }] : [] })
+    }
+    const head: Block = { heading: { title: "WAITING FOR YOU", ...(waiting === null ? {} : { count: count() }) }, lines: [], actions: [] }
+    if (waiting === null || trouble.waiting) head.lines.push(unread("waiting", "Reading…"))
+    else if (count() === 0) head.lines.push(line("Nothing waits for you.", "dim"))
+    blocks.push(head)
+    for (const c of (waiting?.changes ?? []).slice(0, SHOWN)) {
+      const pr = c.path === repository?.path ? prs.find((p) => p.number === c.number) : undefined
+      const open = { repo: c.path, ...(c.number === null ? { branch: c.branch } : { number: c.number }) }
+      blocks.push({
+        id: `change:${c.path}#${c.number ?? c.branch}`,
+        lines: [[span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`)],
+          ...(pr?.line ? stations(pr.line.stages, pr.line.stale === true) : []),
+          line(`${c.current ? "" : `${c.repository} · `}${c.line}`, "dim")],
+        actions: [{ key: "enter", label: "open", run: go_(() => openChange(open)) },
+          ...(isFree && c.number !== null ? [mergeAction(c.number, c.path), rejectAction(c.number, c.path)] : [])],
+      })
+    }
+    for (const a of (waiting?.allows ?? []).slice(0, SHOWN)) {
+      const at = place(a.file, a.line)
+      const shown = [`${a.current ? "" : `${a.repository} · `}${at} ${a.label}`, a.marked_line?.trim(), a.covers].filter(Boolean).join("\n")
+      const decide = (action: "allow" | "deny", question: string, yes: string, label: string) =>
+        go_(() => act(label, `${question}\n${shown}`, yes, { action, id: a.id, path: a.path }))
+      blocks.push({
+        id: `allow:${a.path}#${a.id}`,
+        lines: [line("An exception the agent asked for", "warn"), [span(`${a.current ? "" : `${a.repository} · `}${at} `), span(a.label, "dim")],
+          ...(a.marked_line ? [line(a.marked_line.trim(), "dim")] : []), ...(a.covers ? [line(a.covers, "dim")] : [])],
+        actions: isFree ? [{ key: "a", label: "allow for 24 h", run: decide("allow", "Allow this for 24 hours?", "Allow for 24 h", `Allow ${a.id}`) },
+          { key: "n", label: "do not allow", run: decide("deny", "Say no to this exception?", "Do not allow", `Not allow ${a.id}`) }] : [],
+      })
+    }
+    blocks.push(...more(Math.max(waiting?.changes.length ?? 0, waiting?.allows.length ?? 0)))
+    const mine = new Set((waiting?.changes ?? []).map((c) => `${c.path}#${c.number}`))
+    const path = repository?.path ?? ""
+    const others = prs.filter((p) => !mine.has(`${path}#${p.number}`))
+    if (others.length) blocks.push({ heading: { title: "OTHER PULL REQUESTS", count: others.length }, lines: [], actions: [] })
+    for (const p of others.slice(0, SHOWN)) {
+      blocks.push({ id: `pr:${path}#${p.number}`, lines: [[span(`#${p.number}`, undefined, true), span(` ${p.title}`)], ...stations(p.line?.stages, p.line?.stale === true)],
+        actions: [{ key: "enter", label: "open", run: go_(() => openChange({ repo: path, number: p.number })) }] })
+    }
+    blocks.push(...more(others.length))
+    if (repository?.github) blocks.push({ lines: [line(`GitHub: ${repository.github}`, "dim")], actions: [] })
+    return {
+      title: "Foreman",
+      lines: [where_(), ...news()],
+      blocks,
+      actions: [
+        ...(said !== null ? [{ key: "o", label: "ok", run: () => { said = null; host.changed() } }] : []),
+        ...(path ? [{ key: "b", label: "this branch", run: go_(() => openChange({ repo: path })) }] : []),
+        { key: "u", label: "refresh", run: go_(() => refresh(true)) },
+        { key: "s", label: "reviewer", run: go_(openReviewer) },
+        { key: "escape", label: "close", run: () => host.close() },
+      ],
+    }
+  }
+
+  /** The repository and its branch, or why there is none. */
+  function where_(): Line {
+    if (repository === null) return unread("repository", "Reading the repository…")
+    if (repository.problem !== null) return line(repository.problem, "dim")
+    return [span(repository.slug || repository.name, undefined, true), span(` · ${repository.branch.name} · ${repository.branch.verdict ?? repository.branch.problem ?? ""}`, "dim")]
+  }
+
+  const back: Action = { key: "escape", label: "back", run: () => go(HOME) }
+
+  function changeView(at: Extract<Screen, { at: "change" }>): Omit<View, "selected"> {
+    const c = change
+    if (c === null || c.problem !== null) {
+      return { title: at.number === undefined ? (at.branch ?? "This branch") : `#${at.number}`,
+        lines: [...news(), c?.problem ? line(c.problem, "bad") : unread("change", "Reading the change…")], blocks: [], actions: [back] }
+    }
+    const isFree = job === null
+    const target = c.number === null ? c.branch : String(c.number)
+    const blocks: Block[] = [{ heading: { title: c.verdict ?? "NO VERDICT", ...(c.reasons.length ? { count: c.reasons.length } : {}) }, lines: [], actions: [] }, ...reasons(c.reasons)]
+    if (c.review !== null) {
+      blocks.push({ heading: { title: `REVIEW: ${c.review.verdict}${c.review.stale === true ? " (of an earlier version)" : ""}` }, lines: [], actions: [] })
+      for (const f of c.review.findings.slice(0, SHOWN)) {
+        blocks.push({ lines: [[span(f.severity, undefined, true), span(` ${place(f.file, f.line)} ${f.title}`)], ...lines(f.why, "dim")], actions: [] })
+      }
+      blocks.push(...more(c.review.findings.length))
+    }
+    const facts = [c.ci === null ? "" : `CI: ${c.ci} (shown, never decides)`, c.closes.length ? `Closes ${c.closes.join(", ")}` : ""].filter(Boolean)
+    if (facts.length) blocks.push({ lines: facts.map((f) => line(f, "dim")), actions: [] })
+    if (c.waits.length) blocks.push({ heading: { title: "BEFORE IT CAN MERGE" }, lines: c.waits.map((w) => line(w.text)), actions: [] })
+    return {
+      title: c.number === null ? c.branch : `#${c.number} ${c.title}`,
+      lines: [line(`${c.slug} · ${c.branch}${c.base === null ? "" : ` → ${c.base}`}`, "dim"), ...stations(c.line?.stages, c.line?.stale === true), ...news()],
+      blocks,
+      actions: [
+        ...(isFree && c.number !== null && c.waits.length === 0 ? [mergeAction(c.number, c.path)] : []),
+        ...(isFree ? [{ key: "v", label: "review", run: go_(() => run(`Review ${target}`, `review ${target}${on(c.path)}`)) }] : []),
+        ...(isFree && c.number !== null ? [rejectAction(c.number, c.path)] : []),
+        back,
+      ],
+    }
+  }
+
+  function rejectView(at: Extract<Screen, { at: "reject" }>): Omit<View, "selected"> {
+    const r = rejection
+    if (r === null || r.problem !== null) {
+      return { title: `Reject #${at.number}`, lines: [...news(), r?.problem ? line(r.problem, "bad") : unread("rejection", "Reading the change…")], blocks: [], actions: [back] }
+    }
+    const written = note.trim() !== ""
+    const comment = `${r.before}${written ? `${r.note_heading}${note}` : ""}${r.after}`
+    const canPost = job === null && (!r.needs_note || written)
+    return {
+      title: `Reject #${r.number}`,
+      lines: [[span(r.slug, undefined, true), span(` ${r.title}`)], line("Posted on GitHub as your comment:", "dim"), ...news()],
+      blocks: [{ lines: lines(comment), actions: [] },
+        ...(r.needs_note && !written ? [{ lines: [line("Foreman found nothing to give as a reason: write a note.", "warn")], actions: [] }] : [])],
+      actions: [
+        { key: "e", label: written ? "change your note" : "add a note", run: go_(async () => {
+          const text = await dialog(() => host.write(`Your note on #${r.number}`, note))
+          if (text !== undefined && rejection === r) note = text
+          host.changed()
+        }) },
+        { key: "c", label: closes ? "☑ close it too" : "☐ close it too", run: () => { closes = !closes; host.changed() } },
+        ...(canPost ? [{ key: "p", label: "post", run: go_(() => act(`Reject #${r.number}`,
+          `Post the comment ${closes ? "and close" : "on"} PR #${r.number} of ${r.slug}?\n${r.title}`,closes ? "Post and close" : "Post",
+          { action: "reject", number: r.number, repo: r.path, note, close: closes, head: r.head, digest: r.digest },
+          " It is not known whether it was posted: look at the pull request.")) }] : []),
+        back,
+      ],
+    }
+  }
+
+  function reviewerView(): Omit<View, "selected"> {
+    const isFree = job === null
+    return {
+      title: "Who reviews",
+      lines: [...news(), ...(reviewer === "" ? [line("Reading…", "dim")] : lines(reviewer))],
+      blocks: [],
+      actions: [...(isFree ? [
+        { key: "e", label: "choose another", run: go_(async () => {
+          const text = await dialog(() => host.write("Reviewer: model [effort]", ""))
+          if (text?.trim()) await setReviewer(text.trim())
+        }) },
+        { key: "t", label: "review every turn", run: go_(() => setReviewer("every-turn on")) },
+        { key: "f", label: "only when I ask or merge", run: go_(() => setReviewer("every-turn off")) },
+        { key: "d", label: "the default", run: go_(() => setReviewer("default")) },
+      ] : []), back],
+    }
+  }
+
+  function view(): View {
+    const v = screen.at === "change" ? changeView(screen) : screen.at === "reject" ? rejectView(screen) : screen.at === "reviewer" ? reviewerView() : home()
+    // kept by id, not by position: a list that moved under the person does not move what they chose
+    const ids = v.blocks.flatMap((b) => (b.id === undefined ? [] : [b.id]))
+    const chosen = selected !== undefined && ids.includes(selected) ? selected : ids[0]
+    if (waiting !== null) selected = chosen // until then the first one is only the first to arrive
+    return { ...v, selected: chosen }
+  }
+
+  /** A key the person pressed in the panel, by its name. False when it does nothing here. */
+  function press(key: string): boolean {
+    if (isAsking) return false
+    touches++
+    const v = view()
+    const own = v.blocks.find((b) => b.id !== undefined && b.id === v.selected)?.actions ?? []
+    const action = [...own, ...v.actions].find((a) => a.key === key)
+    action?.run()
+    return action !== undefined
+  }
+
+  /** Selects the next or the previous one. False where nothing can be selected: the harness scrolls instead. */
+  function move(by: 1 | -1): boolean {
+    touches++
+    const v = view()
+    const ids = v.blocks.flatMap((b) => (b.id === undefined ? [] : [b.id]))
+    if (ids.length === 0) return false
+    selected = ids[Math.max(0, Math.min(ids.length - 1, ids.indexOf(v.selected ?? "") + by))]
+    host.changed()
+    return true
+  }
+
+  function select(id: string) {
+    touches++
+    selected = id
+    host.changed()
+  }
+
+  /** What waits, one line each, for the part of the screen that is always there. */
+  function brief(most: number): Line[] {
+    const all: Line[] = [
+      ...(waiting?.changes ?? []).map((c): Line => [span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`), span(` · ${c.current ? "" : `${c.repository} · `}${c.line}`, "dim")]),
+      ...(waiting?.allows ?? []).map((a): Line => [span("● ", "warn"), span(place(a.file, a.line)), span(` · ${a.current ? "" : `${a.repository} · `}the agent asks for an exception`, "dim")]),
+    ]
+    return all.length > most ? [...all.slice(0, most), line(`and ${all.length - most} more`, "dim")] : all
+  }
+
+  /** The line that says what waits or what is running; "" when there is neither. */
+  function status(): string {
+    if (job !== null) return `Foreman: ${job.label} ${seconds()}s`
+    if (pending !== null) return "Foreman: needs your answer"
+    return count() === 0 ? "" : `Foreman: ${count()} waiting for you`
+  }
+
+  function stop() {
+    clearInterval(tick)
+  }
+
+  return { view, press, move, select, refresh, lookWaiting, during, count, brief, status, stop, where: where_, moved, home: () => go(HOME) }
+}

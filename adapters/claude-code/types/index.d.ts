@@ -39,6 +39,7 @@ export type Rejection = {
   problem: string | null
   number: number
   title: string
+  slug: string
   head: string
   digest: string
   before: string

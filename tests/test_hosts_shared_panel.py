@@ -1,0 +1,156 @@
+"""The panel pi and OpenCode share (``adapters/shared/panel.ts``): what is on it, what each key does, and what it does
+not do when answers cross. Driven by node or bun with a stand-in for the harness (``tests/shared_panel.mjs``), against
+the real Python side with the board's fake gh and a fake reviewer (no network, no model), or against answers the
+scenario gives. How each harness draws it was seen in its own terminal (``adapters/pi/README.md``,
+``adapters/opencode/README.md``)."""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+
+import test_hosts_opencode as base
+import test_hosts_opencode_tui as tui
+from tests_support import ROOT
+
+from foreman_hosts import opencode, pi
+
+HOOK = tui.FAKE_HOOK.replace('gh.add(["pr", "view", "7"]', 'gh.add(["pr", "list"], [tb.pr_item(7, "Change things", "feature", (3,))])\n'
+                             'gh.add(["issue", "list"], [])\ngh.add(["pr", "view", "7"]')
+
+
+@unittest.skipUnless(base.RUNTIME, "needs bun, or node 22.6 or newer, to run the panel's TypeScript")
+class SharedPanel(tui.Writes):
+    # the inherited tests are the TUI's own
+    test_merge_asks_and_only_the_pick_starts_the_merge_of_the_commit_reviewed = None
+    test_reject_close_asks_first_and_a_closed_dialog_posts_nothing = None
+
+    def panel(self, scenario, real=True, **env):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home, exist_ok=True)
+        extra = [self.hook(HOOK, tests=tui.TESTS, log=self.log), sys.executable] if real else []
+        r = subprocess.run(base.RUNTIME + [os.path.join(tui.TESTS, "shared_panel.mjs"), os.path.realpath(self.root), scenario, *extra],
+                           capture_output=True, env=dict(os.environ, HOME=home, USERPROFILE=home, **env), timeout=180)
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        out = json.loads(r.stdout.decode())
+        self.assertTrue(out["attended"])
+        return out
+
+    def test_a_merge_is_confirmed_in_the_dialog_and_merges_the_commit_reviewed(self):
+        out = self.panel("merge", FAKE_PR="clean")
+        self.assertIn("OTHER PULL REQUESTS", [b["heading"]["title"] for b in out["home"]["blocks"] if b.get("heading")])
+        self.assertEqual(out["change"]["title"], "#7 Change things")
+        self.assertIn("m", out["change"]["keys"])
+        self.assertEqual([d[1] for d in out["cancelled"]["dialogs"]], [["cancel", "merge"]])  # it starts on doing nothing
+        self.assertIn("Merge PR #7 of acme/widgets", out["cancelled"]["dialogs"][0][0])
+        self.assertNotIn("was not merged", "".join(out["read"]))      # read: it leaves the panel
+        self.assertIn("Merge #7", "".join(out["running"]["lines"]))   # in view from its start
+        self.assertNotIn("m", sum((b["keys"] for b in out["running"]["blocks"]), []))
+        self.assertIn("merged PR #7 (squash) in acme/widgets", "".join(out["merged"]["screen"]["lines"]))
+        self.assertEqual(self.writes(), [tui.MERGE])                  # one gh write, pinned to the commit
+
+    def test_a_rejection_posts_the_comment_the_form_showed(self):
+        out = self.panel("reject", FAKE_PR="blocked")
+        self.assertNotIn("m", out["blocked"]["keys"])                 # a blocked change offers no merge
+        self.assertEqual(out["form"]["keys"], ["e", "c", "p", "escape"])
+        self.assertEqual(out["kept"], "Reject #7")                    # Cancel leaves the form as it was
+        self.assertEqual([d[1] for d in out["posted"]["dialogs"][1:]], [["cancel", "yes"]] * 2)
+        self.assertEqual([w[:2] for w in self.writes()], [["pr", "comment"], ["pr", "close"]])
+        shown = " ".join(" ".join(out["form"]["blocks"][0]["lines"]).split())
+        self.assertIn("say why in two lines", shown)
+        self.assertIn(shown, " ".join(" ".join(out["posted"]["screen"]["lines"]).split()))  # the reply repeats what was posted
+
+    def test_an_exception_is_allowed_only_after_the_dialog(self):
+        self.write("tests/test_cart.py", base.MARKED)
+        self.git("add", "-A")
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home, exist_ok=True)
+        request = {"event": "shell", "command": "git commit -m x", "cwd": os.path.realpath(self.root), "session": "s1", "turn": ""}
+        hook = self.hook(HOOK, tests=tui.TESTS, log=self.log)
+        subprocess.run([sys.executable, "-I", hook, "opencode"], input=json.dumps(request).encode(), check=True, capture_output=True,
+                       env=dict(os.environ, HOME=home, USERPROFILE=home))
+        out = self.panel("allow", FAKE_PR="clean")
+        self.assertEqual([b["keys"] for b in out["home"]["blocks"] if (b.get("id") or "").startswith("allow:")], [["a", "n"]])
+        self.assertEqual(out["stillWaits"], 1)
+        self.assertEqual([d[1] for d in out["dialogs"]], [["cancel", "yes"]] * 2)
+        self.assertIn("tests/test_cart.py", out["dialogs"][0][0])
+        self.assertIn("Nothing waits for you.", out["after"]["blocks"][0]["lines"])
+
+    def test_answers_that_cross_and_keys_pressed_twice(self):
+        out = self.panel("races", real=False)
+        self.assertEqual(out["newest"], ["change:/r#2", "change:/r#3"])
+        self.assertEqual(out["selected"], "change:/r#3")
+        self.assertEqual(out["beside"], {"more": [], "keys": ["enter"], "title": "Foreman"})
+        self.assertIsNone(out["exclusive"])
+        self.assertIn("Merge #3", out["status"])
+        self.assertEqual(out["later"]["dialogs"], 0)                  # nothing opened over the person's typing
+        self.assertIn("needs your answer", out["later"]["notice"][0][0])
+        self.assertEqual(out["later"]["status"], "Foreman: needs your answer")
+        self.assertEqual(out["later"]["first"]["id"], "question")
+        self.assertEqual(out["dismissed"]["sent"], 0)                 # a closed question sends nothing
+        self.assertEqual(out["dismissed"]["dialogs"], [["Merge PR #3?\nmore", ["cancel", "merge"]]])
+        self.assertIn("It is not known whether it merged", "".join(out["unknown"]))
+
+    def test_a_question_waits_when_the_person_went_on_and_a_session_that_was_left_breaks_nothing(self):
+        out = self.panel("left", real=False)
+        self.assertEqual(out["wentOn"]["dialogs"], 0)                 # an Enter meant for #1 cannot answer about #2
+        self.assertEqual(out["wentOn"]["title"], "#1")
+        self.assertIn("needs your answer", out["wentOn"]["notice"][0][0])
+        self.assertEqual(out["arrived"], [0, 1, 0])                   # told once, and not after a look that failed
+        self.assertEqual(out["gone"], 0)                              # read while the session was left: dropped, not thrown
+
+    def test_a_late_answer_or_a_failed_one_is_not_taken_for_another(self):
+        out = self.panel("late", real=False)
+        self.assertEqual(out["title"], "Reject #2")
+        shown = json.dumps(out["failed"])
+        self.assertIn("python3 is gone", shown)
+        self.assertNotIn("Nothing waits", shown)
+        self.assertEqual(out["moved"]["count"], 0)
+        self.assertEqual(out["moved"]["blocks"]["lines"], ["Reading…"])
+        self.assertEqual(out["unread"]["lines"], ["Foreman could not run: python3 is gone"])
+
+    def test_long_lists_are_cut_out_loud_and_text_carries_no_terminal_codes(self):
+        out = self.panel("words", real=False)
+        shown = json.dumps(out, ensure_ascii=False)
+        self.assertNotIn("\\u001b", shown)
+        self.assertNotIn("\u202e", shown)
+        self.assertEqual(out["home"]["blocks"][0]["heading"], {"title": "WAITING FOR YOU", "count": 9})
+        self.assertIn(["and 2 more"], [b["lines"] for b in out["home"]["blocks"]])
+        self.assertEqual((len(out["brief"]), out["brief"][-1]), (5, "and 5 more"))
+        self.assertEqual(out["plain"], "a[2J  b\nc1m")
+        self.assertEqual((out["closed"], out["unknown"]), (1, False))
+
+
+class Files(unittest.TestCase):
+    """Without a build step, a file loads only where its imports exist: each harness gives its own library to its view."""
+
+    def test_each_file_imports_only_what_its_harness_gives(self):
+        allowed = {"shared/panel.ts": (), "pi/panel.ts": ("@earendil-works/pi-tui", "../shared/panel.ts"),
+                   "opencode/panel.tsx": ("solid-js", "../shared/panel.ts")}
+        for name, given in allowed.items():
+            with open(os.path.join(ROOT, "adapters", *name.split("/")), encoding="utf-8") as fh:
+                found = re.findall(r'(?m)^import (?!type )[^"]*"([^"]+)"', fh.read())
+            self.assertEqual(sorted(found), sorted(given), name)
+
+
+class Route(base.OpenCodeCase):
+    """``view`` and ``act`` through the entry point pi and OpenCode run."""
+
+    def answer(self, dialect, **request):
+        out = io.StringIO()
+        code = dialect.main(io.StringIO(json.dumps(dict({"cwd": self.root, "session": "s1"}, **request))), out)
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_a_view_answers_and_an_act_needs_the_json_true(self):
+        for dialect in (pi, opencode):
+            self.assertEqual(self.answer(dialect, event="view", what="waiting")["changes"], [])
+            for attended in ({}, {"attended": "true"}, {"attended": 1}):
+                self.assertIn("nobody is attending", self.answer(dialect, event="act", action="allow", id="abcd1234", path=self.root, **attended)["refused"])
+            self.assertIn("refused", self.answer(dialect, event="act", action="merge", attended=True))
+
+
+if __name__ == "__main__":
+    unittest.main()
