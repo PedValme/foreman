@@ -8,6 +8,7 @@ in Python, where it is tested.
 Request (a JSON object; ``event`` decides which other keys are read)::
 
     {"event": "shell",      "command": "...", "cwd": "...", "session": "...", "turn": "..."}
+    {"event": "scheduled",  "command": "...", "cwd": "...", ...}   a command stored to run later through no hook
     {"event": "write",      "path": "...", "content": "...", ...}                 a whole file
     {"event": "write",      "path": "...", "old": "...", "new": "...", "replace_all": false, ...}   a replacement
     {"event": "write",      "path": "...", ...}                                   a change the extension cannot read
@@ -86,7 +87,7 @@ from typing import Callable, Optional
 
 from . import core
 
-EVENTS = ("shell", "write", "patch", "turn_start", "turn_end", "command")
+EVENTS = ("shell", "scheduled", "write", "patch", "turn_start", "turn_end", "command")
 
 
 def _text(value) -> str:
@@ -138,6 +139,8 @@ def answer(host: core.Host, request: dict) -> dict:
     cwd, session, turn = _text(request.get("cwd")), _text(request.get("session")), _text(request.get("turn"))
     if event == "shell":
         decision = core.pre_shell(host, _required(request, "command"), cwd, session, turn)
+    elif event == "scheduled":
+        decision = core.pre_scheduled(host, _required(request, "command"), cwd)
     elif event == "write":
         path = _required(request, "path")
         if not path.strip():
@@ -165,7 +168,7 @@ def answer(host: core.Host, request: dict) -> dict:
 def _failed(request, error: Exception) -> Optional[dict]:
     """The adapter itself failed. A command the gate would have inspected goes to the person; nothing else is
     held up by Foreman's own fault."""
-    if isinstance(request, dict) and request.get("event") == "shell" and core.looks_gated(request.get("command")):
+    if isinstance(request, dict) and request.get("event") in ("shell", "scheduled") and core.looks_gated(request.get("command")):
         return {"action": core.ASK, "message": "Foreman could not inspect this command: %s: %s. Approve only if you "
                                                "have checked the change yourself." % (type(error).__name__, error)}
     return None

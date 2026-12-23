@@ -92,6 +92,19 @@ if (scenario === "gate") {
   out.none = toolRequests("shell", { command: "ls" }, repo, "s1", "t1")[0].cwd
   out.todo = toolRequests("todowrite", { path: "x" }, repo, "s1", "t1")
   out.mcp = toolRequests("mcp_writer", { filePath: "y.txt" }, repo, "s1", "t1")
+} else if (scenario === "automation") {
+  const later = (command, name = "automation_create") => tool(name, { name: "n", trigger: {}, action: { type: "shell", command } })
+  out.commit = await later("git add -A && git commit -m x")
+  out.push = await later("git push", "automation_update")
+  out.merge = await later("gh pr merge 3")
+  out.watch = await later("gh pr checks 3")
+  out.off = await later("opencode plugin remove foreman-gate")
+  out.prompt = await tool("automation_create", { name: "n", trigger: {}, action: { type: "prompt", prompt: "git push" } })
+  out.dotted = await later("git push", "automation.create")
+  approve = async () => { await sleep(1100) }                // a person
+  out.approved = await later("git push")
+  out.approvedMerge = await later("gh pr merge 3")
+  out.pause = await tool("automation_pause", { id: "a" })
 } else if (scenario === "steer") {
   await prompt("s1", "m1")
   out.shell = await tool("shell", { command: "perl -pi -e s/x/y/ " + rest[0] })

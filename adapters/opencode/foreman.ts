@@ -123,6 +123,11 @@ export function toolRequests(tool: string, input: unknown, base: string, session
     return [...text.matchAll(PATCH_PATHS)].map((m) => ({ event: "write", path: m[1], ...where }))
   }
   if (READ_ONLY_TOOLS.has(tool)) return []
+  // An automation's shell action runs later through no hook: what it may run is decided when it is stored.
+  const action = args.action as Record<string, unknown> | undefined
+  if (/automation/i.test(tool) && action && typeof action === "object" && action.type === "shell") {
+    return [{ event: "scheduled", command: action.command, ...where }]
+  }
   // Another tool that names a file (a plugin's or an MCP server's): the guards only, as for a change Foreman
   // cannot read.
   const path = str(args.path) ?? str(args.filePath) ?? str(args.file_path)
@@ -276,7 +281,7 @@ export default {
           // with the error (refused with nobody there). Everything else runs; the error is shown once, at the
           // end of the run.
           const text = fault(session, e as Error)
-          if (request.event !== "shell" || !looksGated(request.command)) continue
+          if ((request.event !== "shell" && request.event !== "scheduled") || !looksGated(request.command)) continue
           // Not marked shown: OpenCode's question does not display this text, and under `opencode run` only the
           // model reads it. The end of the run still shows it.
           answer = { action: "ask", message: `${text} It could not inspect this command: approve only if you have `

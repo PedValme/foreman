@@ -96,6 +96,10 @@ of `examples/cart` with the link above:
   carries a secret; the model reads Foreman's message as the tool's error. An agent-run `gh pr merge` is always
   refused. Seen: a `sed` that added `@unittest.skip` and then `git add -A && git commit -m wip` was refused with
   `[test-skipped] tests/test_cart.py:10` and no commit was made; `gh pr merge 7` was refused.
+- **Before an automation is stored** (tested, not seen in a session; OpenCode 2.6.7's source read). OpenCode runs an
+  automation's shell action later without any plugin hook, so when the agent creates or changes one that would
+  commit, push or open a pull request you are asked (with nobody there, it is refused), and one that would merge is
+  refused. A script it runs is not read.
 - **Before a write.** `write`, `edit` and `patch` that switch off a test are refused. Seen: an `edit` that added the
   skip.
 - **Before the agent finishes.** When the session is about to go idle and the run changed the working tree and left
