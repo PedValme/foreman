@@ -100,6 +100,10 @@ if (scenario === "gate") {
   out.watch = await later("gh pr checks 3")
   out.off = await later("opencode plugin remove foreman-gate")
   out.prompt = await tool("automation_create", { name: "n", trigger: {}, action: { type: "prompt", prompt: "git push" } })
+  out.dotted = await later("git push", "automation.create")
+  approve = async () => { await sleep(1100) }                // a person
+  out.approved = await later("git push")
+  out.approvedMerge = await later("gh pr merge 3")
   out.pause = await tool("automation_pause", { id: "a" })
 } else if (scenario === "steer") {
   await prompt("s1", "m1")

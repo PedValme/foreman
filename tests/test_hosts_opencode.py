@@ -335,13 +335,15 @@ class Plugin(OpenCodeCase):
         self.assertEqual([(r["event"], r["path"]) for r in out["mcp"]], [("write", "y.txt")])
 
     def test_an_automation_cannot_publish_later(self):
-        # OpenCode runs an automation's shell action through no hook: with a clean tree, it is refused when stored
+        # OpenCode runs an automation's shell action through no hook: with a clean tree, it is stopped when stored
         out = self.drive("automation")
-        for key, said in (("commit", "git commit"), ("push", "git push"), ("merge", "gh pr merge")):
+        for key in ("commit", "push", "dotted"):  # a question, and nobody there to answer it
             self.assertFalse(out[key]["ok"], key)
-            self.assertIn("`%s` later" % said, json.dumps(out[key]))
+            self.assertIn("cannot read this scheduled command", json.dumps(out[key]))
+        for key in ("merge", "approvedMerge"):
+            self.assertIn("merging is the user's decision", json.dumps(out[key]))
         self.assertFalse(out["off"]["ok"])
-        for key in ("watch", "prompt", "pause"):
+        for key in ("watch", "prompt", "pause", "approved"):
             self.assertTrue(out[key]["ok"], key)
 
     def test_a_run_that_only_talked_is_not_sent_back(self):

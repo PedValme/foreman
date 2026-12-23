@@ -617,14 +617,14 @@ def pre_shell(host: Host, command, cwd: str = "", session: str = "", turn: str =
     return _decision(host, out)
 
 
-_LATER = ("Foreman blocked this scheduled command: it runs `%s` later, when nobody has read the change it would publish. "
-          "Run it yourself when the change is ready: Foreman reads it then.")
-_SAYS = {"commit": "git commit", "push": "git push", "pr-create": "gh pr create", "pr-merge": "gh pr merge"}
+_LATER = ("Foreman cannot read this scheduled command (`%s`): it runs later, on a change that does not exist yet. "
+          "Approve only if it may run unread; otherwise the agent runs it when the change is ready, and Foreman reads it then.")
 
 
 def pre_scheduled(host: Host, command, cwd: str = "") -> Optional[dict]:
     """Before the agent stores ``command`` to run by itself later, where the harness calls no hook when it runs: the
-    diff it will publish does not exist yet, so a command the gate would inspect is refused whatever the tree holds."""
+    diff it will publish does not exist yet, so a command the gate would inspect is one it cannot read: the person
+    decides (docs/rules.md, rule 2). A merge is never the agent's (rule 18)."""
     if not isinstance(command, str) or not command.strip():
         return None
     guard = _guard_command(host, command, cwd)
@@ -633,7 +633,9 @@ def pre_scheduled(host: Host, command, cwd: str = "") -> Optional[dict]:
     kinds = [a.kind for a in gate.parse_actions(command, cwd or os.getcwd())]
     if not kinds:
         return None
-    return {"action": BLOCK, "message": _LATER % _SAYS.get(kinds[0], kinds[0])}
+    if "pr-merge" in kinds:
+        return {"action": BLOCK, "message": "Foreman blocked this scheduled command: merging is the user's decision."}
+    return {"action": ASK, "message": _LATER % " ".join(command.split())[:120]}
 
 
 def looks_gated(command) -> bool:
