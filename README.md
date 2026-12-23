@@ -51,7 +51,7 @@ Use both. The hook corrects the agent while it works. The check in CI is the one
 | In | Install | What you get |
 |---|---|---|
 | Hermes Agent, 0.23.4 or later | `hermes plugins install foreman --enable`, from Hermes's plugin catalog; or, at a commit you reviewed, `hermes plugins install PedValme/foreman/plugin --ref <commit SHA> --enable` | everything: the gate, the review, `/foreman`, notices to your phone and a panel in Hermes Desktop |
-| Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, `/foreman:status` and `/foreman:allow` |
+| Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, and `/foreman`: a panel beside the chat to decide, merge and reject |
 | Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate`, then trust its hooks with `/hooks`: until then nothing is checked, and `codex exec` does not say so | the gate, the review and `foreman status` |
 | pi | `pi install git:github.com/PedValme/foreman` | the gate, the review and `/foreman` |
 | OpenCode 2 (`@opencode/cli`); on 1.x it does not load and nothing is checked | `opencode plugin add git+https://github.com/PedValme/foreman.git` | the gate, the review and `/foreman` in its terminal interface |
