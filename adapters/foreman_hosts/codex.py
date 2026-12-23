@@ -6,21 +6,22 @@ the field names of Claude Code (checked on Codex CLI 0.171.0, in ``codex exec``)
 - ``PreToolUse``: ``tool_name`` is ``Bash`` for a shell command and ``apply_patch`` for a file edit; in both,
   ``tool_input.command`` is a string: the command line, or the ``*** Begin Patch`` text.
   ``hookSpecificOutput.permissionDecision`` ``deny`` refuses the call and the model reads
-  ``permissionDecisionReason``. Codex has no ``ask``: a hook that answers it fails and the call goes on, so a
-  decision that needs a person is a refusal here, with the message saying why.
+  ``permissionDecisionReason``. Codex has no ``ask``: a hook that answers it fails and the call goes on. So a
+  decision that needs a person is put to them through Foreman's own server (``codex_dialog.py``), and is a refusal
+  with the reason where there is none.
 - ``Stop``: ``{"decision": "block", "reason": …}`` keeps the agent working with the reason as its next prompt.
-- ``UserPromptSubmit``: ``{"decision": "block", "reason": …}`` drops the prompt before any model turn. Only the
-  person's typing fires it, so it is where Foreman's commands live. Codex's interactive prompt refuses an unknown
+- ``UserPromptSubmit``: ``{"decision": "block", "reason": …}`` drops the prompt before any model turn. It is where
+  Foreman's commands live. Codex's interactive prompt refuses an unknown
   ``/name`` before any hook (read in its binary, not seen), so here they are typed as plain words, and only as
-  these exact one-line prompts: ``foreman``, ``foreman status [path]``, ``foreman allow``, ``foreman help``. Any
-  other prompt goes to the model.
+  these exact one-line prompts (``_PERSON_COMMAND``). Any other prompt goes to the model.
 
-Allowing a finding (``foreman allow <id>``) is not available in Codex yet: nothing Codex gives a hook was shown to
-tell the person's prompt in an interactive session from a prompt the model writes for a subagent or a resumed
-session, and with nobody attending ``allow`` must do nothing (docs/rules.md, rule 24). Listing what waits stays.
+Nothing Codex gives a hook tells the person's prompt from one the model writes for a subagent or a resumed session. So
+a prompt alone never decides (docs/rules.md, rule 24): ``allow``, ``merge``, ``reject`` and a change of reviewer are each
+confirmed in Codex's own dialog, which only the person can accept, and without Foreman's server they do nothing.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -30,7 +31,7 @@ from typing import Optional
 
 from foreman import gate
 
-from . import core
+from . import codex_dialog, core, neutral
 
 NAME = "codex"
 CLI = ("codex",)  # the command, and its npm package (`npx @openai/codex`) as core.programs names it
@@ -265,6 +266,7 @@ def host(env=None, data=None) -> core.Host:
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session, reviewer_caveat=REVIEWER_CAVEAT,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/codex/hooks.json)
+        board=core.BOARD_READS, writes_elsewhere=True,  # merge and reject only once confirmed (``_decide``)
     )
 
 
@@ -359,6 +361,14 @@ _NO_ALLOW_WORDS = (
 )
 
 
+_SLASH = re.compile(r"(?<![\w/.:-])/foreman(?=[ `]|$)", re.M)
+
+
+def typed_words(text: str) -> str:
+    """The board's commands as they are typed here: Codex's prompt refuses a `/foreman` it does not know."""
+    return _SLASH.sub("foreman", text)
+
+
 def codex_words(text: str) -> str:
     """The gate's text as it applies in Codex: no advice to run `foreman allow <id>`, which Codex refuses."""
     for pattern, new in _NO_ALLOW_WORDS:
@@ -378,10 +388,24 @@ def codex_words(text: str) -> str:
     return text
 
 
-def _pre_tool_answer(decision: Optional[dict]) -> Optional[dict]:
+def _put(session: str, decision: dict) -> Optional[dict]:
+    """What needs a person, put to them: None when they let the call run. Unchanged where nobody could be asked."""
+    try:
+        said = codex_dialog.ask(session, decision["message"] + "\n\nLet the agent run it?", [("no", "No"), ("yes", "Yes, run it")])
+    except codex_dialog.Nobody:
+        return decision
+    if said == "yes":
+        return None
+    why = "The user said no." if said == "no" else "Nobody answered Foreman's question in Codex."
+    return {"action": core.BLOCK, "message": "%s\n(%s)" % (decision["message"], why)}
+
+
+def _pre_tool_answer(decision: Optional[dict], session: str = "") -> Optional[dict]:
+    if decision and decision["action"] != core.BLOCK:
+        decision = _put(session, decision)
     if not decision:
         return None
-    message = codex_words(decision["message"])
+    message = decision["message"] if codex_dialog.is_there(session) else codex_words(decision["message"])
     if decision["action"] != core.BLOCK:  # `ask`: Codex would let the call through; refuse it with the reason
         message = _NEEDS_PERSON + message
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -396,15 +420,18 @@ _EFFORT_WORD = "(?:%s)" % "|".join(EFFORTS)
 _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
-    r"[ \t]*/?foreman(?:[ \t]+(?:status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help"
+    r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
+    r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
     % (_EFFORT_WORD, _MODEL_LIKE, _EFFORT_WORD), re.I)
 _ALLOW_ID = re.compile(r"[ \t]*/?foreman[ \t]+allow[ \t]+\S.*", re.I)  # of what is a command: a yes or a no
-NO_ALLOW = ("Foreman: allowing a finding is not available in Codex yet. Nothing Codex tells its hooks was shown to "
-            "tell your own prompt in an interactive session from a prompt the agent writes for a subagent or a "
-            "resumed session, and allowing must stay out of the agent's reach. To let a marked finding through, "
-            "fix it instead, or commit the change yourself in your own terminal.")
+NO_ALLOW = ("Foreman: allowing a finding is not available in this Codex session. A prompt does not show Foreman that you "
+            "typed it, so it asks you in a dialog, and the server that opens it (Foreman's plugin for Codex) is not "
+            "running here. To let a marked finding through, fix it instead, or commit the change yourself in your own "
+            "terminal.")
+NO_WRITES = ("Foreman: `%s` needs your confirmation in a dialog, and the server that opens it (Foreman's plugin for Codex) "
+             "is not running in this session. Nothing was done.")
 
 
 _SET_REVIEWER = re.compile(r"[ \t]*/?foreman[ \t]+reviewer[ \t]+\S.*", re.I)
@@ -421,17 +448,108 @@ def no_set_reviewer() -> str:
                 os.path.join(grants.store_dir(), "config.json"), "|".join(EFFORTS)))
 
 
-def person_reply(h: core.Host, prompt, cwd: str = "") -> Optional[str]:
+_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|merge|reject|reviewer)\b[ \t]*(.*)")
+_YES_NO = [("no", "No"), ("yes", "Yes")]
+MAX_QUESTIONS = 3  # as neutral.py: a question can change between two runs, when what it is about did
+NOT_CONFIRMED = "Foreman: you did not confirm it, so nothing was done."
+MAX_SHOWN = 1600   # of a comment, in a dialog: the rest is said to be there
+
+
+def _deciding_host(h: core.Host) -> core.Host:
+    """``h`` for what the person confirms in the dialog: nothing it runs decides before they accepted a question."""
+    return dataclasses.replace(h, board=core.BOARD_READS + core.BOARD_WRITES, attended=lambda: True)
+
+
+def _asked(h: core.Host, args: str, cwd: str, session: str) -> str:
+    """A command that may ask (which repository, merge this commit): run, asked in the dialog, and run again."""
+    answer = None
+    for _nth in range(MAX_QUESTIONS + 1):
+        said = neutral.answer(h, {"event": "command", "args": args, "cwd": cwd, "session": session, "answer": answer})
+        if "question" not in said:
+            return typed_words(said["reply"])
+        question = said["question"]
+        options = [(o["value"], o["label"]) for o in question["options"]]
+        options.sort(key=lambda o: o[0] != "cancel")  # the dialog starts on the first: never on the one that merges
+        value = codex_dialog.ask(session, question["question"], options)
+        if value is None:
+            return NOT_CONFIRMED
+        answer = {"id": question["id"], "value": value}
+    return "Foreman: the question kept changing, so nothing was done."
+
+
+def _finding(wanted: str) -> str:
+    from foreman import grants
+    for entry in grants.pending():
+        if entry.get("id") == wanted.partition(":")[0]:
+            return "\n[%s] %s: %s\nin %s" % tuple(core.gate.detector.one_line(str(entry.get(k) or "")) for k in
+                                               ("rule", "location", "message", "repo"))
+    return ""
+
+
+def _reject(h: core.Host, rest: str, cwd: str, session: str) -> str:
+    """The comment a rejection posts, shown whole or cut with a word, and posted only as it was shown."""
+    from . import panel  # late: it loads the board
+    number, _, note = rest.strip().lstrip("#").partition(" ")
+    close = bool(re.match(r"--close\b", note.strip()))
+    note = re.sub(r"^--close\b", "", note.strip()).strip()
+    where = {"cwd": cwd, "session": session, "number": int(number)}
+    form = panel.answer(h, dict(where, event="view", what="rejection"))
+    if form.get("problem") or form.get("refused"):
+        return form.get("problem") or form["refused"]
+    if form["needs_note"] and not note:
+        return "Foreman found nothing to give as a reason for rejecting PR #%s: add a note after its number." % number
+    text = form["before"] + (form["note_heading"] + note if note else "") + form["after"]
+    shown = text if len(text) <= MAX_SHOWN else text[:MAX_SHOWN] + "\n… (%d more characters)" % (len(text) - MAX_SHOWN)
+    if codex_dialog.ask(session, "Post this on PR #%s of %s%s?\n\n%s" % (
+            number, form["slug"], ", and close it" if close else "", shown), _YES_NO) != "yes":
+        return NOT_CONFIRMED
+    done = panel.answer(h, dict(where, event="act", action="reject", note=note, close=close, repo=form["path"],
+                                head=form["head"], digest=form["digest"]))
+    return typed_words(done.get("reply") or done["refused"])
+
+
+def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
+    """``allow <id>``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
+    h = _deciding_host(h)
+    if name == "merge":  # its own question names the commit, the CI and the review's notes
+        return _asked(h, "merge " + rest, cwd, session)
+    if name == "reject":
+        return _reject(h, rest, cwd, session)
+    if name == "allow":
+        wanted = " ".join(w for w in rest.split() if w != "--deny")
+        question = ("Say no to this exception the agent asked for?%s" if "--deny" in rest.split() else
+                    "Allow this exact finding for 24 hours?%s") % (_finding(wanted) or "\n" + wanted)
+    else:
+        question = "Change who reviews in Codex, or when, to `%s`?" % rest
+    if codex_dialog.ask(session, question, _YES_NO) != "yes":
+        return NOT_CONFIRMED
+    return typed_words(core.person_reply(h, "%s %s" % (name, rest), cwd, session))
+
+
+def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Optional[str]:
     """Foreman's answer when ``prompt`` is exactly one of its commands, else None (the prompt goes to the model)."""
     if not isinstance(prompt, str) or not _PERSON_COMMAND.fullmatch(prompt):
         return None
+    decides = _DECIDES.fullmatch(prompt)
+    name, rest = (decides.group(1).lower(), decides.group(2).strip()) if decides else ("", "")
+    is_there = codex_dialog.is_there(session, codex_dialog.FIND_SECONDS if name in core.BOARD_WRITES or rest else 0.0)
+    if is_there:
+        try:
+            if name in core.BOARD_WRITES or rest:
+                return _decide(h, name, rest, cwd, session)
+            words = prompt.strip().lstrip("/").split(None, 1)
+            return _asked(_deciding_host(h), words[1] if len(words) > 1 else "", cwd, session)
+        except codex_dialog.Nobody:
+            return NO_WRITES % h.person(name or "use")
+    if name in core.BOARD_WRITES:
+        return NO_WRITES % h.person(name)
     if _ALLOW_ID.fullmatch(prompt):
         return NO_ALLOW
     if _SET_REVIEWER.fullmatch(prompt):
         return no_set_reviewer()
     words = prompt.strip().lstrip("/").split(None, 1)
     args = words[1] if len(words) > 1 else ""
-    reply = codex_words(core.person_reply(h, args, cwd)).replace(
+    reply = codex_words(typed_words(core.person_reply(h, args, cwd, session))).replace(
         "who reviews: show it, set it, or `default`", "who reviews: show it (setting it is not available in Codex)")
     if args.lower() in ("allow", "help"):
         reply += "\n\n" + NO_ALLOW
@@ -444,9 +562,9 @@ def answer(data: dict, env=None) -> Optional[dict]:
     event = data.get("hook_event_name")
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("turn_id"))
     if event == "PreToolUse":
-        return _pre_tool_answer(_pre_tool(h, data))
+        return _pre_tool_answer(_pre_tool(h, data), session)
     if event == "UserPromptSubmit":
-        reply = person_reply(h, data.get("prompt"), cwd)
+        reply = person_reply(h, data.get("prompt"), cwd, session)
         if reply is not None:
             return {"decision": "block", "reason": reply}
         core.turn_start(h, cwd, session, turn)
@@ -454,7 +572,8 @@ def answer(data: dict, env=None) -> Optional[dict]:
     if event == "Stop":
         decision = core.end_of_turn(h, cwd, session, turn)
         if decision and decision["action"] == core.CONTINUE:
-            return {"decision": "block", "reason": codex_words(decision["message"])}
+            message = decision["message"] if codex_dialog.is_there(session) else codex_words(decision["message"])
+            return {"decision": "block", "reason": message}
         if decision and decision["action"] == core.NOTICE:  # for the person; the turn ends
             return {"systemMessage": decision["message"]}
     return None
@@ -486,7 +605,11 @@ def main(stdin=None, stdout=None, env=None) -> int:
     if not isinstance(data, dict):
         return 0
     try:
-        out = answer(data, env)
+        if "hook_event_name" not in data and "event" in data:  # Foreman's own server, for the agent's `foreman_check`
+            from . import panel  # late: it loads the board and its reader
+            out = panel.answer(host(env, data), data)
+        else:
+            out = answer(data, env)
     except Exception as e:  # never a stack trace instead of a decision
         sys.stderr.write("Foreman: %s: %s\n" % (type(e).__name__, e))
         out = _failed(data, e)

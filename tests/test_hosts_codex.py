@@ -285,7 +285,8 @@ class PersonCommands(CodexCase):
         for text in ("foreman status looks wrong, why?", "foreman help me fix the failing commit",
                      "foreman allow me to explain", "foreman review this diff please", "foreman\nstatus",
                      "foreman status\nand also fix it", "foreman: status", "foreman status a b",
-                     "please run foreman status", "foreman board"):
+                     "please run foreman status", "foreman board please", "foreman merge it now",
+                     "foreman reject this idea", "foreman use the other repository"):
             self.assertIsNone(self.prompt(text), text)
         for text in ("foreman", "foreman status", "foreman status tests", "/foreman help", "  FOREMAN help  ",
                      "foreman allow", "foreman allow 3f2a"):
@@ -296,19 +297,22 @@ class PersonCommands(CodexCase):
         self.assertEqual(out["decision"], "block")
         self.assertIn("Foreman: CLEAN", out["reason"])
         self.assertEqual(core._load(codex.host(), "sess-1"), {})  # the person's command is not a turn
-        self.assertIn("Foreman: CLEAN", self.prompt("foreman")["reason"])
+        self.assertIn("Foreman board: repo", self.prompt("foreman")["reason"])  # alone, the board, as in Hermes
         self.assertIn("Foreman: CLEAN", self.prompt("  /foreman status")["reason"])
 
     def test_help_names_the_commands_as_typed_in_codex(self):
         reason = self.prompt("foreman help")["reason"]
         self.assertIn("In Codex:", reason)
         self.assertIn("foreman status", reason)
-        self.assertIn("not available in Codex yet", reason)
+        self.assertIn("not available in this Codex session", reason)
         self.assertCodexWords(reason)
 
     def test_a_hermes_only_subcommand_goes_to_the_model(self):
-        self.assertIsNone(self.prompt("foreman board"))  # not one of Codex's forms: the model gets it
-        self.assertIsNone(self.prompt("foreman merge"))
+        self.assertIsNone(self.prompt("foreman notify on"))  # not one of Codex's forms: the model gets it
+
+    def test_what_decides_does_nothing_with_no_dialog_to_confirm_it_in(self):
+        for text in ("foreman merge", "foreman merge 7", "foreman reject 7 --close not needed"):
+            self.assertIn("needs your confirmation in a dialog", self.prompt(text)["reason"], text)
 
     def test_allowing_a_finding_is_not_available_in_codex(self):
         self.write("tests/test_cart.py", MARKED)
@@ -318,13 +322,13 @@ class PersonCommands(CodexCase):
         for text in ("foreman allow %s" % short_id, "/foreman allow %s" % short_id, "foreman allow --deny %s" % short_id,
                      "foreman allow %s --deny" % short_id):
             refused = self.prompt(text)["reason"]
-            self.assertIn("not available in Codex yet", refused)
+            self.assertIn("not available in this Codex session", refused)
             self.assertNotIn("allowed", refused)
         self.assertEqual([e["id"] for e in grants.pending()], [short_id])
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
         listing = self.prompt("foreman allow")["reason"]  # listing what waits stays
         self.assertIn(short_id, listing)
-        self.assertIn("not available in Codex yet", listing)
+        self.assertIn("not available in this Codex session", listing)
 
     def test_no_codex_answer_advises_allowing_by_id(self):
         self.prompt("make the tests pass")
@@ -484,6 +488,21 @@ class HooksFile(unittest.TestCase):
         self.assertTrue(manifest["hooks"].startswith("./"))
         plugin_hooks = json.loads(self.read(*manifest["hooks"][2:].split("/")))
         by_hand = json.loads(self.read("adapters", "codex", "hooks.json"))
+        # What the plugin adds is the way to its server: which session this is, and time for a dialog.
+        servers = json.loads(self.read(*manifest["mcpServers"][2:].split("/")))["mcpServers"]
+        self.assertEqual(servers["foreman"]["args"], ["-I", "./adapters/hook.py", "codex-dialog"])
+        own = 0
+        for groups in plugin_hooks["hooks"].values():
+            for group in groups:
+                for hook in [h for h in group["hooks"] if h["type"] == "mcp_tool"]:
+                    self.assertEqual((hook["server"], hook["tool"]), ("foreman", "session"))
+                    group["hooks"].remove(hook)
+                    own += 1
+        self.assertEqual(own, 2)
+        self.assertEqual(plugin_hooks["hooks"].pop("SessionStart"), [{"hooks": []}])
+        for hooks in (plugin_hooks, by_hand):
+            for groups in hooks["hooks"].values():
+                groups[0]["hooks"][0].pop("timeout")
         self.assertEqual(json.dumps(plugin_hooks).replace("${PLUGIN_ROOT}", "/path/to/foreman"), json.dumps(by_hand))
 
     def test_a_copy_codex_installed_is_foremans_whole_wherever_its_home_is(self):

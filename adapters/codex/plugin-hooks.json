@@ -1,17 +1,25 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "timeout": 10}
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "^(Bash|apply_patch|Edit|Write)$",
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 30}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 600}
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 1500},
+          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "timeout": 10}
         ]
       }
     ],

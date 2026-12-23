@@ -7,6 +7,7 @@ whose module is not in this installation yet is answered as "not available", nev
 MODULES = {
     "claude-code": "claude_code",
     "codex": "codex",
+    "codex-dialog": "codex_dialog",  # not a harness of its own: the server Codex's plugin starts, to ask the person
     "pi": "pi",
     "opencode": "opencode",
 }

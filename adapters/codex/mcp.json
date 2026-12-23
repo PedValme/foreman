@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "foreman": {"command": "python3", "args": ["-I", "./adapters/hook.py", "codex-dialog"], "cwd": "."}
+  }
+}
