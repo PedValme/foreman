@@ -8,8 +8,9 @@ Claude Code runs a command hook with one JSON object on standard input and reads
   ``-p``, Claude Code refuses it).
 - ``Stop``: ``{"decision": "block", "reason": …}`` keeps the agent working with the reason as its next instruction.
 - ``UserPromptSubmit``: ``{"decision": "block", "reason": …}`` shows the reason to the person and no model turn
-  happens. Only the person's typing fires it, so it is where Foreman's commands live: the plugin's
-  ``/foreman:status``, ``/foreman:allow`` and ``/foreman:help`` are answered here before they reach the model.
+  happens. It is where Foreman's commands live: the plugin's ``/foreman:status``, ``/foreman:allow`` and
+  ``/foreman:help`` are answered here before they reach the model. A prompt the agent schedules fires it too, which
+  ``_schedules_a_decision`` is for.
 """
 from __future__ import annotations
 
@@ -23,12 +24,14 @@ from . import core
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
+PROMPT_TOOLS = {"CronCreate", "ScheduleWakeup"}  # they store a prompt that Claude Code later sends as if typed
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}  # Monitor runs a `command` too (one that follows a socket has none)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the installed plugin
 
 # `claude plugin disable foreman`, and `claude plugin marketplace remove foreman-gate`, which uninstalls the
 # marketplace's plugins with it (seen on Claude Code 2.1.332).
 _PLUGIN_OFF = re.compile(r"(?i)\bplugins?\s+(?:marketplace\s+)?(?:disable|uninstall|remove|rm)\b")
+_ALL_OFF = re.compile(r"(?i)\bplugins?\s+disable\b.*\s(?:--all|-a)(?!\S)")  # every plugin, so this one too
 _FOREMAN = re.compile(r"(?i)\bforeman\b")
 _SETTINGS = re.compile(r"(?i)\.claude[/\\](?:managed-)?settings(?:\.local)?\.json")
 _PLUGINS_DIR = re.compile(r"(?i)\.claude[/\\]plugins\b")
@@ -48,7 +51,7 @@ def _switches_off(command: str, homes: tuple = (), cwd: str = "") -> bool:
         return _is_config(path) or any(h.is_file(path) for h in homes)
     for prog, words in core.programs(command):
         text = " ".join(words)
-        if prog in CLI and _PLUGIN_OFF.search(text) and _FOREMAN.search(text):
+        if prog in CLI and (_PLUGIN_OFF.search(text) and _FOREMAN.search(text) or _ALL_OFF.search(text)):
             return True
         # git that records a path or a message edits no settings
         if core.git_records(words, command, cwd, settings) if prog == "git" else core.only_reads(prog, words):
@@ -96,6 +99,19 @@ def _effort(data: dict) -> str:
     effort = data.get("effort") if isinstance(data, dict) else None
     level = effort.get("level") if isinstance(effort, dict) else None
     return level if level in EFFORTS else ""
+
+
+def _schedules_a_decision(prompt) -> Optional[dict]:
+    """The agent stores a prompt that would come back as the person's own `/foreman:allow <id>`. Claude Code runs
+    UserPromptSubmit for a scheduled prompt exactly as for a typed one (seen on 2.1.357 with ``CronCreate``: an
+    attended session, and no ``source`` in either), so it is refused here, when the agent stores it (docs/rules.md,
+    rule 24)."""
+    m = core._PERSON_COMMAND.match(prompt) if isinstance(prompt, str) else None
+    words = (m.group(1) or "").split() if m else []
+    if len(words) < 2 or words[0].lower() not in ("allow", "reviewer"):
+        return None
+    return {"action": core.BLOCK, "message": "Foreman blocked this call: `/foreman:%s` is the user's decision, typed by "
+                                             "them and never scheduled. Ask them instead." % words[0].lower()}
 
 
 def _short(text: str, limit: int = 300) -> str:
@@ -164,7 +180,7 @@ def host(env=None, data=None) -> core.Host:
         cli=CLI, switches_off=lambda command, cwd="": _switches_off(command, homes, cwd),
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         # Claude Code sets it for its hooks: "1" in an interactive session, "0" with -p or the SDK.
-        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1",
+        attended=lambda: env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1" and data.get("source", "user") == "user",
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/claude-code/hooks.json)
     )
@@ -180,6 +196,8 @@ def _pre_tool(h: core.Host, data: dict) -> Optional[dict]:
     if not isinstance(args, dict):
         return None
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("prompt_id"))
+    if tool in PROMPT_TOOLS:
+        return _schedules_a_decision(args.get("prompt"))
     if tool in SHELL_TOOLS:
         return core.pre_shell(h, args.get("command"), cwd, session, turn)
     if tool == "Write":
