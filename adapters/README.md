@@ -17,12 +17,13 @@ understands. It adds no rule and loosens none (docs/rules.md, rules 22 to 26).
 | `foreman_hosts/reviewer.py` | The review outside Hermes: a fresh session of the harness, and who it is |
 | `foreman_hosts/standin.py` | The board outside Hermes: `plugin/foreman/board.py` on a stand-in for Hermes's context |
 | `foreman_hosts/pi.py`, `opencode.py` | The dialects of those two: their guards and their words |
-| `foreman_hosts/panel.py` | What Claude Code's panel shows and does: the Hermes pane's own functions, one answer per run |
+| `foreman_hosts/panel.py` | What a panel shows and does (Claude Code, pi, OpenCode): the Hermes pane's own functions, one answer per run |
+| `shared/panel.ts` | The panel of pi and OpenCode, without its drawing: what is on it, its keys, what is running |
 | `claude-code/` | Claude Code's hooks, commands and panel (`panel/register.tsx`), named by `.claude-plugin/plugin.json` at the repository root |
 | `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` and `mcp.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
 | `foreman_hosts/codex_dialog.py` | Codex's dialog: the server Codex's plugin starts, and how a hook asks through it |
-| `pi/` | pi's extension (`foreman.ts`) and its [README](pi/README.md) |
-| `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`) and its [README](opencode/README.md) |
+| `pi/` | pi's extension (`foreman.ts`), how it draws the panel (`panel.ts`) and its [README](pi/README.md) |
+| `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`, and `panel.tsx`, which draws the panel) and its [README](opencode/README.md) |
 
 A new harness is one dialect module (its `core.Host` and a `main`), its own folder here with what the harness loads,
 and its tests. A harness that runs a command hook with JSON reads `claude_code.py` as its model; one whose extension
@@ -70,8 +71,8 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
 | Your commands, no model turn | `/foreman status` (`/foreman:status` where mods are off) | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
-| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | yes: `foreman` | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
-| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | confirmed in Codex's dialog | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
+| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | yes: `foreman` | yes: `/foreman` opens the panel in the terminal, and the rest answer in the chat | yes: in the TUI (its TUI part) `/foreman` opens the panel and the rest answer in a dialog; as an error notice elsewhere |
+| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | confirmed in Codex's dialog | typed or from the panel, confirmed in pi's selector | in the TUI only (its TUI part), typed or from the panel, confirmed in its select dialog |
 | Allowing a marked finding | typed in an interactive session | confirmed in Codex's dialog | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
 | When Foreman must ask you | the permission prompt | Codex's dialog | pi's dialog | the permission prompt |
 | With nobody attending | refused | refused | refused | refused |
@@ -83,7 +84,8 @@ plain attempt and not a disguised one.
 
 ## The board, on pi and OpenCode
 
-`/foreman` alone is the board there, as in Hermes: the branch and its verdict, the open pull requests and the
+`/foreman` alone is the board there, as in Hermes, wherever it is answered in text (`pi -p`, OpenCode's server command); in
+pi's terminal and in OpenCode's TUI it opens the panel instead (next section). The board: the branch and its verdict, the open pull requests and the
 issues they close, each change's stages. With it come `verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use`
 (pin the repository for the conversation). It is `plugin/foreman/board.py` as it is, run on a stand-in for Hermes's
 context (`foreman_hosts/standin.py`). When a command needs you to choose (which repository), Foreman's program
@@ -94,6 +96,27 @@ command prints the list and what to type. Seen on pi 1.5.0 in real sessions: wit
 "/foreman"`, `verdict`, `pipeline`, `use`), on a repository without a GitHub remote and on one with ten open pull
 requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight open pull requests) in a dialog, and
 `use` in its select dialog. Claude Code has it as a panel (below). In Codex it is a prompt, `foreman`.
+
+## The panel, on pi and in OpenCode's TUI
+
+`/foreman` opens it: what waits for you in any repository, this branch's verdict, the open pull requests, and each change with
+its reasons, its review and what is missing before it can merge. The arrows choose, `enter` opens, and one letter does the rest
+(`m` merge, `r` reject, `a` allow, `n` do not allow, `v` review, `s` who reviews); the keys of the moment are always on it, and in
+OpenCode they can be clicked. No letter merges, posts or allows by itself: a merge, a rejection, an allow and a "no" are each asked
+first in the harness's own dialog, which starts on "Cancel". On the reviewer's page a letter saves the setting it names. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
+a section in its sidebar and a word under the prompt. What is running is counted there in seconds, one thing at a time, and when
+a merge's question comes after you went on to something else, a notice says so and the question waits first in the panel.
+
+The two share one panel (`shared/panel.ts`) and each draws it (`pi/panel.ts`, `opencode/panel.tsx`); every answer and every action
+is `foreman_hosts/panel.py`, as in Claude Code ([why](../docs/decisions/0016.md)). It reads your repository with git, and GitHub
+with your own `gh`, when a session starts, when the agent ends a turn and while you use it. If it cannot load, the commands
+work as before.
+
+Seen on pi 1.11.0 and OpenCode 2.6.7 (and, opened only, OpenCode 2.3.2), in a terminal on macOS: with the demo repository's real
+pull requests, the panel, a change, the reviewer's page and a rejection's form with its note, cancelled at the last question; in pi, an
+exception allowed, which OpenCode's panel then stopped listing; with a stand-in for `gh` and for the reviewer, a merge to its
+end; and with a stand-in for the model, the notice at the end of a turn that left something for you. Tested, not seen: a
+rejection posted from the panel, and "do not allow".
 
 ## Merge and reject, on pi and in OpenCode's TUI
 

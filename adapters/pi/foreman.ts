@@ -11,6 +11,7 @@
  *   before_agent_start               -> {"event": "turn_start"}
  *   agent_before_settle              -> {"event": "turn_end"}  continue, once per run (Python counts)
  *   /foreman <args>                  -> {"event": "command"} the reply, shown to the person
+ *   /foreman, in pi's terminal       -> the panel (`panel.ts`): {"event": "view"} and {"event": "act"}
  *
  * Try it: `pi -e /path/to/foreman/adapters/pi/foreman.ts`. Needs Python 3.9+ as `python3` (or FOREMAN_PYTHON) and git.
  */
@@ -20,6 +21,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { PiPanel } from "./panel.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "hook.py");
@@ -27,7 +29,7 @@ const TIMEOUT_MS = 30_000; // neutral.py: no answer within 30 seconds is no answ
 // /foreman review waits for a model (seven minutes at most), and /foreman merge then for gh (three): neutral.py
 // gives a `command` twelve minutes where it can merge, so Foreman is never stopped while gh may still be merging
 export const COMMAND_TIMEOUT_MS = 720_000;
-const SHELL_TOOLS =new Set(["bash", "powershell"]);
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const PATH_KEYS = ["path", "file_path", "filePath", "file"];
 
@@ -243,6 +245,9 @@ export function optionLines(options: Option[]): string[] {
 	return new Set(labels).size === labels.length ? labels : labels.map((label, i) => `${i + 1}. ${label}`);
 }
 
+/** What may take minutes or writes: shown while it works, and never beside another (docs/rules.md, rule 28). */
+const LONG = /^\s*(review|merge|reject)\b/;
+
 export default function foreman(pi: ExtensionAPI) {
 	// pi starts a fresh copy of the extension for each session (startup, /new, /resume, /fork, /reload).
 	let errorShown = false;
@@ -260,6 +265,48 @@ export default function foreman(pi: ExtensionAPI) {
 		turn: "", // pi has no id for one run of the agent; turn_start marks where one begins
 	});
 
+	// The panel, only in pi's terminal interface. Without it (its file did not load) `/foreman` is the board in text.
+	let panel: PiPanel | undefined;
+	const decides = (ctx: ExtensionContext, message: string) =>
+		panel ? panel.covered(() => personDecides(ctx, message)) : personDecides(ctx, message);
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.mode !== "tui") {
+			return;
+		}
+		try {
+			const { mount } = await import("./panel.ts");
+			panel = mount(ctx, async (request, cwd, limitMs) => {
+				const answer = await ask(request, cwd, limitMs);
+				if (answer instanceof Error) {
+					throw answer;
+				}
+				return answer;
+			}, (now) => ({ cwd: now.cwd, session: now.sessionManager.getSessionId() || "", ...sessionOf(now) }));
+		} catch (e) {
+			show(ctx, `Foreman's panel could not load: ${(e as Error).message}. Its commands work without it.`, "error");
+			return;
+		}
+		void panel.refresh(); // not awaited: pi does not wait for it to start
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		const mine = panel;
+		if (!mine) {
+			return;
+		}
+		mine.use(ctx);
+		void mine.refresh().then((more) => {
+			if (more > 0) {
+				show(ctx, `Foreman: ${mine.count()} waiting for you. Open its panel with /foreman.`, "info");
+			}
+		}).catch(() => {}); // the session was left meanwhile
+	});
+
+	pi.on("session_shutdown", async () => {
+		panel?.stop();
+		panel = undefined;
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		for (const request of toolRequests(event.toolName, input, base(ctx))) {
@@ -267,7 +314,7 @@ export default function foreman(pi: ExtensionAPI) {
 			if (answer instanceof Error) {
 				if (request.event === "shell" && looksGated(text(request.command))) {
 					// a call the gate would inspect never passes unseen: the person decides, or nobody does
-					return personDecides(ctx, cannotRun(answer));
+					return decides(ctx, cannotRun(answer));
 				}
 				failed(ctx, `inspect a ${event.toolName} call`, answer);
 				continue;
@@ -280,7 +327,7 @@ export default function foreman(pi: ExtensionAPI) {
 				return { block: true, reason: message };
 			}
 			// "ask", and anything this extension does not know; a yes is to this request, not to the call's others
-			const refused = await personDecides(ctx, message);
+			const refused = await decides(ctx, message);
 			if (refused) {
 				return refused;
 			}
@@ -325,41 +372,58 @@ export default function foreman(pi: ExtensionAPI) {
 		};
 	});
 
+	/** One `/foreman <args>` the person typed: its reply, once every question it asks is answered. */
+	const answer = async (args: string, ctx: ExtensionContext): Promise<void> => {
+		// the review starts a session of pi and waits for it: ten minutes, not thirty seconds
+		const request: Request = {
+			event: "command",
+			args: args ?? "",
+			cwd: ctx.cwd,
+			session: ctx.sessionManager.getSessionId() || "",
+			attended: ctx.hasUI === true,
+			...sessionOf(ctx),
+		};
+		// A command that needs the person to choose answers with a question: pi's own selector asks it, here and
+		// nowhere else, and the command runs again with what they picked (null when they closed the selector).
+		for (let asked = 0; ; asked++) {
+			const answer = await ask(request, ctx.cwd, COMMAND_TIMEOUT_MS);
+			if (answer instanceof Error) {
+				show(ctx, `Foreman could not run: ${answer.message}`, "error");
+				return;
+			}
+			const question = questionOf(answer);
+			if (!question) {
+				show(ctx, text(answer.reply), "info");
+				return;
+			}
+			if (!ctx.hasUI || asked >= MAX_QUESTIONS) {
+				const why = ctx.hasUI ? "the question kept changing" : "nobody is attending this session to answer";
+				show(ctx, `${question.question}\n\nForeman: nothing was done (${why}).`, "info");
+				return;
+			}
+			const lines = optionLines(question.options);
+			const picked = await ctx.ui.select(question.question, lines);
+			const at = picked === undefined ? -1 : lines.indexOf(picked);
+			request.answer = { id: question.id, value: at >= 0 ? question.options[at].value : null };
+		}
+	};
+
 	pi.registerCommand("foreman", {
 		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, help",
 		handler: async (args, ctx) => {
-			// the review starts a session of pi and waits for it: ten minutes, not thirty seconds
-			const request: Request = {
-				event: "command",
-				args: args ?? "",
-				cwd: ctx.cwd,
-				session: ctx.sessionManager.getSessionId() || "",
-				attended: ctx.hasUI === true,
-				...sessionOf(ctx),
-			};
-			// A command that needs the person to choose answers with a question: pi's own selector asks it, here and
-			// nowhere else, and the command runs again with what they picked (null when they closed the selector).
-			for (let asked = 0; ; asked++) {
-				const answer = await ask(request, ctx.cwd, COMMAND_TIMEOUT_MS);
-				if (answer instanceof Error) {
-					show(ctx, `Foreman could not run: ${answer.message}`, "error");
-					return;
-				}
-				const question = questionOf(answer);
-				if (!question) {
-					show(ctx, text(answer.reply), "info");
-					return;
-				}
-				if (!ctx.hasUI || asked >= MAX_QUESTIONS) {
-					const why = ctx.hasUI ? "the question kept changing" : "nobody is attending this session to answer";
-					show(ctx, `${question.question}\n\nForeman: nothing was done (${why}).`, "info");
-					return;
-				}
-				const lines = optionLines(question.options);
-				const picked = await ctx.ui.select(question.question, lines);
-				const at = picked === undefined ? -1 : lines.indexOf(picked);
-				request.answer = { id: question.id, value: at >= 0 ? question.options[at].value : null };
+			if (panel && !(args ?? "").trim()) {
+				await panel.open(ctx);
+				return;
 			}
+			const mine = panel;
+			mine?.use(ctx);
+			if (!mine || !LONG.test(args ?? "")) {
+				await answer(args, ctx);
+			} else if (!(await mine.during(`/foreman ${args.trim()}`, async () => (await answer(args, ctx), true)))) {
+				show(ctx, "Foreman is still working on the last thing you asked.", "info");
+				return;
+			}
+			void mine?.refresh(true);
 		},
 	});
 }

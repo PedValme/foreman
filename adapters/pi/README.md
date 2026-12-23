@@ -72,10 +72,14 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   the session's. pi tells Foreman both, so the review states exactly what that is, for example "Reviewer: <model>,
   the model this session runs on, at effort high, one level above this session's medium", and says plainly that it
   is the model that wrote the code: more effort and a clean context, not another model. When you choose a model,
-  it says whether it is the same as the session's. It takes as long as that model takes: up to a few
-  minutes with nothing shown meanwhile.
+  it says whether it is the same as the session's. It takes as long as that model takes, up to a few
+  minutes: in the terminal the footer counts them.
 
-- **The board**, `/foreman` alone: the branch and its verdict, open pull requests (through `gh`, with its own
+- **The panel**, `/foreman` alone in pi's terminal interface: it opens over the prompt, `esc` closes it, and while something
+  waits for you a few lines stay above the prompt and one in the footer. What it has and what was seen is in
+  [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui). pi has no place beside the chat for an extension,
+  so it is not there while you type. A client on pi's RPC mode, and `pi -p`, get the board in text.
+- **The board**, `/foreman` alone where there is no panel: the branch and its verdict, open pull requests (through `gh`, with its own
   login) and the issues they close, each change's stages. With it, `/foreman verdict [pr|branch]`, `/foreman
   pipeline`, `/foreman prs`, `/foreman issues` and `/foreman use [path|n]`, which pins the repository for this pi
   session (`/foreman status` and `/foreman review` then read the pinned one). `/foreman use` alone asks you which

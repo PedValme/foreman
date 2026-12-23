@@ -5,8 +5,8 @@ Under construction: still being tested, not published. A plugin for OpenCode's v
 - **The server part** (`foreman.ts`; `server.ts` is the same code for the folder install): it runs inside OpenCode's
   server. The gate (the agent's shell commands and writes, the end of a turn) and `/foreman` as a server command,
   which the apps, the HTTP API, the SDK and a TUI without the TUI part reach.
-- **The TUI part** (`tui.ts`): it runs inside OpenCode's terminal interface. `/foreman` typed at the TUI's prompt,
-  with every reply in a dialog, a question in the TUI's select dialog, and `merge`, `reject` and `allow` for the
+- **The TUI part** (`tui.ts`, and `panel.tsx` for its panel): it runs inside OpenCode's terminal interface. `/foreman` typed at
+  the TUI's prompt opens the panel, and with a subcommand answers with every reply in a dialog, a question in the TUI's select dialog, and `merge`, `reject` and `allow` for the
   person who typed them.
 
 Both are thin: for each thing OpenCode tells them, they run `python3 -I <this clone>/adapters/hook.py opencode` with
@@ -138,6 +138,11 @@ permission requests (`--auto`, the TUI's "auto accept" and the app's auto-approv
 So the TUI part counts as a person there; what that does not cover is under "Limits to know" (keys typed into the
 terminal, a plugin the agent plants):
 
+- **The panel**, `/foreman` alone: beside the chat when a session is open and the terminal is wide enough, in its place when it
+  is not, a page of its own on the home screen; `esc` closes it. A section in the sidebar and a word under the prompt say what
+  waits. What it has and what was seen is in [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui).
+  OpenCode completes `/foreman` with the first Enter and runs it with the second. Letters are the panel's while it has the focus:
+  click the prompt, or use OpenCode's own key for the session pane, to write.
 - **Every reply in a dialog**, wide and centred, closed with Enter or Escape: the board, verdicts, the pipeline,
   status, help, a review. Not an error notice, and nothing that enters the model's context. Seen: the demo
   repository's board, eight open pull requests and the pipeline, in one dialog on a 50-line terminal. A reply longer
@@ -214,7 +219,8 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
 - **Where you read it.** OpenCode shows a command's reply as an error notice, which is not made for a long text:
   the reply ends with `Saved: <path>`, the stored record of the review (JSON, in Foreman's state directory,
   `~/.foreman/reviews/` unless OpenCode's plugin storage says otherwise). The whole review is in that file.
-- **Limits.** It takes as long as the model takes, up to ten minutes, with nothing shown meanwhile (the plugin gives a
+- **Limits.** It takes as long as the model takes, up to ten minutes: in the TUI the line under the prompt counts them, and
+  elsewhere nothing is shown meanwhile (the plugin gives a
   command ten minutes instead of thirty seconds). OpenCode's JSON output never names the model that ran, so the
   review does not say which one answered. OpenCode has no flag that makes a model answer with a given JSON schema:
   Foreman puts the schema in what it sends, with a random seal that the diff's author cannot know, and reads only the
