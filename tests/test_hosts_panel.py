@@ -27,10 +27,10 @@ class Panel(GitRepoCase):
         super().setUp()
         self.write("tests/test_cart.py", "def test_total():\n    assert True\n")
         self.commit("base")
-        self.bound = (board._CTX, gate._CTX, review._CTX, board.CHAT.get())
+        self.bound = (board._CTX, gate._CTX, review._CTX, board.CHAT.get(), board.REPLIES.get())
 
     def tearDown(self):
-        self.assertEqual(self.bound, (board._CTX, gate._CTX, review._CTX, board.CHAT.get()))  # left as they were
+        self.assertEqual(self.bound, (board._CTX, gate._CTX, review._CTX, board.CHAT.get(), board.REPLIES.get()))  # left as they were
         super().tearDown()
 
     def ask(self, **request):

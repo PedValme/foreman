@@ -248,7 +248,8 @@ It is a Claude Code mod (2.1.287 or later). Where mods are off there is no panel
 Seen on Claude Code 2.1.357 in a terminal: `/foreman use`, the panel at 170 and at 96 columns with a repository's real pull
 requests, an exception allowed with its button, and on throwaway pull requests of the demo repository a merge (reviewed,
 asked on its card with the commit, merged by squash) and a rejection with a note, posted word for word as the form showed
-it, that closed the pull request. Tested, not seen: the reviewer's page, the desktop app and VS Code.
+it, that closed the pull request. Tested, not seen: the reviewer's page and Claude's desktop
+app. Editors' extensions are out of scope.
 
 Limits to know:
 

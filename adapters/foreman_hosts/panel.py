@@ -14,6 +14,8 @@ In Hermes a view is worked out in a thread and the pane asks again; this program
 """
 from __future__ import annotations
 
+import contextvars
+
 from foreman import act, board, read, where
 
 from . import core, neutral, standin
@@ -69,11 +71,9 @@ def answer(host: core.Host, request: dict) -> dict:
         return neutral.answer(host, request)
     cwd, session = neutral._text(request.get("cwd")), neutral._text(request.get("session"))
     do = _view if event == "view" else _act
-    chat = board.CHAT.set(None)
     try:
         with standin._bound(host, standin._Context(host, cwd, None)):
-            return do(host, request, cwd, standin._keys(session))
+            # in a context of its own, as Hermes's pane reads: the chat it is about and what gh answered end with it
+            return contextvars.copy_context().run(do, host, request, cwd, standin._keys(session))
     except act.Refused as e:
         return {"refused": core.reword(host, str(e))}
-    finally:
-        board.CHAT.reset(chat)
