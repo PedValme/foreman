@@ -100,9 +100,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     claims another model, and states what its session could still see or do where the harness leaves no way to
     close it. Nothing the author of the diff controls can become the answer (a schema the harness enforces, or a
     seal made for that one request).
-26. **Full where the harness allows it.** pi and OpenCode (its v2 plugin API) get the gate, `/foreman` and the
-    reviewer; Claude Code and Codex get the gate, the person's commands and the reviewer. Phone notifications and
-    the Desktop panel are Hermes's. Outside Hermes `/foreman` is the Hermes plugin's own board, run unchanged on a
+26. **As much as the harness allows.** Claude Code, Codex, pi and OpenCode (its v2 plugin API) each get as much of
+    Foreman as that harness lets a plugin do. What one lacks is said in its guide, with which of the two it is: not
+    built yet, or not possible there, and then what shows it. Today all four have the gate, the person's commands and
+    the reviewer; pi and OpenCode have the board, merge and reject too. Outside Hermes `/foreman` is the Hermes plugin's own board, run unchanged on a
     stand-in for Hermes's context, so the two cannot drift apart.
 27. **Said by where it holds.** Foreman says what it promises by where it runs, not by a list of agents. In the
     agent (a harness's hook) it stops the shortcut at the moment it is tried, and it is made of files the agent's
