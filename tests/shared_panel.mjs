@@ -224,8 +224,8 @@ if (scenario === "merge") {
   panel.press("s")
   await until("the reviewer", () => has("reply to reviewer"))
   out.page = screen()
-  for (const [name, picked] of [["closed", undefined], ["none", ""], ["picked", "p/big high"]]) {
-    models = async () => picked
+  for (const [name, picked] of [["closed", undefined], ["none", ""], ["broken", null], ["picked", "p/big high"]]) {
+    models = async () => { if (picked === null) throw new Error("no such call"); return picked }
     panel.press("c")
     await sleep(60)
     out[name] = screen().lines
@@ -235,7 +235,7 @@ if (scenario === "merge") {
   const offered = []
   const tui = (list, ...picks) => ({ data: { location: { model: { list: () => list } } }, ui: { dialog: { select: async (o) => (offered.push(o.options.map((x) => x.value)), picks.shift()) } } })
   const info = (id, more = {}) => ({ id, name: id, providerID: "p", enabled: true, status: "active", variants: [], ...more })
-  const list = [info("a"), info("b", { variants: [{ id: "high" }] }), info("old", { status: "deprecated" }), info("off", { enabled: false })]
+  const list = [info("a"), info("b", { variants: [{ id: "high" }] }), info("old", { status: "deprecated" }), info("off", { enabled: false }), info("a b")]
   out.opencode = [await pickModel(tui(undefined)), await pickModel(tui(list, "p/a")), await pickModel(tui(list, "p/b", "#high")),
                   await pickModel(tui(list, "p/b", "")), await pickModel(tui(list, "p/b", undefined)) ?? null, await pickModel(tui(list, undefined)) ?? null]
   out.offered = offered.slice(0, 3)

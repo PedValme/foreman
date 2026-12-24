@@ -76,7 +76,7 @@ function show(ctx: any, message: string, title = "Foreman"): void {
 
 /** One of the models OpenCode offers the person, and one of its variants when it has any (`provider/model#variant`). */
 export async function pickModel(ctx: any): Promise<string | undefined> {
-  const models = (ctx.data.location.model.list() ?? []).filter((m: any) => m.enabled !== false && m.status !== "deprecated")
+  const models = (ctx.data.location.model.list() ?? []).filter((m: any) => m.enabled !== false && m.status !== "deprecated" && !/\s/.test(m.id))
   if (!models.length) return ""
   const options = models.map((m: any) => ({ title: m.name || m.id, value: `${m.providerID}/${m.id}`, category: m.providerID }))
   const model = await ctx.ui.dialog.select({ title: "Reviewer: which model", options })

@@ -55,7 +55,8 @@ class SharedPanel(tui.Writes):
         out = self.panel("pick", real=False)
         self.assertEqual(out["page"]["keys"], ["c", "e", "t", "f", "d", "escape"])
         self.assertEqual(out["closed"], ["reply to reviewer"])  # closed without picking: nothing changes
-        self.assertIn("no models of yours", "".join(out["none"]))
+        for name in ("none", "broken"):
+            self.assertIn("could not be listed", "".join(out[name]))
         self.assertEqual(out["picked"], ["reply to reviewer p/big high"])
         self.assertEqual(out["sent"], ["reviewer", "reviewer p/big high"])
         self.assertEqual(out["opencode"], ["", "p/a", "p/b#high", "p/b", None, None])

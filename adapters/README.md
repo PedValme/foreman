@@ -112,7 +112,8 @@ its reasons, its review and what is missing before it can merge. The arrows choo
 OpenCode they can be clicked. No letter merges, posts or allows by itself: a merge, a rejection, an allow and a "no" are each asked
 first in the harness's own dialog, which starts on "Cancel". On the reviewer's page `c` lists your own models (pi's: those
 it has a login for, or your short list; OpenCode's: those it offers you) to pick who reviews, with its effort or variant, and the
-other letters save the setting they name. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
+other letters save the setting they name. A model that only an extension, a plugin or a project's settings bring is listed too, and
+the review cannot load it: its session starts without them, and says so when it runs. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
 a section in its sidebar and a word under the prompt. What is running is counted there in seconds, one thing at a time, and when
 a merge's question comes after you went on to something else, a notice says so and the question waits first in the panel.
 

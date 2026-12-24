@@ -28,7 +28,7 @@ export type Host = {
   choose: (title: string, options: { value: string; label: string }[]) => Promise<string | null>
   write: (title: string, value: string) => Promise<string | undefined>
   /** One of the person's own models, picked in the harness's dialog, as `/foreman reviewer` takes it (with its effort, where
-   * there is one). Undefined when closed without picking, "" when the harness lists none. */
+   * there is one). Undefined when closed without picking, "" when the harness lists none that the command takes. */
   pickModel: () => Promise<string | undefined>
   /** The panel is on screen and has the person's keys: only then may a dialog open over what they are doing. */
   isFront: () => boolean
@@ -479,9 +479,9 @@ export function createPanel(host: Host) {
       blocks: [],
       actions: [...(isFree ? [
         { key: "c", label: "choose from your models", run: go_(async () => {
-          const picked = await dialog(host.pickModel)
+          const picked = await dialog(() => host.pickModel().catch(() => ""))
           if (picked) await setReviewer(picked)
-          else if (picked === "") reviewer = "Foreman: no models of yours were found here. Type one."
+          else if (picked === "") reviewer = "Foreman: your models could not be listed here. Type one."
           host.changed()
         }) },
         { key: "e", label: "type one", run: go_(async () => {

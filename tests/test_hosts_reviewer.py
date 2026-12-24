@@ -212,6 +212,10 @@ class WhoReviews(ReviewerCase):
         reviewer.configure(self.host, "claude-haiku-5-5")
         self.assertIn("has run on more than one model", "\n".join(reviewer.describe(self.host, self.plan())))
 
+    def test_a_model_named_with_a_tilde_is_a_model(self):
+        self.assertIn("reviewer set", reviewer.configure(self.host, "openrouter/~anthropic/claude-opus-latest"))
+        self.assertNotIn("reviewer set", reviewer.configure(self.host, "~x"))
+
     def test_an_effort_alone_keeps_the_default_model(self):
         self.assertIn("reviewer set", reviewer.configure(self.host, "MAX"))
         p = self.plan()
