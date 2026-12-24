@@ -63,6 +63,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     `/foreman merge` merges.
 19. **Notices are off until asked for.** A notification is plain text through the user's own Hermes gateway, sent
     only after the person turns them on (`/foreman notify on`, or the same setting) or asks for a test; the commands in it pass every check again.
+    Outside Hermes it is a notice of the computer's own, off too, per harness, that says only how many things wait.
 20. **The panel decides nothing.** The Desktop panel reads Foreman's own state, and a button asks Foreman for one
     action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that

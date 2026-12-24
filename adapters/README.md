@@ -128,6 +128,13 @@ exception allowed, which OpenCode's panel then stopped listing; on throwaway
 pull requests, from each of the two panels, a merge (reviewed, confirmed, merged by squash) and a rejection with a note that closed
 its pull request, posted word for word as the form showed it; in OpenCode, "do not allow", and a review that could not run, said in
 the merge's question; and with a stand-in for the model, the notice at the end of a turn that left something for you.
+A notice of the computer's own when something new waits for you is off until you turn it on: `n` on the reviewer's page, or
+`/foreman notify on` (`foreman notify on` in Codex, confirmed in its dialog; in Claude Code it is in `/config`). It says "1 waiting
+for you" and nothing of the repository. macOS and Linux with `notify-send`; not on Windows yet. Turning it on shows one, so you
+see whether your system lets it.
+Seen on macOS: turned on from pi's panel and in Codex's dialog, and sent when a turn in pi (with a stand-in for the model) left an
+exception to decide; in OpenCode and at the end of a Codex turn, tested and not seen.
+
 The reviewer picked from the list, with its thinking level in pi and its variant in OpenCode, was seen with made-up models.
 
 ## Merge and reject, on pi and in OpenCode's TUI

@@ -91,7 +91,7 @@ from typing import Callable, Optional
 
 from . import core
 
-EVENTS = ("shell", "scheduled", "write", "patch", "turn_start", "turn_end", "command")
+EVENTS = ("shell", "scheduled", "write", "patch", "turn_start", "turn_end", "command", "notify")
 PANEL_EVENTS = ("view", "act", "check")
 
 
@@ -160,6 +160,10 @@ def answer(host: core.Host, request: dict) -> dict:
         decision = None
     elif event == "turn_end":
         decision = core.end_of_turn(host, cwd, session, turn)
+    elif event == "notify":  # something new waits for the person: `count` in all
+        from . import notice
+        notice.arrived(host, request.get("count"))
+        decision = None
     elif event == "command":
         try:
             return {"reply": core.person_reply(host, request.get("args"), cwd, session, _answer(request))}

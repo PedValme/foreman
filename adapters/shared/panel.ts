@@ -305,8 +305,8 @@ export function createPanel(host: Host) {
     host.changed()
   }
 
-  async function setReviewer(args: string) {
-    const answer = await during("Reviewer", () => ask({ event: "command", args: `reviewer ${args}`, attended: true }, VIEW_MS))
+  async function setReviewer(args: string, command = "reviewer") {
+    const answer = await during("Setting", () => ask({ event: "command", args: `${command} ${args}`, attended: true }, VIEW_MS))
     if (answer) reviewer = problemOf(answer) ?? answer.reply ?? ""
     host.changed()
   }
@@ -491,6 +491,7 @@ export function createPanel(host: Host) {
         { key: "t", label: "review every turn", run: go_(() => setReviewer("every-turn on")) },
         { key: "f", label: "only when I ask or merge", run: go_(() => setReviewer("every-turn off")) },
         { key: "d", label: "the default", run: go_(() => setReviewer("default")) },
+        { key: "n", label: "notices on this computer, on or off", run: go_(() => setReviewer("switch", "notify")) },
       ] : []), back],
     }
   }
@@ -548,9 +549,12 @@ export function createPanel(host: Host) {
     return count() === 0 ? "" : `Foreman: ${count()} waiting for you`
   }
 
+  /** Something new waits: a notice of the computer's own too, where the person turned it on. Never rejects. */
+  const arrived = () => void ask({ event: "notify", count: count() }, VIEW_MS)
+
   function stop() {
     clearInterval(tick)
   }
 
-  return { view, press, move, select, refresh, lookWaiting, during, count, brief, status, stop, where: where_, moved, home: () => go(HOME) }
+  return { view, press, move, select, refresh, lookWaiting, during, count, arrived, brief, status, stop, where: where_, moved, home: () => go(HOME) }
 }
