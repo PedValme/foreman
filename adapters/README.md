@@ -110,7 +110,9 @@ requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight 
 its reasons, its review and what is missing before it can merge. The arrows choose, `enter` opens, and one letter does the rest
 (`m` merge, `r` reject, `a` allow, `n` do not allow, `v` review, `s` who reviews); the keys of the moment are always on it, and in
 OpenCode they can be clicked. No letter merges, posts or allows by itself: a merge, a rejection, an allow and a "no" are each asked
-first in the harness's own dialog, which starts on "Cancel". On the reviewer's page a letter saves the setting it names. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
+first in the harness's own dialog, which starts on "Cancel". On the reviewer's page `c` lists your own models (pi's: those
+it has a login for, or your short list; OpenCode's: those it offers you) to pick who reviews, with its effort or variant, and the
+other letters save the setting they name. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
 a section in its sidebar and a word under the prompt. What is running is counted there in seconds, one thing at a time, and when
 a merge's question comes after you went on to something else, a notice says so and the question waits first in the panel.
 
@@ -125,6 +127,7 @@ exception allowed, which OpenCode's panel then stopped listing; on throwaway
 pull requests, from each of the two panels, a merge (reviewed, confirmed, merged by squash) and a rejection with a note that closed
 its pull request, posted word for word as the form showed it; in OpenCode, "do not allow", and a review that could not run, said in
 the merge's question; and with a stand-in for the model, the notice at the end of a turn that left something for you.
+The reviewer picked from the list, with its thinking level in pi and its variant in OpenCode, was seen with made-up models.
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
