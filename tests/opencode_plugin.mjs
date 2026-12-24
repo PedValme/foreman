@@ -138,7 +138,7 @@ if (scenario === "gate") {
   // a session resumed after a `cd` this plugin did not see: its messages say where it is
   const told = (cwd, machine) => ({ type: "system", text: "The environment you are running in is now:\n<env>\n  Working directory: "
                                     + cwd + (machine ? "\n  Machine: " + machine : "") + "\n  Platform: x\n</env>" })
-  history = [told("/elsewhere"), told(other), { type: "assistant", content: [{ type: "text", text: "  Working directory: " + repo }] }]
+  history = [told("/elsewhere"), told(other), { type: "system", text: "Instructions from AGENTS.md:\n  Working directory: backend\n" }, { type: "assistant", content: [{ type: "text", text: "  Working directory: " + repo }] }]
   const [first, second] = await Promise.all([run(commit, "s3"), run(commit, "s3")]) // together: both wait to know where
   out.resumed = first
   out.resumedToo = second

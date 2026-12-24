@@ -104,9 +104,9 @@ export function shellCwd(base: string, workdir: unknown): string {
 export function cwdOfMessages(messages: unknown): unknown {
   if (!Array.isArray(messages)) return undefined
   for (const m of [...messages].reverse()) {
-    const text = m?.type === "system" ? str(m.text) : undefined
-    const cwd = text && /^\s*Working directory: (.+)$/m.exec(text)?.[1]
-    if (cwd) return { output: { cwd, environment: /^\s*Machine: (.+)$/m.exec(text)?.[1] ?? "local" } }
+    // Only OpenCode's own block: the project's AGENTS.md comes in system messages too, and may hold the same words.
+    const block = m?.type === "system" ? /<env>\n *Working directory: (.+)\n([^<]*)<\/env>/.exec(str(m.text) ?? "") : null
+    if (block) return { output: { cwd: block[1], environment: /^ *Machine: (.+)$/m.exec(block[2])?.[1] ?? "local" } }
   }
   return undefined
 }
