@@ -181,7 +181,7 @@ reaches the limit ends with a notice to you, once per change, never an instructi
 Code 2.1.332 with `-p`: "Stop says: Foreman: the review at the end of a turn sent it back 3 times…" after the
 agent's last message, and the turn ended. Codex 0.172.0 receives it, but `codex exec` prints nothing of it, in
 text or `--json`; its interactive terminal was not tried). A review that could not run does not hold the turn. It costs one more session
-of the harness on each such turn, on your account, and the turn waits for it (minutes, with nothing shown). The
+of the harness on each such turn, on your account, and the turn waits for it (minutes, with nothing shown but in Codex, whose terminal says Foreman is checking). The
 agent cannot switch it through a nested harness. Seen on pi 1.5.0: the agent loosened an assertion, the review
 sent it back once and the agent put the exact value back. Seen in Claude Code 2.1.332, Codex 0.172.0 and
 OpenCode 2.3.2: with an assertion loosened to "is true" in the working tree, the review found it at the end of the

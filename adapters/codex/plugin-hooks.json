@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "hooks": [
-          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "timeout": 10}
+          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "statusMessage": "Foreman is working", "timeout": 10}
         ]
       }
     ],
@@ -11,22 +11,22 @@
       {
         "matcher": "^(Bash|apply_patch|Edit|Write)$",
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this step", "timeout": 600}
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 1500},
-          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "timeout": 10}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is working", "timeout": 1500},
+          {"type": "mcp_tool", "server": "foreman", "tool": "session", "input": {"id": "${session_id}"}, "statusMessage": "Foreman is working", "timeout": 10}
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this turn", "timeout": 600}
         ]
       }
     ]

@@ -4,21 +4,21 @@
       {
         "matcher": "^(Bash|apply_patch|Edit|Write)$",
         "hooks": [
-          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "timeout": 30}
+          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this step", "timeout": 30}
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is working", "timeout": 600}
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"/path/to/foreman/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this turn", "timeout": 600}
         ]
       }
     ]
