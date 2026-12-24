@@ -203,6 +203,11 @@ def plan(host: core.Host) -> Plan:
     return Plan(same, "", "", False, author)
 
 
+def _same(a: str, b: str) -> bool:
+    """`claude-x[1m]` is `claude-x` with a longer window: the tag does not make it another model."""
+    return review.same_model_id(re.sub(r"\[[^\]]*\]$", "", a), re.sub(r"\[[^\]]*\]$", "", b))
+
+
 def describe(host: core.Host, p: Plan, ran: str = "") -> list:
     """Who reviewed, in plain words, with what is and is not known about its independence. Every sentence here is
     read by the person as a fact about the review: none may claim more than Foreman knows."""
@@ -213,7 +218,10 @@ def describe(host: core.Host, p: Plan, ran: str = "") -> list:
         who = p.model or "%s's default model" % host.label
         line = "Reviewer: %s%s, %s (your `%s` choice).%s" % (
             who, " at effort %s" % p.effort if p.effort else "", fresh, host.person("reviewer"), answered)
-        if p.model and p.author.model and review.same_model_id(p.model, p.author.model):
+        if p.author.mixed:
+            return [line, "This session has run on more than one model, so whether this one wrote the code is for you "
+                          "to know."]
+        if p.author.model and any(_same(m, p.author.model) for m in (p.model, ran) if m):
             return [line, "It is the same model that wrote the code%s."
                     % (": only the effort differs" if p.effort and p.effort != p.author.effort else "")]
         if not p.model and not p.author.model:
@@ -222,13 +230,18 @@ def describe(host: core.Host, p: Plan, ran: str = "") -> list:
         if not p.author.model:
             return [line, "%s does not tell Foreman which model wrote the code, so whether this one differs is "
                           "for you to know." % host.label]
+        if not ran and re.fullmatch(r"(?:[A-Za-z]+(?:\[[^\]]*\])?)?", p.model):  # `opus`: a name for whichever is current
+            return [line, "This session runs on %s; Foreman cannot tell whether %s is that same model until it answers."
+                    % (p.author.model, "`%s`" % p.model if p.model else "the default")]
         return [line]
-    if p.model and ran and not review.same_model_id(ran, p.model):
+    if p.model and ran and not _same(ran, p.model):
         # asked for the session's model and another one answered: say what happened, claim nothing about it
         who = "%s, the model this session runs on," % p.model
         what = "not what answered: %s did, and Foreman cannot say that is the model that wrote the code" % ran
     elif p.model:  # the harness named the session's model, and the reviewer is that same model
         who, what = "%s, the model this session runs on," % p.model, "the model that wrote the code"
+        if p.author.mixed:
+            what = "one of the models this session has run on, and Foreman cannot say which of them wrote the code"
     else:
         who = "%s's default model" % host.label
         what = ("the model that wrote the code only if this session runs on that default, which %s does not tell "

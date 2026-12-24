@@ -51,6 +51,7 @@ class Session:
     """What a harness says about the session that asked for a review; "" where it does not say."""
     model: str = ""    # the model writing the code
     effort: str = ""   # its effort level, one of the harness's own names
+    mixed: bool = False  # more than one model has run in it: which of them wrote the code is not known
 
 
 @dataclass(frozen=True)

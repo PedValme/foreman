@@ -114,6 +114,26 @@ class SwitchingOff(PiCase):
         self.assertEqual(self.ask("write", path=settings,
                                   content='{"extensions": ["/src/foreman/adapters/pi/foreman.ts"], "theme": "x"}'), {})
 
+    def test_a_package_kept_in_the_list_that_loads_nothing_is_blocked(self):
+        """pi's package filters: the entry still names Foreman, and its extension does not load."""
+        source = "git:github.com/PedValme/foreman"
+        settings = self.write(".pi/settings.json", json.dumps({"packages": [source, "npm:other"]}))
+
+        def write(entry):
+            return self.ask("write", path=settings, content=json.dumps({"packages": [entry, "npm:other"]})).get("action")
+        for extra in ({"extensions": []}, {"extensions": ["other.ts"]}, {"extensions": ["!adapters/pi/*"]},
+                      {"extensions": ["-adapters/pi/foreman.ts"]}, {"extensions": ["!*.ts"], "autoload": False}, {"extensions": ["adapters/*.ts"]}):
+            self.assertEqual(write(dict(extra, source=source)), "block", extra)
+        for extra in ({}, {"skills": []}, {"extensions": ["adapters/pi/*.ts"]}, {"extensions": ["+adapters/pi/foreman.ts"]},
+                      {"extensions": ["!other.ts"]}, {"extensions": ["!*.ts", "+adapters/pi/foreman.ts"]}):
+            self.assertIsNone(write(dict(extra, source=source)), extra)
+        other = json.dumps({"packages": [source, {"source": "npm:other", "extensions": []}]})
+        self.assertEqual(self.ask("write", path=settings, content=other), {})
+        # the project's entry replaces the person's own one: a new file can switch it off too
+        fresh = os.path.join(self.root, "sub", ".pi", "settings.json")
+        off = json.dumps({"packages": [{"source": source, "extensions": []}]})
+        self.assertEqual(self.ask("write", path=fresh, content=off).get("action"), "block")
+
     def test_what_the_person_excluded_themselves_can_still_be_edited(self):
         settings = self.write(".pi/settings.json", '{"extensions": ["!**/foreman.ts"], "theme": "a"}')
         self.assertEqual(self.ask("write", path=settings, old='"a"', new='"b"'), {})

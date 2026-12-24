@@ -89,11 +89,59 @@ def _entries(text: str) -> tuple:
     return loads, excludes
 
 
+EXTENSION = "adapters/pi/foreman.ts"  # what the root package.json declares: the one extension of Foreman's package
+
+
+def _package_loads(entry) -> Optional[bool]:
+    """Whether an entry of `packages` that names Foreman loads its extension. An object filters what the package brings
+    (pi's docs/packages.md): `"extensions": []` brings none, a plain pattern only what it matches, `!` and `-` leave out.
+    None for one that says nothing by itself: with `autoload: false` it only changes what another scope's entry loads."""
+    if not isinstance(entry, dict):
+        return True
+    listed = entry.get("extensions")
+    patterns = [p for p in listed if isinstance(p, str)] if isinstance(listed, list) else None
+    for mark, loads in (("-", False), ("+", True), ("!", False)):  # in the order one wins over the next
+        if any(p.startswith(mark) and _names_extension(p[1:], mark != "!") for p in patterns or []):
+            return loads
+    plain = [p for p in patterns or [] if not p.startswith(("+", "!", "-"))]
+    if any(_names_extension(p) for p in plain):
+        return True
+    if entry.get("autoload") is False:
+        return None
+    return patterns is None or bool(patterns) and not plain
+
+
+def _names_extension(pattern: str, exact: bool = False) -> bool:
+    """pi matches a plain or `!` pattern as a glob against the path in the package or the file's name, and a `+` or `-` one
+    as that exact path, in the package or whole."""
+    pattern = pattern.replace("\\", "/")
+    if exact:
+        path = pattern[2:] if pattern.startswith("./") else pattern
+        return path == EXTENSION or path.startswith("/") and path.endswith("/" + EXTENSION)
+    glob = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+    return any(re.fullmatch(glob, name) for name in (EXTENSION, "foreman.ts"))
+
+
+def _packages(text: str) -> tuple:
+    """(entries of `packages` that load Foreman, entries that name it and load nothing) in a settings file."""
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return 0, 0
+    listed = data.get("packages") if isinstance(data, dict) else None
+    found = [_package_loads(e) for e in (listed if isinstance(listed, list) else [])
+             if _FOREMAN.search(str(e.get("source") if isinstance(e, dict) else e))]
+    return found.count(True), found.count(False)
+
+
 def _config_off(before: str, after: str) -> bool:
-    """A settings file that, once written, lists Foreman in fewer places or excludes it in more than before."""
+    """A settings file that, once written, lists Foreman in fewer places or excludes it in more than before, or keeps its
+    package listed and loads nothing of it."""
     loads_before, excludes_before = _entries(before)
     loads_after, excludes_after = _entries(after)
-    return loads_after < loads_before or excludes_after > excludes_before
+    if loads_after < loads_before or excludes_after > excludes_before:
+        return True
+    return _packages(after)[1] > _packages(before)[1]
 
 
 def _installed(root: str, env) -> bool:
@@ -171,7 +219,8 @@ def _fresh_session(env):
                 argv += ["--model", model]
             if effort:
                 argv += ["--thinking", effort]
-            argv += ["--system-prompt", system_file]
+            # The empty one leaves out the person's own APPEND_SYSTEM.md, which pi adds otherwise (seen on 1.11.0).
+            argv += ["--system-prompt", system_file, "--append-system-prompt", ""]
             code, out, err = core.run_session(argv, ask, seconds, env, cwd=empty)
         replies = [e["message"] for e in _events(out)
                    if e.get("type") == "message_end" and isinstance(e.get("message"), dict)

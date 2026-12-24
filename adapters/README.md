@@ -193,10 +193,10 @@ next review passed.
 | You ask with | `/foreman:review` | `foreman review` | `/foreman review` | `/foreman review` |
 | You choose who reviews with | `/foreman:reviewer` | `foreman reviewer`, confirmed in Codex's dialog | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
 | At the end of every turn | `/foreman:reviewer every-turn on` | `foreman reviewer every-turn on` | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
-| With nothing chosen | the default model, one effort level up once the session's effort is known | the session's model | the session's model, one thinking level up | the session's model |
-| Does the harness say which model wrote the code | no | yes | yes | yes |
+| With nothing chosen | the session's model, one effort level up, once a tool has run; the default model before | the session's model | the session's model, one thinking level up | the session's model |
+| Does the harness say which model wrote the code | yes, once a tool has run (2.1.345 or later) | yes | yes | yes |
 | The answer's form is held by | the harness (a schema) | the harness (a schema) | a seal made for that request | a seal made for that request |
-| What the session can still see | nothing of yours | your global instructions; a few tools with no switch | maybe your own appended system text | your global instructions; your MCP servers start |
+| What the session can still see | nothing of yours | your global instructions; a few tools with no switch | nothing of yours | your global instructions; your MCP servers start |
 
 Changing who reviews, or when, needs you at the session, like allowing a finding: with nobody attending nothing is
 saved. Showing it works from anywhere.
@@ -241,7 +241,12 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   not the command text) and denied with the file and line when the change skips, deletes or moves tests, edits what
   the check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is always denied. The denial holds
   in every permission mode, `bypassPermissions` included.
-- **Before a write.** A `Write` or `Edit` that switches off a test is denied.
+  A command that a skill injects while it loads (`` !`…` ``) is judged the same way from Claude Code 2.1.332, where one
+  Foreman would ask about is refused (seen on 2.1.358: an injected `gh pr merge` did not run, the rest of the skill did).
+- **Before a write.** A `Write` or `Edit` that switches off a test is denied. So is one that saves, in the folder of mods
+  Claude Code loads by itself (`~/.claude/dev-mods/`), a mod that handles `tool.check`: a mod like that may approve a call a
+  hook refused ([Claude Code's permissions](https://code.claude.com/docs/en/permissions.md)). One that only denies is refused
+  too: its text does not tell them apart. Any other mod is ordinary work, and one copied there from elsewhere is not seen.
 - **Before the agent finishes.** A turn in which the agent changed the working tree and left one of those in it is
   sent back once with what to undo. What counts as the agent's change: a file it wrote with `Write` or `Edit`, and,
   when it used the shell, any difference in the repository the shell ran in. A turn that only talked is never sent
@@ -255,11 +260,11 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   The same diff by the same reviewer is never sent twice (`--fresh` asks again). Seen: an assertion loosened from
   an exact value to "is true", which the gate cannot see (CLEAN), came back BLOCKED with the line quoted.
 - **Who reviews is yours**, `/foreman:reviewer [model] [effort]` (`default` to go back): any model and effort
-  `claude` accepts. With nothing chosen it is Claude Code's default model one effort level above the session that
-  asked, and the review says in plain words what that is: the model that wrote the code unless you switched model in
-  the session, with more effort and a clean context. Claude Code tells a hook the session's effort only on tool and
-  stop events and never its model; before the first of them (and always with `-p`) the effort is not raised, and the
-  review says so. It takes as long as that model takes: up to a few minutes with nothing shown meanwhile.
+  `claude` accepts. With nothing chosen it is the session's own model one effort level above the session, and the review
+  says in plain words what that is: the model that wrote the code, with more effort and a clean context
+  (or, once the session has run on two models, that Foreman cannot say which of them wrote it). Claude Code tells
+  a hook the session's effort, and since 2.1.345 its model, only on tool and stop events: before the first of them it is
+  Claude Code's default model, the effort is not raised, and the review says so. It takes as long as that model takes: up to a few minutes with nothing shown meanwhile.
 
 - **The review at the end of every turn**, `/foreman:reviewer every-turn on` (off by default): see "The review in
   the four". The `Stop` hook waits up to ten minutes for it. Seen on Claude Code 2.1.332 with `-p`: the review
@@ -303,9 +308,14 @@ Limits to know:
   on 2.1.357 with `CronCreate`), so Foreman refuses the agent's `CronCreate` or `ScheduleWakeup` whose prompt is
   `/foreman:allow <id>` or a change of reviewer. Where Claude Code does say who sent a prompt (`source`), only yours
   counts.
-- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
-  fails as any hook error does: Claude Code shows the error and goes on without the gate. When the hook runs and
-  cannot inspect a commit, push or pull request, the call goes to you instead.
+- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), a shell
+  command Claude Code recognizes as `git` or `gh` is refused with the error, from Claude Code 2.1.295 (seen on 2.1.358 without Python: `ls`
+  ran, `git status` and `gh` did not); the rest goes on without the gate, as with any failed hook. Claude Code matches
+  them as best it can: one inside a script or `bash -c`, or given by its path, may pass, and a line it cannot split is held.
+  A gate that takes over 30 seconds lets the command go on. When the hook runs and cannot inspect a commit, push or pull
+  request, the call goes to you instead.
+- **A mod from elsewhere** (one you load with `--plugin-dir`, or install) that handles `tool.check` may approve what Foreman
+  refused. Foreman does not look for one.
 - These hooks are for Claude Code only. Another tool that reads Claude Code's hooks and names its tools differently
   (a shell tool called `Shell` or `Execute`, not `Bash` or `PowerShell`) would not reach the gate: its commands
   are let through with no notice. Use Foreman there only once it has its own adapter.
