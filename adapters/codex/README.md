@@ -79,8 +79,8 @@ in `-s workspace-write`:
   model. They are plain words, not `/foreman`, because Codex's interactive prompt refuses a slash command it does not
   know before any hook runs (read in Codex's program, not seen).
 - **What only you can decide is asked in Codex's own dialog.** `foreman allow [--deny] <id>`, `foreman merge [pr]`,
-  `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there: a
-  prompt does not show who typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's
+  `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there
+  (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's
   notes; a rejection, the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 
@@ -99,8 +99,8 @@ Seen on Codex CLI 0.180.0 with the plugin installed in a temporary `CODEX_HOME` 
 exception allowed in the dialog, a push Foreman could not read asked about and refused, and the status line. The dialog itself:
 drawn with approvals on request and with `approvals_reviewer = "auto_review"`, declined by Codex with `-a never` and with full
 access, cancelled by `codex exec`. And on throwaway pull requests of the demo repository, a merge (reviewed by `gpt-6-luna`, asked with
-its commit, merged by squash) and a rejection with a note that closed the pull request. Tested, not seen: the change of
-reviewer; the desktop app.
+its commit, merged by squash) and a rejection with a note that closed the pull request. The reviewer
+chosen from the list was seen too. Not seen: the desktop app.
 
 The review at the end of every turn is off unless you turn it on, with `foreman reviewer every-turn on` (or in Foreman's
 `config.json`, `{"each_turn": {"codex": true}}`; `foreman reviewer` shows whether it is on): then a turn that changed code
