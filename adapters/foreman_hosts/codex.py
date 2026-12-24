@@ -436,7 +436,7 @@ _PERSON_COMMAND = re.compile(
     r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
     r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
-    r"|reviewer(?:[ \t]+(?:default|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
+    r"|reviewer(?:[ \t]+(?:default|choose|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
     % (_EFFORT_WORD, _MODEL_LIKE, _EFFORT_WORD), re.I)
 _ALLOW_ID = re.compile(r"[ \t]*/?foreman[ \t]+allow[ \t]+\S.*", re.I)  # of what is a command: a yes or a no
 NO_ALLOW = ("Foreman: allowing a finding is not available in this Codex session. A prompt does not show Foreman that you "
@@ -522,6 +522,34 @@ def _reject(h: core.Host, rest: str, cwd: str, session: str) -> str:
     return done.get("reply") or done["refused"]  # it quotes the comment: as posted, word for word
 
 
+def _models() -> list:
+    """[(model, [its efforts])] as Codex lists them for the person (`codex debug models`, which calls no model), the best
+    first; [] when it does not."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="foreman-models-") as empty:
+            code, out, _err = core.run_session([core.harness_program("codex", os.environ), "debug", "models"], "", 15, os.environ, cwd=empty)
+        listed = json.loads(out)["models"] if code == 0 else []
+        return [(m["slug"], [e["effort"] for e in m["supported_reasoning_levels"] if e["effort"] in EFFORTS])
+                for m in listed if m.get("visibility") == "list" and re.fullmatch(_MODEL_WORD, m["slug"])]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def _choose_reviewer(h: core.Host, cwd: str, session: str) -> str:
+    models = dict(_models())
+    if not models:
+        return "Foreman: Codex did not list its models. Name one: `foreman reviewer <model> [effort]`."
+    model = codex_dialog.ask(session, "Which model reviews in Codex?", [("keep", "Leave it as it is")] + [(m, m) for m in models])
+    if model not in models:
+        return NOT_CONFIRMED
+    effort = codex_dialog.ask(session, "At which effort does %s review?" % model,
+                              [("keep", "Leave the reviewer as it is"), ("usual", "The model's default")] + [(e, e) for e in models[model]])
+    if effort is None or effort == "keep":
+        return NOT_CONFIRMED
+    return typed_words(core.person_reply(h, "reviewer %s %s" % (model, "" if effort == "usual" else effort), cwd, session))
+
+
 def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
     """``allow <id>``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
     h = _deciding_host(h)
@@ -529,6 +557,8 @@ def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
         return _asked(h, "merge " + rest, cwd, session)
     if name == "reject":
         return _reject(h, rest, cwd, session)
+    if name == "reviewer" and rest.lower() == "choose":
+        return _choose_reviewer(h, cwd, session)
     if name == "allow":
         wanted = " ".join(w for w in rest.split() if w != "--deny")
         finding = _finding(h, wanted, cwd, session)
@@ -558,7 +588,8 @@ def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Opti
             if name in core.BOARD_WRITES or rest:
                 return _decide(h, name, rest, cwd, session)
             words = prompt.strip().lstrip("/").split(None, 1)
-            return _asked(_deciding_host(h), words[1] if len(words) > 1 else "", cwd, session)
+            reply = _asked(_deciding_host(h), words[1] if len(words) > 1 else "", cwd, session)
+            return reply + ("\n`foreman reviewer choose` picks one from Codex's models." if name == "reviewer" else "")
         except codex_dialog.Nobody:
             return NO_WRITES % h.person(name or "use")
     if name in core.BOARD_WRITES:

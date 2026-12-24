@@ -11,7 +11,7 @@ from tests_support import GitRepoCase
 
 from foreman import board, gate, grants, review
 from foreman.detector import MARKER
-from foreman_hosts import codex, codex_dialog, panel
+from foreman_hosts import codex, codex_dialog, core, panel
 
 MARKED = "import pytest\n\n\n@pytest.mark." + "skip  # " + MARKER + " flaky\ndef test_total():\n    assert True\n"
 SESSION = "sess-1"
@@ -205,6 +205,33 @@ class Dialog(GitRepoCase):
         self.assertEqual(self.typed("foreman reviewer gpt-x low"), codex.NOT_CONFIRMED)
         self.codex.pick = picks("yes")
         self.assertIn("reviewer set", self.typed("foreman reviewer gpt-x low"))
+
+    def test_the_reviewer_is_picked_from_codexs_own_models(self):
+        catalog = json.dumps({"models": [
+            {"slug": "gpt-big", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "persistent"}, {"effort": "high"}]},
+            {"slug": "gpt-hidden", "visibility": "hide", "supported_reasoning_levels": []}]})
+        self.assertIn("foreman reviewer choose", self.typed("foreman reviewer"))
+        there = mock.patch.object(core, "harness_program", return_value="codex")  # on Windows it must be on the PATH
+        there.start()
+        self.addCleanup(there.stop)
+        with mock.patch.object(core, "run_session", return_value=(0, catalog, "")) as ran:
+            self.codex.pick = lambda form: picks("gpt-big" if "Which model" in form["message"] else "high")(form)
+            self.assertIn("gpt-big at effort high", self.typed("foreman reviewer choose"))
+            self.assertEqual([f["requestedSchema"]["properties"][codex_dialog.FIELD]["enum"] for f in self.codex.forms],
+                             [["keep", "gpt-big"], ["keep", "usual", "low", "high"]])
+            (argv, said, seconds, _env), more = ran.call_args
+            self.assertEqual((argv[1:], said, seconds), (["debug", "models"], "", 15))  # it lists: no session, no prompt
+            self.assertNotIn(self.root, more["cwd"])
+            self.codex.pick = lambda form: picks("gpt-big")(form) if "Which model" in form["message"] else {"action": "cancel"}
+            self.assertEqual(self.typed("foreman reviewer choose"), codex.NOT_CONFIRMED)
+            self.codex.pick = lambda form: picks("gpt-big" if "Which model" in form["message"] else "usual")(form)
+            self.assertNotIn("at effort", self.typed("foreman reviewer choose"))
+            for answer in (picks("keep"), lambda form: {"action": "cancel"}):
+                self.codex.pick = answer
+                self.assertEqual(self.typed("foreman reviewer choose"), codex.NOT_CONFIRMED)
+        for failed in ((1, "", "no such command"), (0, "not json", ""), (0, "[]", "")):
+            with mock.patch.object(core, "run_session", return_value=failed):
+                self.assertIn("did not list its models", self.typed("foreman reviewer choose"))
 
     def test_a_merge_asks_its_own_question_and_runs_again_with_the_answer(self):
         runs = []
