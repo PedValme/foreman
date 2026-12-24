@@ -80,7 +80,7 @@ class FreshSession(OpenCodeCase):
         self.assertEqual(answer.parsed, PASS)
         self.assertEqual(answer.model, "")                         # OpenCode never says which model answered
         argv = self.read("argv").split("\n")
-        self.assertEqual(argv[:5], ["run", "--standalone", "--archived", "--format", "json"])
+        self.assertEqual(argv[:7], ["run", "--standalone", "--archived", "--title", "Foreman review", "--format", "json"])
         self.assertEqual(argv[argv.index("-m") + 1], "p/m#high")   # the variant is part of the model
         self.assertNotIn("--auto", argv)                           # never approve anything by itself
         self.assertNotIn("--effort", argv)                         # OpenCode has none: the variant says it

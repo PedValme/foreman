@@ -25,6 +25,7 @@ const commands = {}
 const tools = {}
 const seen = { asked: [], synthetic: [] }
 const parents = {} // session -> the session that started it
+let history = [] // what else a session's messages hold
 let approve = async () => { throw new Error("rejected: nobody answered") }
 
 const ctx = {
@@ -45,6 +46,7 @@ const ctx = {
     context: async () => [{ type: "user", text: "go" },
                           ...(answerModel ? [{ type: "assistant", model: { providerID: "old", id: "x" } },
                                              { type: "assistant", model: answerModel }] : []),
+                          ...history,
                           { type: "synthetic", text: "note" }],
   },
   permission: {
@@ -125,10 +127,22 @@ if (scenario === "gate") {
   parents.child = "s1"
   out.child = await run(commit, "child")
   out.other = await run(commit, "s2")
-  await cd("/work/app", "gpu")
+  await cd("gpu:/work/app", "gpu")
   out.machine = await run(commit)
+  out.machineDir = await run(commit, "s1", { workdir: repo }) // that path is the other machine's too
+  out.machineC = await run(`git -C ${repo} commit -am x`)
+  out.machineMerge = await run("gh pr merge 7")
+  out.machineLocal = await run(commit, "s1", { workdir: "local:" + repo })
   await cd(null, null)
   out.reset = await run(commit)
+  // a session resumed after a `cd` this plugin did not see: its messages say where it is
+  const past = (text) => ({ type: "assistant", content: [{ type: "tool", name: "cd", state: { status: "completed", content: [{ type: "text", text }] } }] })
+  history = [past("Working directory set to /elsewhere from the next step."), past(`Working directory set to ${other} from the next step. Other tool calls`)]
+  out.resumed = await run(commit, "s3")
+  history.push(past("Working directory set to gpu:/work/app from the next step."))
+  out.resumedMachine = await run(commit, "s4")
+  history.push(past("Reset working directory to the session default from the next step."))
+  out.resumedReset = await run(commit, "s5")
 } else if (scenario === "automation") {
   const later = (command, name = "automation_create") => tool(name, { name: "n", trigger: {}, action: { type: "shell", command } })
   out.commit = await later("git add -A && git commit -m x")

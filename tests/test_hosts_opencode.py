@@ -320,16 +320,18 @@ class Plugin(OpenCodeCase):
         with open(os.path.join(other, "tests", "test_cart.py"), "w", encoding="utf-8") as fh:
             fh.write(SKIPPED)
         out = self.drive("cd", other, SKIPPED)
-        for case in ("before", "failed", "explicit", "named", "other", "reset"):
+        for case in ("before", "failed", "explicit", "named", "other", "machineLocal", "reset", "resumedReset"):
             self.assertTrue(out[case]["ok"], (case, out[case]))
-        for case in ("moved", "child"):  # a subagent starts where its parent is
+        for case in ("moved", "child", "resumed"):  # a subagent starts where its parent is
             self.assertIn("test-skipped", out[case]["error"], case)
             self.assertEqual(out[case]["workdir"], other, case)  # it would run where it was read
-        self.assertEqual(out["before"]["workdir"], self.root)
-        self.assertIsNone(out["plain"]["workdir"])  # a command the gate does not read is left as it came
+        for case in ("before", "reset", "plain"):  # nothing moved it, or not a command the gate reads: left as it came
+            self.assertIsNone(out[case]["workdir"], case)
         self.assertTrue(out["write"]["ok"])  # the same skip is already in that file there, and not in the first one's
         self.assertEqual(out["checks"], ["BLOCKED", "CLEAN"])
-        self.assertIn("does not exist on this machine", out["machine"]["error"])
+        for case in ("machine", "machineDir", "machineC", "resumedMachine"):
+            self.assertIn("it runs on another machine", out[case]["error"], case)
+        self.assertIn("Merging is the user's decision", out["machineMerge"]["error"])
         self.assertIsNone(out["machine"]["workdir"])  # with the person's yes it runs where the agent meant
 
     def test_python_failing_on_a_gated_command_first_is_still_shown_once(self):

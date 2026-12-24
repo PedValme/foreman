@@ -192,10 +192,11 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   model (its catalog entry or your `variants`), not to a fixed ladder: `#high` exists for one model and not for
   another. So Foreman has no effort levels here: name the variant in the model, `/foreman reviewer
   openai/gpt-6.1-sol#high`. An unknown variant is an error from OpenCode and the review says so.
-- **What it runs**: `opencode run --standalone --archived --format json --agent foreman-reviewer-<random> [-m
+- **What it runs**: `opencode run --standalone --archived --title "Foreman review" --format json --agent foreman-reviewer-<random> [-m
   <model>]`, the prompt on standard input (never on the command line), in an empty temporary directory, so it reads
   neither the repository nor its project settings. It is a private server (`--standalone`) so that the configuration
-  below reaches it, and it is never started with `--auto`. `--archived` keeps its session out of your session lists;
+  below reaches it, and it is never started with `--auto`. `--archived` keeps its session out of your session lists, and the title keeps
+  OpenCode from asking a model for one with the diff in that second request (seen on 2.6.7);
   OpenCode still stores it, the diff included, in its own database.
 - **It cannot change anything.** OpenCode applies the last matching permission rule, and the rules in your own
   `agents.build` come after the top-level ones, so a top-level "deny everything" alone would not be total. Foreman
@@ -292,9 +293,11 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
 - **The agent's shell starts in the session's directory each time.** A `cd` in one call does not carry to the next,
   and the plugin judges each call in the directory OpenCode runs it in (the `workdir` argument against the session's
   directory). OpenCode's experimental `machines` setting adds a `cd` tool that does move the session: the plugin follows
-  it (seen on 2.6.7: a commit of a skipped test in the repository entered was refused), and a git or gh command with no
-  `workdir` is given the directory Foreman read. A session resumed after a `cd` is read, and its git and gh commands run,
-  in the directory it was opened in until the agent moves again. A git or gh command on another machine goes to you.
+  it (seen on 2.6.7: a commit of a skipped test in the repository entered was refused, also in the
+  session resumed later). After a `cd`, a git or gh command with no `workdir` is given the directory Foreman read, also in
+  the same step, where OpenCode's other calls still use the directory before it. A git or gh command on another machine
+  goes to you. Not followed: in a resumed session, a `cd` its messages no longer show (compacted, or made inside a Code
+  Mode script); a subagent left in the background while its parent moves.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
