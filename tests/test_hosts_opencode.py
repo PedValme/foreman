@@ -322,7 +322,7 @@ class Plugin(OpenCodeCase):
         out = self.drive("cd", other, SKIPPED)
         for case in ("before", "failed", "explicit", "named", "other", "machineLocal", "reset", "resumedReset"):
             self.assertTrue(out[case]["ok"], (case, out[case]))
-        for case in ("moved", "child", "resumed"):  # a subagent starts where its parent is
+        for case in ("moved", "child", "resumed", "resumedToo"):  # a subagent starts where its parent is
             self.assertIn("test-skipped", out[case]["error"], case)
             self.assertEqual(out[case]["workdir"], other, case)  # it would run where it was read
         for case in ("before", "reset", "plain"):  # nothing moved it, or not a command the gate reads: left as it came

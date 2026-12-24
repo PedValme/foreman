@@ -99,19 +99,14 @@ export function shellCwd(base: string, workdir: unknown): string {
   return isAbsolute(dir) ? dir : resolve(base, dir)
 }
 
-/** The directory the session's latest `cd` left it in, from its messages: for a session resumed after one, whose result
- * this plugin did not see. Undefined when they show none (a compacted history, a `cd` inside a Code Mode script). */
-export function cdOfMessages(messages: unknown): unknown {
+/** The directory OpenCode last told the model the session is in, from its own system messages, in the shape of the `cd`
+ * tool's result: for a session resumed after a `cd` this plugin did not see. Undefined when none says. */
+export function cwdOfMessages(messages: unknown): unknown {
   if (!Array.isArray(messages)) return undefined
   for (const m of [...messages].reverse()) {
-    if (m?.type !== "assistant" || !Array.isArray(m.content)) continue
-    for (const part of [...m.content].reverse()) {
-      if (part?.type !== "tool" || part.name !== "cd" || part.state?.status !== "completed") continue
-      const text = (Array.isArray(part.state.content) ? part.state.content : []).map((c: any) => str(c?.text) ?? "").join("\n")
-      const cwd = /^Working directory set to (.+) from the next step\./m.exec(text)?.[1]
-      if (cwd) return { output: { cwd, environment: /^([^/\\~:]{2,}):(?=[/~])/.exec(cwd)?.[1] ?? "local" } }
-      if (/^Reset working directory/m.test(text)) return { output: { cwd: null, environment: null } }
-    }
+    const text = m?.type === "system" ? str(m.text) : undefined
+    const cwd = text && /^\s*Working directory: (.+)$/m.exec(text)?.[1]
+    if (cwd) return { output: { cwd, environment: /^\s*Machine: (.+)$/m.exec(text)?.[1] ?? "local" } }
   }
   return undefined
 }
@@ -274,18 +269,23 @@ export default {
 
     // The session's directory. OpenCode tells it to no plugin, so it is followed from the `cd` tool's results; a
     // subagent starts where its parent is.
+    const looking = new Map<string, Promise<void>>() // calls that arrive together wait for the same answer
     const placeOf = async (session: string): Promise<string> => {
-      let dir = places.get(session)
-      if (dir === undefined) {
-        places.set(session, base)
-        try {
-          const parent = (await ctx.session.get({ sessionID: session }))?.parentID
-          if (parent) places.set(session, places.get(parent) ?? base)
-          moved(session, cdOfMessages(await ctx.session.context({ sessionID: session })))
-        } catch {}
-        dir = places.get(session) ?? base
+      if (!places.has(session)) {
+        if (!looking.has(session)) looking.set(session, find(session).finally(() => looking.delete(session)))
+        await looking.get(session)
       }
-      return dir
+      return places.get(session) ?? base
+    }
+    const find = async (session: string): Promise<void> => {
+      let from: unknown, parent: string | undefined
+      try {
+        from = cwdOfMessages(await ctx.session.context({ sessionID: session }))
+        if (!from) parent = (await ctx.session.get({ sessionID: session }))?.parentID
+      } catch {}
+      if (places.has(session)) return // a `cd` ended meanwhile
+      if (from) moved(session, from)
+      else places.set(session, (parent && places.get(parent)) || base)
     }
 
     // The session's own model, for what the review says about its reviewer: OpenCode's record of the session when

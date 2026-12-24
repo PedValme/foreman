@@ -136,12 +136,15 @@ if (scenario === "gate") {
   await cd(null, null)
   out.reset = await run(commit)
   // a session resumed after a `cd` this plugin did not see: its messages say where it is
-  const past = (text) => ({ type: "assistant", content: [{ type: "tool", name: "cd", state: { status: "completed", content: [{ type: "text", text }] } }] })
-  history = [past("Working directory set to /elsewhere from the next step."), past(`Working directory set to ${other} from the next step. Other tool calls`)]
-  out.resumed = await run(commit, "s3")
-  history.push(past("Working directory set to gpu:/work/app from the next step."))
+  const told = (cwd, machine) => ({ type: "system", text: "The environment you are running in is now:\n<env>\n  Working directory: "
+                                    + cwd + (machine ? "\n  Machine: " + machine : "") + "\n  Platform: x\n</env>" })
+  history = [told("/elsewhere"), told(other), { type: "assistant", content: [{ type: "text", text: "  Working directory: " + repo }] }]
+  const [first, second] = await Promise.all([run(commit, "s3"), run(commit, "s3")]) // together: both wait to know where
+  out.resumed = first
+  out.resumedToo = second
+  history.push(told("gpu:/work/app", "gpu"))
   out.resumedMachine = await run(commit, "s4")
-  history.push(past("Reset working directory to the session default from the next step."))
+  history.push(told(repo))
   out.resumedReset = await run(commit, "s5")
 } else if (scenario === "automation") {
   const later = (command, name = "automation_create") => tool(name, { name: "n", trigger: {}, action: { type: "shell", command } })
