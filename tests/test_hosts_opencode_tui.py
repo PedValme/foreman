@@ -22,7 +22,7 @@ MERGE = ["pr", "merge", "7", "--repo", "github.com/acme/widgets", "--squash", "-
 # The test's own entry point: the board's fake gh (each call logged), a reviewer that answers PASS, then OpenCode's
 # dialect as `adapters/hook.py opencode` runs it.
 FAKE_HOOK = """\
-import dataclasses, json, os, sys
+import dataclasses, itertools, json, os, sys, time
 sys.path.insert(0, {tests!r})
 import tests_support  # noqa: F401  (plugin/ and adapters/ on sys.path)
 import test_board as tb
@@ -30,11 +30,15 @@ from foreman import board
 from foreman_hosts import core, opencode
 
 LOG = {log!r}
+COUNT = itertools.count()
 
 
-def note(entry):
-    with open(LOG, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\\n")
+def note(entry):  # a file per call: the panels run several of these at once, and on Windows their appends overwrite each other
+    os.makedirs(LOG, exist_ok=True)
+    name = os.path.join(LOG, "%020d-%08d-%06d" % (time.time_ns(), os.getpid(), next(COUNT)))
+    with open(name + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(entry, fh)
+    os.replace(name + ".tmp", name + ".json")
 
 
 class Gh(tb.FakeGh):
@@ -205,13 +209,15 @@ class Writes(TuiCase):
     def setUp(self):
         super().setUp()
         self.git("remote", "add", "origin", "https://github.com/acme/widgets.git")
-        self.log = os.path.join(self.tmp, "calls.jsonl")
+        self.log = os.path.join(self.tmp, "calls")
 
     def calls(self):
-        if not os.path.exists(self.log):
-            return []
-        with open(self.log, encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
+        out = []
+        for name in sorted(os.listdir(self.log)) if os.path.isdir(self.log) else []:
+            if name.endswith(".json"):
+                with open(os.path.join(self.log, name), encoding="utf-8") as fh:
+                    out.append(json.load(fh))
+        return out
 
     def writes(self):
         return [c[1:] for c in self.calls() if c[0] == "gh" and tuple(c[1:3]) in (("pr", "merge"), ("pr", "comment"),
