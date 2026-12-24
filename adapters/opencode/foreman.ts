@@ -365,8 +365,9 @@ export default {
     await ctx.session.hook("experimental.idle", async (event: any) => {
       const session = String(event.sessionID ?? "")
       const background = Array.isArray(event.background) ? event.background : []
-      // The session's own background work wakes it again when it ends: the run is not over yet.
-      if (background.some((work: any) => work?.sessionID === session)) return
+      // The session's own subagent wakes it again when it ends: the run is not over yet. A shell left running does not
+      // hold the check: a development server may never end, and what the agent changed is in the tree already.
+      if (background.some((work: any) => work?.sessionID === session && work?.kind !== "shell")) return
       let answer: Answer = {}
       if ((sentBack.get(session) ?? 0) < MAX_SENT_BACK) {
         const model = await sessionModel(session)

@@ -322,6 +322,7 @@ class Plugin(OpenCodeCase):
 
     def test_a_run_that_left_a_skipped_test_is_sent_back_once(self):
         out = self.drive("turn", "tests/test_cart.py", SKIPPED)
+        self.assertEqual((out["subagent"]["ok"], out["whileSubagent"]), (True, 0))  # its subagent works on: not the end yet
         self.assertTrue(out["shell"]["ok"])
         self.assertTrue(out["first"]["ok"])
         self.assertTrue(out["second"]["ok"])

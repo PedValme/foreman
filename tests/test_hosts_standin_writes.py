@@ -137,6 +137,19 @@ class Merge(WritesCase):
             self.assertIn("cancelled; PR #7 was not merged", done["reply"])
         self.assertEqual(self.gh.writes(), [])
 
+    def test_saying_no_computes_nothing_again_not_even_a_review_that_failed(self):
+        self.clean_pr()
+        self.answer = RuntimeError("no such model")  # the review could not run: the question says so
+        for value in ("cancel", None):
+            q = self.ask("merge 7")["question"]
+            self.assertIn("could not run", q["question"])
+            started, asked = len(self.sessions), len(self.gh.calls)
+            done = self.ask("merge 7", answer={"id": q["id"], "value": value})
+            self.assertIn("cancelled; PR #7 was not merged", done["reply"])
+            self.assertEqual((len(self.sessions), len(self.gh.calls)), (started, asked))
+            self.assertEqual(self.ask("pipeline 7")["reply"].count("You cancelled the merge"), 1 if value else 2)
+        self.assertEqual(self.gh.writes(), [])
+
     def test_an_answer_to_the_question_about_another_commit_is_asked_again(self):
         self.clean_pr()
         q = self.ask("merge 7")["question"]
@@ -271,6 +284,26 @@ class Reject(WritesCase):
         reply = self.ask("reject 7 --close --yes")["reply"]
         self.assertEqual([c[:2] for c in self.gh.writes()], [["pr", "comment"], ["pr", "close"]])
         self.assertIn("closed PR #7", reply)
+
+    def test_saying_no_computes_nothing_again(self):
+        self.blocked_pr()
+        q = self.ask("reject 7 --close")["question"]
+        asked = len(self.gh.calls)
+        self.assertIn("nothing was posted on PR #7", self.ask("reject 7 --close", answer={"id": q["id"], "value": "cancel"})["reply"])
+        self.assertEqual(len(self.gh.calls), asked)
+
+    def test_a_no_says_which_repository_and_never_guesses_the_change(self):
+        self.clean_pr()
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        no = {"id": "x", "value": "cancel"}
+        self.ask("use " + self.root)
+        said = self.ask("merge 7", cwd=elsewhere, answer=no)["reply"]
+        self.assertIn("PR #7 was not merged", said)
+        self.assertIn("Foreman acts on", said)  # the chat is somewhere else
+        asked = len(self.gh.calls)
+        self.assertIn("nothing was merged", self.ask("merge", answer=no)["reply"])  # the branch may be another by now
+        self.assertEqual(len(self.gh.calls), asked)
 
     def test_a_closed_dialog_posts_nothing(self):
         self.blocked_pr()
