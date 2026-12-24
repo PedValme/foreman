@@ -171,8 +171,8 @@ Limits in Codex:
   "Reviewer:" line, with the tools that could not be switched off.
   Neither `-c project_doc_max_bytes=0` (it only silenced the warning) nor `-c model_instructions_file=` (the warning
   and the global file stayed) removed it. The file is not Foreman's, and the session has no tool to act on it.
-- **It takes as long as the model takes**, up to 7 minutes (retries included) with nothing shown meanwhile; the hook's
-  timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
+- **It takes as long as the model takes**, up to 7 minutes (retries included). Meanwhile Codex's terminal counts the seconds
+  beside "Foreman is working" (seen on 0.180.0 with the plugin installed); the hook's timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
 
 ## Limits to know
 
@@ -199,5 +199,6 @@ Limits in Codex:
   `codex features disable hooks`, its entry point run by hand), which stops the plain attempt, not a disguised one.
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Codex reports it and goes on without the gate (`|| exit 1` keeps it from being read
-  as a refusal of every call). When the hook runs and cannot inspect a commit, push or pull request, the call is
+  as a refusal of every call; Codex's `onFailure: "block"` has no condition, so it would stop every command, not only git's
+  and gh's). When the hook runs and cannot inspect a commit, push or pull request, the call is
   refused.

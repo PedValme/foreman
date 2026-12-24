@@ -475,6 +475,7 @@ class HooksFile(unittest.TestCase):
                     self.assertEqual(hook["command"],
                                      'python3 -I "/path/to/foreman/adapters/hook.py" codex || exit 1', event)
                     self.assertEqual(hook["type"], "command")
+                    self.assertTrue(hook["statusMessage"].startswith("Foreman is "), event)
         matcher = hooks["PreToolUse"][0]["matcher"]
         self.assertEqual(matcher, "^(Bash|apply_patch|Edit|Write)$")
         self.assertEqual(set(matcher[2:-2].split("|")), codex.SHELL_TOOLS | codex.PATCH_TOOLS)
@@ -496,6 +497,8 @@ class HooksFile(unittest.TestCase):
             for group in groups:
                 for hook in [h for h in group["hooks"] if h["type"] == "mcp_tool"]:
                     self.assertEqual((hook["server"], hook["tool"]), ("foreman", "session"))
+                    if group["hooks"][0] is not hook:  # two labels at once and Codex shows "Running hooks" instead
+                        self.assertEqual(hook["statusMessage"], group["hooks"][0]["statusMessage"])
                     group["hooks"].remove(hook)
                     own += 1
         self.assertEqual(own, 2)
