@@ -211,6 +211,9 @@ class Dialog(GitRepoCase):
             {"slug": "gpt-big", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "persistent"}, {"effort": "high"}]},
             {"slug": "gpt-hidden", "visibility": "hide", "supported_reasoning_levels": []}]})
         self.assertIn("foreman reviewer choose", self.typed("foreman reviewer"))
+        there = mock.patch.object(core, "harness_program", return_value="codex")  # on Windows it must be on the PATH
+        there.start()
+        self.addCleanup(there.stop)
         with mock.patch.object(core, "run_session", return_value=(0, catalog, "")) as ran:
             self.codex.pick = lambda form: picks("gpt-big" if "Which model" in form["message"] else "high")(form)
             self.assertIn("gpt-big at effort high", self.typed("foreman reviewer choose"))
