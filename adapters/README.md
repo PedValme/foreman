@@ -121,9 +121,10 @@ work as before.
 
 Seen on pi 1.11.0 and OpenCode 2.6.7 (and, opened only, OpenCode 2.3.2), in a terminal on macOS: with the demo repository's real
 pull requests, the panel, a change, the reviewer's page and a rejection's form with its note, cancelled at the last question; in pi, an
-exception allowed, which OpenCode's panel then stopped listing; with a stand-in for `gh` and for the reviewer, a merge to its
-end; and with a stand-in for the model, the notice at the end of a turn that left something for you. Tested, not seen: a
-rejection posted from the panel, and "do not allow".
+exception allowed, which OpenCode's panel then stopped listing; on throwaway
+pull requests, from each of the two panels, a merge (reviewed, confirmed, merged by squash) and a rejection with a note that closed
+its pull request, posted word for word as the form showed it; in OpenCode, "do not allow", and a review that could not run, said in
+the merge's question; and with a stand-in for the model, the notice at the end of a turn that left something for you.
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
@@ -142,7 +143,8 @@ merge; then you confirm in the harness's dialog, and GitHub merges exactly the c
 once to ask and once with your answer: the second run computes the verdict again and reads the stored review (a
 review that failed on the first run is tried once more on the second, which can take minutes again), and
 your answer counts only if the question is still the same one (the same commit, the same CI state, the same review
-notes). So each merge leaves its gate, review and "waiting for your decision" lines twice in `/foreman pipeline`.
+notes). So each merge leaves its gate, review and "waiting for your decision" lines twice in `/foreman pipeline`. A "no", or
+a dialog you close, answers at once: nothing is computed again and no review is started.
 
 Seen on pi 1.5.0 in its terminal UI, on throwaway pull requests of the demo repository: `/foreman merge 19` reviewed
 it, asked in pi's selector with the commit and the command it would run, and merged it by squash; `/foreman reject

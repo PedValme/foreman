@@ -10,7 +10,7 @@ board the part of that context it uses, for the length of one command:
   the question; the harness's extension shows it in its own dialog and sends the same command again with the
   answer, and this time the stand-in hands that answer to the board. An answer counts only for the very question
   the board asks on that second run (its id is a digest of the question and its options): if the pull request moved
-  in between, the question is another one and is asked again. With nobody attending nothing is asked, and the board
+  in between, the question is another one and is asked again. A "no" is answered at once (``_said_no``). With nobody attending nothing is asked, and the board
   says what to type instead.
 - **The pinned repository** (``use``) is kept per conversation, under the session id the extension sends.
 - **Hermes's terminal tool**, which the board uses for the three commands that write to GitHub (``gh pr merge``,
@@ -35,7 +35,8 @@ import shlex
 import subprocess
 from typing import Optional
 
-from foreman import board, gate, review, running, where
+from foreman import board, gate, pipeline, review, running, where
+from foreman.detector import GitError, Repo
 
 from . import core, reviewer
 
@@ -179,6 +180,26 @@ def pinned(session: str) -> Optional[str]:
     return board.pinned(_keys(session))
 
 
+def _said_no(name: str, rest: str, session: str) -> Optional[str]:
+    """What a merge or a rejection answers once the person said no to its question, or closed it: nothing is computed
+    again, and above all no review that had failed is started again. None when it cannot tell which one it was."""
+    words, _repo, _problem = board.take_repo_option(rest)
+    if not any(board._pr_number(w) is not None for w in words):  # the branch's own: it may be another one by now
+        return "Foreman: cancelled; nothing was merged." if name == "merge" else None
+    root, number, _words, problem = board._prepare_pr(rest, _keys(session), None, name)
+    if problem or number is None:
+        return None
+    if name == "reject":
+        return "Foreman: cancelled; nothing was posted on PR #%d." % number
+    try:
+        ref = pipeline.Ref(review.slug_of(Repo(root, budget=5)), root, "pr", number)
+        if pipeline.find(ref):  # only on a change that is on the line already
+            board._pipeline_call(pipeline.record_event, ref, "You cancelled the merge")
+    except GitError:
+        pass
+    return "Foreman: cancelled; PR #%d was not merged." % number
+
+
 def run(host: core.Host, name: str, rest: str, cwd: str, session: str = "", answer: Optional[dict] = None) -> str:
     """One of the board's subcommands (or ``status``, which reads the pinned repository first), run by the board
     itself. Raises ``core.Asking`` when it needs the person to pick something."""
@@ -195,4 +216,6 @@ def run(host: core.Host, name: str, rest: str, cwd: str, session: str = "", answ
         return "Foreman: `merge` is not available in %s yet: it has no reviewer here." % host.label
     command = board.SUBCOMMANDS[name][0]
     with _bound(host, _Context(host, cwd, answer)):
-        return running.shown(where.run("%s %s" % (name, rest), lambda: command(rest, _keys(session), None)))
+        no = name in core.BOARD_WRITES and isinstance(answer, dict) and answer.get("value") in (None, _DISMISSED)
+        return running.shown(where.run("%s %s" % (name, rest), lambda: (_said_no(name, rest, session) if no else None)
+                                       or command(rest, _keys(session), None)))

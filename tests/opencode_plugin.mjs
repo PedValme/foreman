@@ -64,7 +64,7 @@ const outcome = async (promise) => {
 }
 const tool = (name, input, session = "s1") =>
   outcome(hooks["tool.execute.before"]({ tool: name, sessionID: session, messageID: "m2", id: "c1", input }))
-const idle = (session = "s1") => outcome(hooks["session.experimental.idle"]({ sessionID: session, background: [] }))
+const idle = (session = "s1", background = []) => outcome(hooks["session.experimental.idle"]({ sessionID: session, background }))
 const prompt = (session = "s1", messageID = "m1") =>
   hooks["session.prompt"]({ sessionID: session, messageID, prompt: { text: "go" }, delivery: "steer" })
 const command = (text) => outcome(commands.foreman.execute({ sessionID: "s1", prompt: { text }, delivery: "steer" }))
@@ -147,7 +147,9 @@ if (scenario === "gate") {
   out.shell = await tool("shell", { command: "perl -pi -e s/x/y/ " + rest[0] })
   if (rest[1] !== undefined) writeFileSync(join(repo, rest[0]), rest[1]) // what that command did
   const before = delays.length
-  out.first = await idle()
+  out.subagent = await idle("s1", [{ kind: "subagent", sessionID: "s1", childSessionID: "s9" }]) // still at work: not the end yet
+  out.whileSubagent = seen.synthetic.length
+  out.first = await idle("s1", [{ kind: "shell", sessionID: "s1", shellID: "sh1", command: "npm run dev" }]) // may never end
   out.idleDelay = delays[before]                             // the end of a turn may wait for a review
   out.second = await idle()
   out.synthetic = seen.synthetic

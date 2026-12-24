@@ -105,12 +105,13 @@ of `examples/cart` with the link above:
 - **Before the agent finishes.** When the session is about to go idle and the run changed the working tree and left
   one of those in it, Foreman sends the agent back once with what to undo. Seen: after the refused commit above, the
   agent reported and stopped, Foreman sent it back, it removed the skip. A run that only answered "hello", with a skip
-  the person had left in the tree, was not sent back.
+  the person had left in the tree, was not sent back. A shell the agent left running (a development server) does not
+  put the check off; a subagent still at work does, and the check runs when it ends.
 - **The review at the end of every turn**, only if you turn it on: `/foreman reviewer every-turn on` (`off` to
   stop; off by default). When the session is about to go idle after a run that changed code and the gate finds
   nothing, Foreman starts the reviewer on the change itself, and a verified BLOCKING or HIGH finding sends the agent
   back with it: never twice for the same diff, at most three times in one run with the gate's own once, and for one
-  change until three send-backs or four reviews (then it waits for you: `/foreman review` reviews it and gives the
+  change until three send-backs or four reviews (a change the agent left while it waits for a shell of its own counts too) (then it waits for you: `/foreman review` reviews it and gives the
   four back). It costs one more OpenCode session on each such run, on your account, and the run waits for it (the
   plugin gives the end of a turn ten minutes; OpenCode 2.3.2 was seen holding a run for an end-of-turn hook that
   took 45 seconds with `opencode run`, and 90 seconds in the TUI, where the agent sent back after it went on). Seen with `opencode run --auto`: with an assertion loosened to "is true" in the working tree and
