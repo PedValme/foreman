@@ -201,7 +201,7 @@ export default {
           id: "foreman.command",
           title: "Foreman",
           description: "Foreman: the board, verdict, pipeline, prs, issues, use, merge <pr>, reject <pr>, status, "
-                       + "allow [[--deny] id], review, reviewer, help",
+                       + "allow [[--deny] id], review, reviewer, notify, help",
           slash: { name: "foreman", arguments: true },
           // Not awaited: the TUI waits for a slash command before it takes the next prompt, and a review or a merge
           // takes minutes. The person keeps the prompt; Foreman's dialogs come when they are ready.

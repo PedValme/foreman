@@ -83,6 +83,7 @@ in `-s workspace-write`:
   (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who
   typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's notes; a rejection,
   the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
+- **A notice on this computer** when a turn leaves something new waiting for you, off until `foreman notify on` (`off` stops it).
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 
 When Foreman must ask you (it could not read a command, or the working directory does not exist), the same dialog asks

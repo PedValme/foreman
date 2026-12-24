@@ -299,6 +299,7 @@ export default function foreman(pi: ExtensionAPI) {
 		mine.use(ctx);
 		void mine.refresh().then((more) => {
 			if (more > 0) {
+				mine.arrived();
 				show(ctx, `Foreman: ${mine.count()} waiting for you. Open its panel with /foreman.`, "info");
 			}
 		}).catch(() => {}); // the session was left meanwhile
@@ -426,7 +427,7 @@ export default function foreman(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("foreman", {
-		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, help",
+		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
 		handler: async (args, ctx) => {
 			if (panel && !(args ?? "").trim()) {
 				await panel.open(ctx);

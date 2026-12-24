@@ -53,7 +53,7 @@ class SharedPanel(tui.Writes):
 
     def test_the_reviewer_is_picked_from_the_persons_models(self):
         out = self.panel("pick", real=False)
-        self.assertEqual(out["page"]["keys"], ["c", "e", "t", "f", "d", "escape"])
+        self.assertEqual(out["page"]["keys"], ["c", "e", "t", "f", "d", "n", "escape"])
         self.assertEqual(out["closed"], ["reply to reviewer"])  # closed without picking: nothing changes
         for name in ("none", "broken"):
             self.assertIn("could not be listed", "".join(out[name]))

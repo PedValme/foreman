@@ -99,6 +99,8 @@ class Host:
     # the review at the end of every turn. Where it does not, that review would be started and cut off each turn:
     # a session paid for and never read.
     turn_review: bool = False
+    # This harness's part says when something new waits, for a notice of the computer's own (notice.py).
+    notices: bool = False
     # Where the person goes to type a command that needs them there, as the end of "Type `…` in …" (no final full
     # stop). "" says "an interactive <label> session" (attend_here).
     attended_where: str = ""
@@ -1291,6 +1293,9 @@ def person_subcommands(host: Host) -> dict:
         out.update({name: standin.DOCS[name] for name in standin.DOCS if name in host.board})
     out.update({name: doc for name, doc in PERSON_SUBCOMMANDS.items()
                 if host.fresh_session is not None or name not in REVIEW_SUBCOMMANDS})
+    if host.notices:
+        out["notify"] = "[on|off]  a notice on this computer when something new waits for you (off by default)"
+        out["help"] = out.pop("help")
     return out
 
 
@@ -1361,6 +1366,9 @@ def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
         return commands.cmd_allow(rest)
     if name == "help":
         return _help(host)
+    if name == "notify" and host.notices:
+        from . import notice
+        return notice.configure(host, rest)
     if name in REVIEW_SUBCOMMANDS and host.fresh_session is not None:
         from . import reviewer  # late: it loads the review
         if name == "reviewer":

@@ -172,6 +172,7 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
 
   const look = () => {
     void panel.refresh().then((more) => {
+      if (more > 0) panel.arrived()
       if (more > 0 && !isOpen()) {
         ctx.ui.toast.show({ title: "Foreman", message: `${panel.count()} waiting for you. Open its panel with /foreman.`, variant: "info" })
       }

@@ -308,7 +308,7 @@ class PersonCommands(CodexCase):
         self.assertCodexWords(reason)
 
     def test_a_hermes_only_subcommand_goes_to_the_model(self):
-        self.assertIsNone(self.prompt("foreman notify on"))  # not one of Codex's forms: the model gets it
+        self.assertIsNone(self.prompt("foreman result"))  # not one of Codex's forms: the model gets it
 
     def test_what_decides_does_nothing_with_no_dialog_to_confirm_it_in(self):
         for text in ("foreman merge", "foreman merge 7", "foreman reject 7 --close not needed"):

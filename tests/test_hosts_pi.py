@@ -179,7 +179,7 @@ class TheGate(PiCase):
         self.assertPiWords(help_text)
         self.assertIn("Foreman: CLEAN", self.ask("command", args="status")["reply"])
         self.assertIn("Foreman board: repo", self.ask("command", args="")["reply"])  # the board is the default
-        reply = self.ask("command", args="notify on")["reply"]  # phone notices are Hermes's
+        reply = self.ask("command", args="result")["reply"]  # the result of a command in the background is Hermes's
         self.assertIn("not available in pi yet", reply)
         self.assertIn("/foreman help", reply)
         for name in ("merge 7", "reject 7"):  # pi has them, and with nobody at its interface they do nothing

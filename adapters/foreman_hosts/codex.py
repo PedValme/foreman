@@ -31,7 +31,7 @@ from typing import Optional
 
 from foreman import gate
 
-from . import codex_dialog, core, neutral
+from . import codex_dialog, core, neutral, notice
 
 NAME = "codex"
 CLI = ("codex",)  # the command, and its npm package (`npx @openai/codex`) as core.programs names it
@@ -266,6 +266,7 @@ def host(env=None, data=None) -> core.Host:
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session, reviewer_caveat=REVIEWER_CAVEAT,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/codex/hooks.json)
+        notices=True,
         board=core.BOARD_READS, writes_elsewhere=True,  # merge and reject only once confirmed (``_decide``)
     )
 
@@ -434,7 +435,7 @@ _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
     r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
-    r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help"
+    r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help|notify(?:[ \t]+(?:on|off))?"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|choose|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
     % (_EFFORT_WORD, _MODEL_LIKE, _EFFORT_WORD), re.I)
@@ -461,7 +462,7 @@ def no_set_reviewer() -> str:
                 os.path.join(grants.store_dir(), "config.json"), "|".join(EFFORTS)))
 
 
-_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|merge|reject|reviewer)\b[ \t]*(.*)")
+_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|merge|reject|reviewer|notify)\b[ \t]*(.*)")
 _YES_NO = [("no", "No"), ("yes", "Yes")]
 MAX_QUESTIONS = 3  # as neutral.py: a question can change between two runs, when what it is about did
 NOT_CONFIRMED = "Foreman: you did not confirm it, so nothing was done."
@@ -569,6 +570,8 @@ def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
             question = "Take back the exception %s, if you gave it?" % wanted
         else:  # nothing to decide: the command says what it knows of that id
             return typed_words(core.person_reply(h, "allow " + rest, cwd, session))
+    elif name == "notify":
+        question = "Turn notices on this computer %s?" % rest.lower()
     else:
         question = "Change who reviews in Codex, or when, to `%s`?" % rest
     if codex_dialog.ask(session, question, _YES_NO) != "yes":
@@ -598,6 +601,8 @@ def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Opti
         return NO_ALLOW
     if _SET_REVIEWER.fullmatch(prompt):
         return no_set_reviewer()
+    if name == "notify" and rest:
+        return NO_WRITES % h.person("notify " + rest)
     words = prompt.strip().lstrip("/").split(None, 1)
     args = words[1] if len(words) > 1 else ""
     reply = codex_words(typed_words(core.person_reply(h, args, cwd, session))).replace(
@@ -605,6 +610,18 @@ def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Opti
     if args.lower() in ("allow", "help"):
         reply += "\n\n" + NO_ALLOW
     return reply
+
+
+def _tell_computer(h: core.Host, session: str) -> None:
+    """The turn left more waiting for the person than it found."""
+    try:
+        before = core.noted(h, session, "waiting") if notice.is_on(h) else ""
+        now = codex_dialog.waiting() if before else 0
+        if before and now > int(before):
+            notice.arrived(h, now)
+            core.note(h, session, "waiting", str(now))
+    except Exception:  # never in the way of the turn's own answer
+        core.logger.warning("foreman: the computer's notice failed", exc_info=True)
 
 
 def answer(data: dict, env=None) -> Optional[dict]:
@@ -619,12 +636,15 @@ def answer(data: dict, env=None) -> Optional[dict]:
         if reply is not None:
             return {"decision": "block", "reason": reply}
         core.turn_start(h, cwd, session, turn)
+        if notice.is_on(h):
+            core.note(h, session, "waiting", str(codex_dialog.waiting()))
         return None
     if event == "Stop":
         decision = core.end_of_turn(h, cwd, session, turn)
         if decision and decision["action"] == core.CONTINUE:
             message = decision["message"] if codex_dialog.is_there(session) else codex_words(decision["message"])
             return {"decision": "block", "reason": message}
+        _tell_computer(h, session)  # now that the turn really ends, with what its own check left waiting
         if decision and decision["action"] == core.NOTICE:  # for the person; the turn ends
             return {"systemMessage": decision["message"]}
     return None
