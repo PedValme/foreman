@@ -186,8 +186,13 @@ Limits in Codex:
 - **A command typed into a running interactive shell skips the gate.** Codex's documentation says `write_stdin` (the
   agent typing into a shell it started with a terminal) does not run `PreToolUse` again. Not tried here: the models
   asked to do it declined. The commit gate in CI still sees what it commits.
-- **Subagents were not seen in a session.** By Codex's source their hooks name the parent's session, so what needs you is
-  asked in the parent's terminal. The same session resumed in a second terminal asks in the first while that one is open.
+- **Subagents**: a subagent's commit that skips a test is refused (seen on 0.180). By Codex's source their hooks name the
+  parent's session, so what needs you is asked in the parent's terminal (read, not seen).
+- **One session open in two terminals** (seen on 0.180, hooks trusted): the question appears in both and an answer in either
+  one settles it; the other keeps showing its form until you close it.
+- **`--dangerously-bypass-hook-trust` is for trying it only.** With it, a session that Codex says "is open in another app" and
+  you then take over with `r` runs without any hook, Foreman's included: a `git commit` went unread (seen on 0.180). With the
+  hooks trusted in Codex's own review this did not happen: Codex shares the session instead.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
