@@ -231,9 +231,9 @@ class Server:
         self.doors.add(path)
 
     def check(self, path) -> dict:
-        if not isinstance(path, str) or not os.path.isabs(path):
+        if not isinstance(path, str) or not os.path.isabs(path):  # its server does not know the session's folder
             return {"problem": "Give the repository's absolute path."}
-        ran = subprocess.run([sys.executable, "-I", _ENTRY, "codex"], input=json.dumps({"event": "view", "what": "change", "cwd": path}),
+        ran = subprocess.run([sys.executable, "-I", _ENTRY, "codex"], input=json.dumps({"event": "check", "path": path}),
                              capture_output=True, text=True, encoding="utf-8", timeout=90)
         return json.loads(ran.stdout) if ran.returncode == 0 else {"problem": ran.stderr.strip()[-300:] or "Foreman could not run."}
 
@@ -245,7 +245,7 @@ class Server:
             return {"content": [{"type": "text", "text": "{}"}]}  # a hook's answer that says nothing
         if name == "foreman_check":
             said = self.check(args.get("path"))
-            return {"content": [{"type": "text", "text": json.dumps(said)}], "isError": bool(said.get("problem"))}
+            return {"content": [{"type": "text", "text": json.dumps(said)}], "isError": bool(said.get("problem") or said.get("refused"))}
         if name == "status":
             return {"content": [{"type": "text", "text": "Choose it in /statusline."}]}
         raise KeyError(name)

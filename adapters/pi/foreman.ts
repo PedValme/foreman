@@ -9,6 +9,7 @@
  *   tool_call (write, edit)          -> {"event": "write"}   block, or ask the person
  *   tool_call (another tool, a path) -> {"event": "write"}   guards only
  *   before_agent_start               -> {"event": "turn_start"}
+ *   foreman_check, the agent's tool  -> {"event": "check"}    the verdict; it only reads
  *   agent_before_settle              -> {"event": "turn_end"}  continue, once per run (Python counts)
  *   /foreman <args>                  -> {"event": "command"} the reply, shown to the person
  *   /foreman, in pi's terminal       -> the panel (`panel.ts`): {"event": "view"} and {"event": "act"}
@@ -21,6 +22,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CHECK, CHECK_MS, checkAnswer } from "../shared/check.ts";
 import type { PiPanel } from "./panel.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -30,7 +32,7 @@ const TIMEOUT_MS = 30_000; // neutral.py: no answer within 30 seconds is no answ
 // gives a `command` twelve minutes where it can merge, so Foreman is never stopped while gh may still be merging
 export const COMMAND_TIMEOUT_MS = 720_000;
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
-const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const READ_TOOLS = new Set(["read", "grep", "find", "ls", CHECK.name]);
 const PATH_KEYS = ["path", "file_path", "filePath", "file"];
 
 const MAX_QUESTIONS = 3; // neutral.py: at most three questions for one command
@@ -305,6 +307,21 @@ export default function foreman(pi: ExtensionAPI) {
 	pi.on("session_shutdown", async () => {
 		panel?.stop();
 		panel = undefined;
+	});
+
+	pi.registerTool({
+		name: CHECK.name,
+		label: CHECK.title,
+		description: CHECK.description,
+		parameters: CHECK.input as never, // a plain JSON schema, as pi takes an MCP server's
+		execute: async (_id, params, _signal, _onUpdate, ctx) => {
+			const answer = await ask({ event: "check", cwd: ctx.cwd, path: (params as { path?: unknown }).path }, ctx.cwd, CHECK_MS);
+			const said = answer instanceof Error ? answer : checkAnswer(answer);
+			if (said instanceof Error) {
+				throw said; // pi gives the model an error's text as the tool's failure
+			}
+			return { content: [{ type: "text", text: said }], details: undefined };
+		},
 	});
 
 	pi.on("tool_call", async (event, ctx) => {

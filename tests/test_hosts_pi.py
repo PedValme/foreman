@@ -349,6 +349,11 @@ class TheExtension(PiCase):
         self.assertIn("tests/test_cart.py:4", out["commit"]["reason"])
         self.assertIn("own program and state", out["tilde_state"]["reason"])
         self.assertIn("user's decision", out["at_settings"]["reason"])
+        check = out["check"]  # the agent's own tool: it reads the directory it names, or the session's
+        self.assertEqual((check["tools"], check["call"]), (["foreman_check"], None))
+        self.assertEqual([check[k]["verdict"] for k in ("here", "there")], ["BLOCKED"] * 2)
+        self.assertNotIn("allow", check["here"])
+        self.assertIsInstance(check["nowhere"], str)  # an error the model reads, not a verdict
         for key in ("ordinary_write", "ls", "read", "one_harmless_edit"):
             self.assertIsNone(out[key], key)
         self.assertIn("In pi:", out["help"]["printed"])

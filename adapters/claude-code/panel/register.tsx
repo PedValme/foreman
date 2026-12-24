@@ -10,6 +10,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
+import { CHECK, CHECK_MS, checkAnswer } from '../../shared/check'
 import type { Change, Job, Question, Reason, Rejection, Repository, Said, Screen, Station, Waiting } from '../types'
 
 const PANE = 'foreman'
@@ -231,6 +232,9 @@ export const register: Register = (hook, options) => {
       argumentHint: '[status|verdict|review|merge|reject|allow|pipeline|use|help]',
       immediate: true,
     })
+    try {
+      await $.tool.register({ name: CHECK.name, title: CHECK.title, description: CHECK.description, inputSchema: CHECK.input, isDeferred: false, isReadOnly: true, isConcurrencySafe: true })
+    } catch {} // a Claude Code that takes no tool from a mod: the panel starts all the same
     const started = await next(e)
     if (e.isInteractive) {
       void lookWaiting($) // what waits in any repository, wherever this session is
@@ -241,6 +245,13 @@ export const register: Register = (hook, options) => {
       }
     }
     return started
+  })
+
+  // the agent's one tool of Foreman: the verdict, read before it tries to commit
+  hook('tool.run', { tool: `mcp__foreman__${CHECK.name}` }, async ($, e) => {
+    const answer = await ask($, { event: 'check', path: (e as { path?: unknown }).path }, CHECK_MS)
+    const said = answer.error === undefined ? checkAnswer(answer) : new Error(`Foreman could not run: ${answer.error}`)
+    return said instanceof Error ? { deny: said.message } : { result: said }
   })
 
   hook('command.run', { command: 'foreman' }, async ($, e) => {

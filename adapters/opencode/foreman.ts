@@ -4,7 +4,7 @@
 // `python3 -I <this clone>/adapters/hook.py opencode` with one request on standard input (the protocol in
 // `adapters/foreman_hosts/neutral.py`) and does what the one answer says. Every judgment is Foreman's Python.
 //
-// No import from OpenCode or anywhere else beyond Node's built-ins: OpenCode accepts a default export shaped
+// No import from OpenCode or anywhere else beyond Node's built-ins and `../shared/check.ts`, which has none: OpenCode accepts a default export shaped
 // `{ id, setup }` and gives `setup` its context.
 
 import { spawn } from "node:child_process"
@@ -12,6 +12,7 @@ import { realpathSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { CHECK, CHECK_MS, checkAnswer } from "../shared/check.ts"
 
 export type Request = Record<string, unknown> & { event: string }
 export type Option = { value: string; label: string }
@@ -24,7 +25,7 @@ const MAX_SENT_BACK = 3 // neutral.py: a run is sent back at most three times (t
 const PERMISSION = "foreman" // the action Foreman's questions carry in OpenCode's permission mechanism
 const PERSON_MS = 1_000 // a yes sooner than this after the question was not typed by a person
 const SHELL_TOOL = "shell"
-const READ_ONLY_TOOLS = new Set(["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "todowrite"])
+const READ_ONLY_TOOLS = new Set(["read", "glob", "grep", "webfetch", "websearch", "skill", "question", "todowrite", CHECK.name])
 
 // Where Foreman is: next to this file, resolved through a symlink (the plugin is usually linked into a
 // `.opencode/plugins` folder), never a path from the agent's working directory.
@@ -303,6 +304,27 @@ export default {
         }
       }
     })
+
+    // The agent's one tool of Foreman: the verdict, read before it tries to commit. An OpenCode that does not take it
+    // goes on without it: an error let out of here, or of the callback, would unload the plugin, the gate with it.
+    const tool = {
+      name: CHECK.name,
+      description: CHECK.description,
+      input: CHECK.input,
+      options: { codemode: false }, // in the model's own list, not behind OpenCode's Code Mode
+      execute: async (input: any) => {
+        const said = checkAnswer(await ask({ event: "check", cwd: base, path: input?.path }, HOOK, "python3", CHECK_MS))
+        if (said instanceof Error) throw said
+        return { content: said }
+      },
+    }
+    try {
+      await ctx.tool.transform((editor: any) => {
+        try {
+          editor.add(tool)
+        } catch {}
+      })
+    } catch {}
 
     // Whether the session is in the middle of a run. OpenCode's record says so (`time.busy` later than
     // `time.idle`), which also covers a run that ended by interruption, when the idle hook does not fire; this

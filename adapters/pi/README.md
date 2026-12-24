@@ -157,6 +157,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
 - "A person is at the interface" is pi's `ctx.hasUI`: true in the terminal UI and in RPC mode, false in `-p` and
   `--mode json`. A program driving pi's RPC mode counts as a person, for `/foreman allow` and for `/foreman merge`
   and its selector alike; the guard above, not this flag, is what keeps the agent's own shell from them.
+- **A merge or a review that ends after you left its session** (`/new`, `/resume`) is told nowhere but in `/foreman pipeline`.
 - **A merge runs the command twice**, once to ask you and once with your answer (Foreman's program answers one
   request and ends). The second run checks everything again and your answer counts only for the same question, so
   a pull request that got a new commit or a new CI state while the selector was open is asked again (at most
