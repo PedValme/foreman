@@ -1,5 +1,5 @@
 {
-  "description": "Foreman's gate: before a shell command or a write, when the person types a prompt, and before the agent finishes a turn.",
+  "description": "Foreman's gate: before a shell command (a skill's own too) or a write, when the person types a prompt, and before the agent finishes a turn.",
   "modules": ["./panel/register.tsx"],
   "hooks": {
     "PreToolUse": [
@@ -7,6 +7,27 @@
         "matcher": "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|CronCreate|ScheduleWakeup",
         "hooks": [
           {"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code || exit 1", "timeout": 30}
+        ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {"type": "command", "if": "Bash(git *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "Bash(gh *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "PowerShell(git *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "PowerShell(gh *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"}
+        ]
+      }
+    ],
+    "PreSkillShellCommand": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {"type": "command", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code || exit 1", "timeout": 30},
+          {"type": "command", "if": "Bash(git *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "Bash(gh *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "PowerShell(git *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"},
+          {"type": "command", "if": "PowerShell(gh *)", "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/adapters/hook.py\" claude-code --ready || exit 1", "timeout": 30, "onFailure": "block"}
         ]
       }
     ],

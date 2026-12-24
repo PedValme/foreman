@@ -243,14 +243,15 @@ export default {
     // A question Foreman asks the person: OpenCode's own permission prompt. Resolves when a person approves;
     // throws when nobody can answer (`opencode run` rejects it), when the person refuses, and when the yes came
     // faster than a person can give one: `opencode run --auto` approves every question itself within
-    // milliseconds (measured on 2.3.2), and that is nobody attending.
+    // milliseconds (measured on 2.3.2), and that is nobody attending. `metadata.required` keeps the automatic modes of
+    // newer versions (2.6.7) from answering at all; the clock stays for the ones that do not know it.
     const question = async (sessionID: string, message: string, resources: string[], source?: unknown) => {
       const asked = Date.now()
       await ctx.permission.assert({
         sessionID,
         action: PERMISSION,
         resources,
-        metadata: { message },
+        metadata: { message, required: true },
         ...(source ? { source } : {}),
       })
       if (Date.now() - asked < PERSON_MS) {

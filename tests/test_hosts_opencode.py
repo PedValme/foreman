@@ -308,6 +308,7 @@ class Plugin(OpenCodeCase):
         self.assertIn("nobody is attending", out["automatic"]["error"])
         self.assertTrue(out["person"]["ok"])
         self.assertEqual([a["action"] for a in out["asked"]], ["foreman"] * 3)
+        self.assertEqual([a["required"] for a in out["asked"]], [True] * 3)  # no automatic mode of OpenCode's answers it
         self.assertIn("could not inspect", out["asked"][0]["message"])
         self.assertTrue(out["idle"]["ok"])  # Foreman itself ran: nothing to show when the run ends
 

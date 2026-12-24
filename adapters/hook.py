@@ -7,6 +7,9 @@ the only directories added to the import path are the two below, both inside For
 
 It never answers through its exit code: a decision is JSON on standard output with exit code 0, and exit code 1 means
 the adapter could not run (the harness then goes on as with any failed hook).
+
+``hook.py <host> --ready`` reads and decides nothing: exit code 0 says that this Python can run that host's adapter. Claude
+Code runs it beside the gate for git and gh, with ``onFailure: block``: without Python they do not pass unread.
 """
 import importlib
 import importlib.util
@@ -34,6 +37,9 @@ def main(argv=None) -> int:
     if not module:
         sys.stderr.write("Foreman: unknown host %r. Known: %s.\n" % (host, ", ".join(sorted(hosts.MODULES))))
         return 1
+    if argv[1:] == ["--ready"]:
+        importlib.import_module("foreman_hosts." + module)
+        return 0
     if os.environ.get("FOREMAN_REVIEWER"):
         from foreman_hosts import core
         if core.reviewer_session(os.environ):

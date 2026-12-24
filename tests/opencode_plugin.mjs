@@ -134,7 +134,8 @@ if (scenario === "gate") {
   out.automatic = await tool("shell", gone)
   approve = async () => { await sleep(1100) }                // a person
   out.person = await tool("shell", gone)
-  out.asked = seen.asked.map((a) => ({ action: a.action, message: a.metadata?.message ?? "" }))
+  out.asked = seen.asked.map((a) => ({ action: a.action, message: a.metadata?.message ?? "",
+                                      required: a.metadata?.required }))
   out.idle = await idle()                                    // Foreman ran fine: nothing to show at the end
 } else if (scenario === "broken-git") {
   process.env.PATH = join(repo, "no-python-here")            // no python3: the Python side cannot answer

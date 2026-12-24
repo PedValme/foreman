@@ -174,7 +174,8 @@ terminal, a plugin the agent plants):
   When the Python side cannot run, the dialog says why (both tested).
 - **When Foreman must ask you** (it could not inspect a command), the call waits on OpenCode's permission prompt.
   Seen: approved in the TUI, the call ran; under `opencode run` OpenCode rejected it and the model read Foreman's
-  message.
+  message. The question is marked as one only a person answers (`metadata.required`): on OpenCode 2.6.7 `opencode run
+  --auto` rejected it too (seen), and the TUI's autoaccept leaves it for you (read, not seen).
 
 ## The review
 
@@ -242,10 +243,10 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
 - **The end-of-turn nudge uses OpenCode's `experimental.idle` hook.** OpenCode marks it experimental. If a later
   version renames or drops it, the plugin still loads and the gate still works, but the nudge stops without notice.
 - **Nobody attending means refused, on the server part.** `opencode run` rejects every permission question, so
-  Foreman's ask is refused there. An auto-approve mode answers every question itself within milliseconds: `opencode
+  Foreman's ask is refused there. On a version that does not know `metadata.required` (2.3.2), an auto-approve mode answers every question itself within milliseconds: `opencode
   run --auto` (seen), the TUI's autoaccept permissions and the app's auto-approve (read, not seen). Foreman counts a
   yes that came sooner than one second after its question as nobody attending and refuses the call. What this is
-  not: a yes that an automatic mode gives late (the TUI's autoaccept answers a session's requests only while that
+  not, on such a version: a yes that an automatic mode gives late (the TUI's autoaccept answers a session's requests only while that
   session is open, so a question approved when the person switches back to it; the app's retries) is not detected and
   passes; and in an autoaccept mode a person approving `/foreman allow <id>` through the server command is refused
   too, because that yes also arrives in milliseconds. In the TUI with the TUI part, `allow` does not use this prompt.

@@ -44,7 +44,7 @@ class PisFreshSession(PiCase):
         with open(path, "w") as fh:
             fh.write("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s/argv'\ncat > '%s/stdin'\npwd > '%s/cwd'\n"
                      "printf '%%s' \"$FOREMAN_REVIEWER\" > '%s/env'\n"
-                     "cp \"$(printf '%%s\\n' \"$@\" | sed -n '/system-prompt/{n;p;}')\" '%s/system' 2>/dev/null\n"
+                     "cp \"$(printf '%%s\\n' \"$@\" | sed -n '/^--system-prompt/{n;p;}')\" '%s/system' 2>/dev/null\n"
                      "seal=$(sed -n 's/.*the value \"\\([0-9a-f]*\\)\".*/\\1/p' '%s/stdin' | head -1)\n"
                      "sed \"s/@SEAL@/$seal/g\" '%s'\nprintf '%%s' '%s' >&2\nexit %d\n"
                      % (self.tmp, self.tmp, self.tmp, self.tmp, self.tmp, self.tmp, out, stderr, code))
@@ -75,6 +75,7 @@ class PisFreshSession(PiCase):
         self.assertEqual(argv[argv.index("--mode") + 1], "json")
         self.assertEqual(argv[argv.index("--model") + 1], "vendor/big")
         self.assertEqual(argv[argv.index("--thinking") + 1], "high")
+        self.assertEqual(argv[argv.index("--append-system-prompt") + 1], "")  # not the person's APPEND_SYSTEM.md
         at = argv.index("--system-prompt")
         self.assertGreater(at, argv.index("--thinking"))  # a cut at the system text must not lose the model flags
         self.assertGreater(at, argv.index("--model"))

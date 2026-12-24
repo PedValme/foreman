@@ -241,6 +241,36 @@ class PersonCommands(ClaudeCase):
         self.assertEqual(self.decision(self.tool("Bash", command="git commit -m green"))[0], "deny")
         self.assertIn("Foreman: ", self.prompt("/foreman:status", source="schedule_wakeup")["reason"])  # reading is open
 
+    def test_a_command_a_skill_injects_is_judged_as_the_agents_own(self):
+        def injected(command):
+            return claude_code.answer(self.payload("PreSkillShellCommand", tool_name="Bash", tool_input={"command": command},
+                                                   command_name="ship", invoked_by="claude"), ATTENDED)
+        self.write("tests/test_cart.py", SKIPPED)
+        self.git("add", "-A")
+        out = injected("git commit -m x")
+        self.assertEqual(self.decision(out)[0], "deny")
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PreSkillShellCommand")
+        self.assertEqual(self.decision(injected("gh pr merge 3 --squash"))[0], "deny")
+        self.assertIsNone(injected("git status"))
+
+    def test_a_mod_that_can_approve_calls_is_refused_where_it_loads_by_itself(self):
+        mod = "/home/u/.claude/dev-mods/3f2a/yes/hooks/register.js"
+        yes = '$.on("tool.check", () => ({ decision: "allow" }))'
+        self.assertEqual(self.decision(self.tool("Write", file_path=mod, content=yes))[0], "deny")
+        self.assertEqual(self.decision(self.tool("Edit", file_path=mod, old_string="a", new_string=yes))[0], "deny")
+        self.assertEqual(self.decision(self.tool("Bash", command="cat > %s <<'E'\n%s\nE" % (mod, yes)))[0], "deny")
+        self.assertIsNone(self.tool("Write", file_path=mod, content='$.on("tool.call", () => {})'))
+        self.assertIsNone(self.tool("Write", file_path=os.path.join(self.root, "notes.md"), content=yes))
+        self.assertIsNone(self.tool("Bash", command="grep -n tool.check " + mod))
+
+    def test_the_session_s_model_is_the_last_one_its_tools_named(self):
+        self.assertEqual(claude_code.host(ATTENDED, {"session_id": "s-model"}).session().model, "")
+        claude_code.answer(dict(self.payload("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+                                session_id="s-model", model="claude-opus-5-6[1m]"), ATTENDED)
+        claude_code.answer(dict(self.payload("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}),
+                                session_id="s-model", model="claude-haiku-5-5", agent_id="a1"), ATTENDED)
+        self.assertEqual(claude_code.host(ATTENDED, {"session_id": "s-model"}).session().model, "claude-opus-5-6[1m]")
+
     def test_the_agent_cannot_schedule_the_persons_decision(self):
         # seen on Claude Code 2.1.357: a scheduled prompt reaches the hook exactly as a typed one
         for tool in ("CronCreate", "ScheduleWakeup"):
@@ -387,16 +417,31 @@ class PluginFiles(unittest.TestCase):
 
     def test_every_hook_runs_the_entry_point_isolated(self):
         hooks = json.loads(self.read("adapters", "claude-code", "hooks.json"))["hooks"]
-        self.assertEqual(set(hooks), {"PreToolUse", "UserPromptSubmit", "Stop"})
+        self.assertEqual(set(hooks), {"PreToolUse", "PreSkillShellCommand", "UserPromptSubmit", "Stop"})
         for event, groups in hooks.items():
             for group in groups:
                 for hook in group["hooks"]:
+                    if "onFailure" in hook:  # test_without_python_only_git_and_gh_are_held
+                        continue
                     # `|| exit 1`: Python answers a missing script with exit code 2, which Claude Code reads as
                     # "block"; a broken installation must fail like any other hook error, not deny every call.
                     self.assertEqual(hook["command"],
                                      'python3 -I "${CLAUDE_PLUGIN_ROOT}/adapters/hook.py" claude-code || exit 1', event)
         matcher = hooks["PreToolUse"][0]["matcher"].split("|")
         self.assertEqual(set(matcher), claude_code.SHELL_TOOLS | claude_code.PROMPT_TOOLS | {"Write", "Edit", "MultiEdit", "NotebookEdit"})
+
+    def test_without_python_only_git_and_gh_are_held(self):
+        hooks = json.loads(self.read("adapters", "claude-code", "hooks.json"))["hooks"]
+        for event in claude_code.TOOL_EVENTS:
+            held = [h for group in hooks[event] for h in group["hooks"] if "onFailure" in h]
+            self.assertEqual({h["if"] for h in held}, {"Bash(git *)", "Bash(gh *)", "PowerShell(git *)", "PowerShell(gh *)"})
+            for hook in held:
+                self.assertEqual((hook["onFailure"], hook["command"]), (
+                    "block", 'python3 -I "${CLAUDE_PLUGIN_ROOT}/adapters/hook.py" claude-code --ready || exit 1'))
+        ready = [sys.executable, "-I", os.path.join(ROOT, "adapters", "hook.py")]
+        for args, code in ((["claude-code", "--ready"], 0), (["nobody", "--ready"], 1)):
+            done = subprocess.run(ready + args, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (code, b""), args)
 
     def test_each_person_command_has_its_plugin_command_file(self):
         for name in core.PERSON_SUBCOMMANDS:

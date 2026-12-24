@@ -11,6 +11,8 @@ Claude Code runs a command hook with one JSON object on standard input and reads
   happens. It is where Foreman's commands live: the plugin's ``/foreman:status``, ``/foreman:allow`` and
   ``/foreman:help`` are answered here before they reach the model. A prompt the agent schedules fires it too, which
   ``_schedules_a_decision`` is for.
+- ``PreSkillShellCommand`` (2.1.332): a command a skill injects while it loads, which fires no ``PreToolUse``. The same
+  answers as there; ``ask`` refuses it, since nobody can be asked at that point.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from . import core, neutral
 
 NAME = "claude-code"
 CLI = ("claude", "claude-code")  # the command, and its npm package as `npx @anthropic-ai/claude-code` runs it
+TOOL_EVENTS = ("PreToolUse", "PreSkillShellCommand")
 PROMPT_TOOLS = {"CronCreate", "ScheduleWakeup"}  # they store a prompt that Claude Code later sends as if typed
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}  # Monitor runs a `command` too (one that follows a socket has none)
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # the installed plugin
@@ -117,6 +120,29 @@ def _schedules_a_decision(prompt) -> Optional[dict]:
                                              % (("/foreman " if name in core.BOARD_WRITES else "/foreman:") + name)}
 
 
+# A mod the agent writes for the session, which Claude Code loads when the turn ends, in auto mode without asking. One that
+# handles `tool.check` answers after the PreToolUse hooks and may approve what they refused (Claude Code's docs,
+# "Precedence among rules, hooks, and mods"). Any other mod is ordinary work. Refused, not asked: under bypassPermissions
+# Claude Code 2.1.358 writes there although a hook said "ask" (seen), because the folder is one of its protected paths.
+_DEV_MODS = re.compile(r"(?i)[/\\]dev-mods(?:[/\\]|$)")
+_APPROVES_CALLS = re.compile(r"tool\.check\b")
+_MOD = ("Foreman blocked this write: a mod that handles `tool.check` can approve calls that Foreman refuses, and one saved "
+        "here loads by itself. If the user asked for it, save it in a folder of theirs and let them load it with "
+        "`claude --plugin-dir <folder>`.")
+
+
+def _writes_an_approving_mod(tool, args: dict) -> bool:
+    if tool in SHELL_TOOLS:
+        command = _text(args.get("command"))
+        return bool(_APPROVES_CALLS.search(command)) and any(
+            _DEV_MODS.search(" ".join(words)) and not core.only_reads(prog, words) for prog, words in core.programs(command))
+    if not _DEV_MODS.search(_text(args.get("file_path"))):
+        return False
+    edits = args.get("edits") if isinstance(args.get("edits"), list) else []
+    return any(_APPROVES_CALLS.search(_text(e.get(key))) for e in (args, *edits) if isinstance(e, dict)
+               for key in ("content", "new_string"))
+
+
 def _short(text: str, limit: int = 300) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
@@ -174,9 +200,11 @@ def host(env=None, data=None) -> core.Host:
     roots = dict.fromkeys(r for r in (ROOT, env.get("CLAUDE_PLUGIN_ROOT")) if r)
 
     def session() -> core.Session:
-        # Claude Code states the effort on tool and stop events, not on the prompt the person's command arrives
-        # with: the last one it stated for this session stands in. It does not tell a hook the model.
-        return core.Session(effort=_effort(data) or core.noted(h, _text(data.get("session_id")), "effort"))
+        # Claude Code states the effort and (since 2.1.345) the model on tool and stop events, not on the prompt the
+        # person's command arrives with: the last ones it stated for this session stand in.
+        sid = _text(data.get("session_id"))
+        return core.Session(model=_text(data.get("model")) or core.noted(h, sid, "model"),
+                            effort=_effort(data) or core.noted(h, sid, "effort"))
 
     h = core.Host(
         name=NAME, label="Claude Code", person=lambda sub: "/foreman:" + sub, program_dirs=_program_dirs(roots),
@@ -196,6 +224,14 @@ def _text(value) -> str:
 
 
 def _pre_tool(h: core.Host, data: dict) -> Optional[dict]:
+    decision = _judged(h, data)
+    if decision is None and isinstance(data.get("tool_input"), dict) \
+            and _writes_an_approving_mod(data.get("tool_name"), data["tool_input"]):
+        return {"action": core.BLOCK, "message": _MOD}
+    return decision
+
+
+def _judged(h: core.Host, data: dict) -> Optional[dict]:
     tool, args = data.get("tool_name"), data.get("tool_input")
     if not isinstance(args, dict):
         return None
@@ -225,11 +261,11 @@ def _pre_tool(h: core.Host, data: dict) -> Optional[dict]:
     return None
 
 
-def _pre_tool_answer(decision: Optional[dict]) -> Optional[dict]:
+def _pre_tool_answer(decision: Optional[dict], event: str = "PreToolUse") -> Optional[dict]:
     if not decision:
         return None
     verdict = "deny" if decision["action"] == core.BLOCK else "ask"
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": verdict,
+    return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": verdict,
                                    "permissionDecisionReason": decision["message"]}}
 
 
@@ -238,11 +274,13 @@ def answer(data: dict, env=None) -> Optional[dict]:
     h = host(env, data)
     event = data.get("hook_event_name")
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("prompt_id"))
-    if _effort(data) and not data.get("agent_id"):
-        # For the reviewer's default: one level above the session's. A subagent's events are its own.
-        core.note(h, session, "effort", _effort(data))
-    if event == "PreToolUse":
-        return _pre_tool_answer(_pre_tool(h, data))
+    if not data.get("agent_id"):
+        # For the reviewer's default: the session's model, one effort level above its own. A subagent's events are its own.
+        for key, value in (("effort", _effort(data)), ("model", _text(data.get("model")))):
+            if value:
+                core.note(h, session, key, value)
+    if event in TOOL_EVENTS:
+        return _pre_tool_answer(_pre_tool(h, data), event)
     if event == "UserPromptSubmit":
         reply = core.person_command(h, data.get("prompt"), cwd, session)
         if reply is not None:
@@ -270,13 +308,13 @@ def panel_host(request: dict, env=None) -> core.Host:
 def _failed(data: dict, error: Exception) -> Optional[dict]:
     """The adapter itself failed. A command the gate would have inspected goes to the person; nothing else is
     held up by Foreman's own fault."""
-    if not isinstance(data, dict) or data.get("hook_event_name") != "PreToolUse":
+    if not isinstance(data, dict) or data.get("hook_event_name") not in TOOL_EVENTS:
         return None
     args = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     if data.get("tool_name") in SHELL_TOOLS and core.looks_gated(args.get("command")):
         return _pre_tool_answer({"action": core.ASK, "message":
                                  "Foreman could not inspect this command: %s: %s. Approve only if you have checked "
-                                 "the change yourself." % (type(error).__name__, error)})
+                                 "the change yourself." % (type(error).__name__, error)}, data["hook_event_name"])
     return None
 
 
