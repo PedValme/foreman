@@ -80,8 +80,9 @@ in `-s workspace-write`:
   know before any hook runs (read in Codex's program, not seen).
 - **What only you can decide is asked in Codex's own dialog.** `foreman allow [--deny] <id>`, `foreman merge [pr]`,
   `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there
-  (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's
-  notes; a rejection, the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
+  (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who
+  typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's notes; a rejection,
+  the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 
 When Foreman must ask you (it could not read a command, or the working directory does not exist), the same dialog asks
@@ -140,8 +141,9 @@ Who started it is not fully known. `foreman review` is a prompt, and nothing Cod
 separate your own prompt from one the agent writes for a subagent, so a review the agent asked for in that way
 cannot be told from yours. What it can do is small: it costs a model call and shows a verdict, which is advice.
 
-**Who reviews** is shown by `foreman reviewer`, and changed with `foreman reviewer <model> [effort]`, confirmed in the dialog.
-Without Foreman's server you set it yourself in `config.json` in Foreman's state directory (`~/.foreman/config.json`), in this
+**Who reviews** is shown by `foreman reviewer`, and changed with `foreman reviewer <model> [effort]` or, from a
+list of the models your own Codex has, `foreman reviewer choose`, both confirmed in the dialog. The review runs without your
+`config.toml`, so it cannot use a model only your configuration adds. Without Foreman's server you set it yourself in `config.json` in Foreman's state directory (`~/.foreman/config.json`), in this
 shape (either field may be left out):
 
 ```
