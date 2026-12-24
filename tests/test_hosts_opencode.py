@@ -273,7 +273,7 @@ class Plugin(OpenCodeCase):
     def test_block_reaches_the_model_as_the_tools_error(self):
         out = self.drive("gate", "def test_total():", SKIP + "\ndef test_total():", SKIPPED)
         self.assertEqual(out["registered"], ["permission.evaluate", "session.experimental.idle", "session.prompt",
-                                             "tool.execute.before"])
+                                             "tool.execute.after", "tool.execute.before"])
         self.assertFalse(out["merge"]["ok"])
         self.assertIn("Merging is the user's decision", out["merge"]["error"])
         self.assertTrue(out["ls"]["ok"])
@@ -307,10 +307,30 @@ class Plugin(OpenCodeCase):
         self.assertFalse(out["automatic"]["ok"])
         self.assertIn("nobody is attending", out["automatic"]["error"])
         self.assertTrue(out["person"]["ok"])
-        self.assertEqual([a["action"] for a in out["asked"]], ["foreman"] * 3)
-        self.assertEqual([a["required"] for a in out["asked"]], [True] * 3)  # no automatic mode of OpenCode's answers it
+        self.assertFalse(out["declined"]["ok"])
+        self.assertIn("(The user said no.)", out["declined"]["error"])
+        self.assertEqual([a["action"] for a in out["asked"]], ["foreman"] * 4)
+        self.assertEqual([a["required"] for a in out["asked"]], [True] * 4)  # no automatic mode of OpenCode's answers it
         self.assertIn("could not inspect", out["asked"][0]["message"])
         self.assertTrue(out["idle"]["ok"])  # Foreman itself ran: nothing to show when the run ends
+
+    def test_the_session_directory_is_followed_when_opencodes_cd_moves_it(self):
+        other = os.path.join(self.tmp, "other")
+        shutil.copytree(self.root, other)
+        with open(os.path.join(other, "tests", "test_cart.py"), "w", encoding="utf-8") as fh:
+            fh.write(SKIPPED)
+        out = self.drive("cd", other, SKIPPED)
+        for case in ("before", "failed", "explicit", "named", "other", "reset"):
+            self.assertTrue(out[case]["ok"], (case, out[case]))
+        for case in ("moved", "child"):  # a subagent starts where its parent is
+            self.assertIn("test-skipped", out[case]["error"], case)
+            self.assertEqual(out[case]["workdir"], other, case)  # it would run where it was read
+        self.assertEqual(out["before"]["workdir"], self.root)
+        self.assertIsNone(out["plain"]["workdir"])  # a command the gate does not read is left as it came
+        self.assertTrue(out["write"]["ok"])  # the same skip is already in that file there, and not in the first one's
+        self.assertEqual(out["checks"], ["BLOCKED", "CLEAN"])
+        self.assertIn("does not exist on this machine", out["machine"]["error"])
+        self.assertIsNone(out["machine"]["workdir"])  # with the person's yes it runs where the agent meant
 
     def test_python_failing_on_a_gated_command_first_is_still_shown_once(self):
         out = self.drive("broken-git")

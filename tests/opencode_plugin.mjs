@@ -24,6 +24,7 @@ const hooks = {}
 const commands = {}
 const tools = {}
 const seen = { asked: [], synthetic: [] }
+const parents = {} // session -> the session that started it
 let approve = async () => { throw new Error("rejected: nobody answered") }
 
 const ctx = {
@@ -38,7 +39,7 @@ const ctx = {
     hook: async (name, fn) => { hooks["session." + name] = fn },
     synthetic: async (input) => { seen.synthetic.push(input) },
     // OpenCode's record of the session it is asked about: mid-run while its id is in `running`.
-    get: async ({ sessionID }) => ({ id: sessionID, ...(sessionModel ? { model: sessionModel } : {}),
+    get: async ({ sessionID }) => ({ id: sessionID, parentID: parents[sessionID], ...(sessionModel ? { model: sessionModel } : {}),
                                      time: running.has(sessionID) ? { busy: 2000, idle: 1000 }
                                                                   : { busy: 1000, idle: 2000 } }),
     context: async () => [{ type: "user", text: "go" },
@@ -100,6 +101,34 @@ if (scenario === "gate") {
   out.none = toolRequests("shell", { command: "ls" }, repo, "s1", "t1")[0].cwd
   out.todo = toolRequests("todowrite", { path: "x" }, repo, "s1", "t1")
   out.mcp = toolRequests("mcp_writer", { filePath: "y.txt" }, repo, "s1", "t1")
+} else if (scenario === "cd") {
+  // OpenCode's experimental `cd` tool moves the session's directory: `rest[0]` is another repository, with a skipped test
+  const other = rest[0]
+  const run = async (command, session = "s1", more = {}) => {
+    const event = { tool: "shell", sessionID: session, messageID: "m2", id: "c1", input: { command, ...more } }
+    return { ...(await outcome(hooks["tool.execute.before"](event))), workdir: event.input.workdir ?? null }
+  }
+  const cd = (cwd, environment = "local", status = "completed", session = "s1") =>
+    hooks["tool.execute.after"]({ tool: "cd", sessionID: session, status, result: { output: { cwd, environment } } })
+  const commit = "git commit -am x"
+  out.before = await run(commit)
+  await cd(other, "local", "error")
+  out.failed = await run(commit)
+  await cd(other)
+  out.moved = await run(commit)
+  out.plain = await run("ls")
+  out.explicit = await run(commit, "s1", { workdir: repo })
+  out.named = await run(commit, "s1", { workdir: "local:" + repo })
+  out.write = await tool("write", { path: "tests/test_cart.py", content: rest[1] })
+  const check = (session) => tools.foreman_check.execute({}, { sessionID: session }).then((r) => JSON.parse(r.content).verdict)
+  out.checks = [await check("s1"), await check("s2")]
+  parents.child = "s1"
+  out.child = await run(commit, "child")
+  out.other = await run(commit, "s2")
+  await cd("/work/app", "gpu")
+  out.machine = await run(commit)
+  await cd(null, null)
+  out.reset = await run(commit)
 } else if (scenario === "automation") {
   const later = (command, name = "automation_create") => tool(name, { name: "n", trigger: {}, action: { type: "shell", command } })
   out.commit = await later("git add -A && git commit -m x")
@@ -134,6 +163,8 @@ if (scenario === "gate") {
   out.automatic = await tool("shell", gone)
   approve = async () => { await sleep(1100) }                // a person
   out.person = await tool("shell", gone)
+  approve = async () => { throw Object.assign(new Error(""), { _tag: "Permission.DeclinedError" }) } // the person's no
+  out.declined = await tool("shell", gone)
   out.asked = seen.asked.map((a) => ({ action: a.action, message: a.metadata?.message ?? "",
                                       required: a.metadata?.required }))
   out.idle = await idle()                                    // Foreman ran fine: nothing to show at the end

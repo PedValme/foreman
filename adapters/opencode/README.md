@@ -173,7 +173,8 @@ terminal, a plugin the agent plants):
   ready; an answer slower than a second and a half shows a notice that Foreman is working (a review takes minutes).
   When the Python side cannot run, the dialog says why (both tested).
 - **When Foreman must ask you** (it could not inspect a command), the call waits on OpenCode's permission prompt.
-  Seen: approved in the TUI, the call ran; under `opencode run` OpenCode rejected it and the model read Foreman's
+  Seen: approved in the TUI, the call ran; rejected there (2.6.7), it did not, the agent was told you said no and went
+  on with its turn; under `opencode run` OpenCode rejected it and the model read Foreman's
   message. The question is marked as one only a person answers (`metadata.required`): on OpenCode 2.6.7 `opencode run
   --auto` rejected it too (seen), and the TUI's autoaccept leaves it for you (read, not seen).
 
@@ -290,7 +291,10 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   may be taken as mid-run for that one run, so that run keeps the earlier one's notes (read in the source, not seen).
 - **The agent's shell starts in the session's directory each time.** A `cd` in one call does not carry to the next,
   and the plugin judges each call in the directory OpenCode runs it in (the `workdir` argument against the session's
-  directory).
+  directory). OpenCode's experimental `machines` setting adds a `cd` tool that does move the session: the plugin follows
+  it (seen on 2.6.7: a commit of a skipped test in the repository entered was refused), and a git or gh command with no
+  `workdir` is given the directory Foreman read. A session resumed after a `cd` is read, and its git and gh commands run,
+  in the directory it was opened in until the agent moves again. A git or gh command on another machine goes to you.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is

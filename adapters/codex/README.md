@@ -69,7 +69,8 @@ in `-s workspace-write`:
   The command is inspected where it runs: when the model gives the shell tool a working directory, Codex 0.171.0
   hands the hook that directory as its `cwd` and no `workdir` in the tool's input (measured); a `workdir` that does
   come in the input is used instead.
-- **Before a patch.** An `apply_patch` that switches off a test is refused.
+- **Before a patch.** An `apply_patch` that switches off a test is refused. So is one typed in the shell (seen on 0.180:
+  `cd nested && apply_patch <<…`): Codex hands Foreman that patch with the directory it applies to.
 - **Before the agent finishes.** A turn in which the agent changed the working tree and left one of those in it is
   sent back once with what to undo. A turn that only talked is never sent back.
 - **Your commands**, typed as a prompt and answered by the hook with no model turn: `foreman`,
