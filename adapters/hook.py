@@ -9,7 +9,7 @@ It never answers through its exit code: a decision is JSON on standard output wi
 the adapter could not run (the harness then goes on as with any failed hook).
 
 ``hook.py <host> --ready`` reads and decides nothing: exit code 0 says that this Python can run that host's adapter. Claude
-Code runs it beside the gate for git and gh, with ``onFailure: block``: without Python they do not pass unread.
+Code runs it beside the gate for git and gh, with ``onFailure: block``: without Python, a command Claude Code recognizes as one is held.
 """
 import importlib
 import importlib.util

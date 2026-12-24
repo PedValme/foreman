@@ -261,7 +261,16 @@ class PersonCommands(ClaudeCase):
         self.assertEqual(self.decision(self.tool("Bash", command="cat > %s <<'E'\n%s\nE" % (mod, yes)))[0], "deny")
         self.assertIsNone(self.tool("Write", file_path=mod, content='$.on("tool.call", () => {})'))
         self.assertIsNone(self.tool("Write", file_path=os.path.join(self.root, "notes.md"), content=yes))
-        self.assertIsNone(self.tool("Bash", command="grep -n tool.check " + mod))
+        for command in ("D=~/.claude/dev-mods/3f/g; mkdir -p $D && cat > $D/r.js <<'E'\n%s\nE" % yes,
+                        "echo \"%s\" | tee $CLAUDE_CONFIG_DIR/dev-mods/3f/g/r.js" % yes.replace('"', "'")):
+            self.assertEqual(self.decision(self.tool("Bash", command=command))[0], "deny", command)
+        moved = dict(ATTENDED, CLAUDE_CONFIG_DIR="/opt/cc")
+        self.assertEqual(self.decision(self.tool("Write", env=moved, file_path="/opt/cc/dev-mods/3f/g/r.js", content=yes))[0], "deny")
+        for command in ("grep -n tool.check " + mod, "cd ~/.claude/dev-mods/3f && grep -rn tool.check . 2>/dev/null",
+                        "sed -i '' '/tool.check/d' " + mod, "git commit --allow-empty -m 'no tool.check in ~/.claude/dev-mods/'"):
+            self.assertIsNone(self.tool("Bash", command=command), command)
+        self.assertIsNone(self.tool("Write", file_path="/home/u/.claude/dev-mods/3f/g/README.md", content="no tool.check"))
+        self.assertIsNone(self.tool("Write", file_path="/work/dev-mods/src/r.js", content=yes))
 
     def test_the_session_s_model_is_the_last_one_its_tools_named(self):
         self.assertEqual(claude_code.host(ATTENDED, {"session_id": "s-model"}).session().model, "")
@@ -269,7 +278,11 @@ class PersonCommands(ClaudeCase):
                                 session_id="s-model", model="claude-opus-5-6[1m]"), ATTENDED)
         claude_code.answer(dict(self.payload("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}),
                                 session_id="s-model", model="claude-haiku-5-5", agent_id="a1"), ATTENDED)
-        self.assertEqual(claude_code.host(ATTENDED, {"session_id": "s-model"}).session().model, "claude-opus-5-6[1m]")
+        session = claude_code.host(ATTENDED, {"session_id": "s-model"}).session()
+        self.assertEqual((session.model, session.mixed), ("claude-opus-5-6[1m]", False))
+        claude_code.answer(dict(self.payload("Stop"), session_id="s-model", model="claude-haiku-5-5"), ATTENDED)
+        session = claude_code.host(ATTENDED, {"session_id": "s-model"}).session()
+        self.assertEqual((session.model, session.mixed), ("claude-haiku-5-5", True))
 
     def test_the_agent_cannot_schedule_the_persons_decision(self):
         # seen on Claude Code 2.1.357: a scheduled prompt reaches the hook exactly as a typed one

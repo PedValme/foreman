@@ -137,7 +137,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   extensions off), a nested `pi` given `/foreman allow`, `/foreman merge` or `/foreman reject`, and a write to
   pi's settings (`~/.pi/agent/settings.json`,
   `.pi/settings.json`, `$PI_CODING_AGENT_DIR/settings.json`) that drops Foreman from them, excludes it, or keeps its package
-  listed with a filter that loads nothing of it (`"extensions": []`; read as pi 1.11.0's own loader does). That
+  listed with a filter that loads nothing of it (`"extensions": []`; pi 1.11.0's common patterns, not braces). That
   stops the plain attempt, not a disguised one. Loaded with `-e`, Foreman is in no settings file: the agent's way to
   lose it is to start another pi without it, which does not change your session.
 - Only pi's own shell tools (`bash`, `powershell`) reach the gate. A tool from another extension or an MCP server

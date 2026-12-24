@@ -78,7 +78,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.
     An adapter (`adapters/`) only translates: what its harness sends becomes the gate's own calls, and the gate's
     answer becomes what that harness understands. An adapter adds no gate rule and loosens none; what it adds is
-    the guard around Foreman's own program and state, which outside Hermes are files the agent's shell can reach.
+    the guard around Foreman's own program and state, which outside Hermes are files the agent's shell can reach,
+    and around what would overrule its answers.
     `plugin/` never reads outside itself.
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes

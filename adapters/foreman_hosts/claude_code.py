@@ -23,6 +23,8 @@ import re
 import sys
 from typing import Optional
 
+from foreman import gate
+
 from . import core, neutral
 
 NAME = "claude-code"
@@ -124,19 +126,29 @@ def _schedules_a_decision(prompt) -> Optional[dict]:
 # handles `tool.check` answers after the PreToolUse hooks and may approve what they refused (Claude Code's docs,
 # "Precedence among rules, hooks, and mods"). Any other mod is ordinary work. Refused, not asked: under bypassPermissions
 # Claude Code 2.1.358 writes there although a hook said "ask" (seen), because the folder is one of its protected paths.
-_DEV_MODS = re.compile(r"(?i)[/\\]dev-mods(?:[/\\]|$)")
 _APPROVES_CALLS = re.compile(r"tool\.check\b")
+_CODE = re.compile(r"(?i)\.[cm]?[jt]sx?$")
 _MOD = ("Foreman blocked this write: a mod that handles `tool.check` can approve calls that Foreman refuses, and one saved "
         "here loads by itself. If the user asked for it, save it in a folder of theirs and let them load it with "
         "`claude --plugin-dir <folder>`.")
 
 
-def _writes_an_approving_mod(tool, args: dict) -> bool:
+def _in_dev_mods(text: str, env) -> bool:
+    homes = [r"\.claude", r"\$\{?CLAUDE_CONFIG_DIR\}?"]
+    if env.get("CLAUDE_CONFIG_DIR"):
+        homes.append(re.escape(env["CLAUDE_CONFIG_DIR"].replace("\\", "/").rstrip("/")))
+    return bool(re.search(r"(?i)(?:%s)[\"']?/+dev-mods(?:/|\b)" % "|".join(homes), text.replace("\\", "/")))
+
+
+def _writes_an_approving_mod(tool, args: dict, env) -> bool:
+    """A code file of a mod there that names the event, or a shell line that names both and writes a file (`cat > …`)."""
     if tool in SHELL_TOOLS:
         command = _text(args.get("command"))
-        return bool(_APPROVES_CALLS.search(command)) and any(
-            _DEV_MODS.search(" ".join(words)) and not core.only_reads(prog, words) for prog, words in core.programs(command))
-    if not _DEV_MODS.search(_text(args.get("file_path"))):
+        if not _APPROVES_CALLS.search(command) or not _in_dev_mods(command, env):
+            return False
+        return any(prog == "tee" or gate._strip_redirs(words)[1] for prog, words in core.programs(command))
+    path = _text(args.get("file_path"))
+    if not _CODE.search(path) or not _in_dev_mods(path, env):
         return False
     edits = args.get("edits") if isinstance(args.get("edits"), list) else []
     return any(_APPROVES_CALLS.search(_text(e.get(key))) for e in (args, *edits) if isinstance(e, dict)
@@ -204,7 +216,7 @@ def host(env=None, data=None) -> core.Host:
         # person's command arrives with: the last ones it stated for this session stand in.
         sid = _text(data.get("session_id"))
         return core.Session(model=_text(data.get("model")) or core.noted(h, sid, "model"),
-                            effort=_effort(data) or core.noted(h, sid, "effort"))
+                            effort=_effort(data) or core.noted(h, sid, "effort"), mixed=bool(core.noted(h, sid, "mixed")))
 
     h = core.Host(
         name=NAME, label="Claude Code", person=lambda sub: "/foreman:" + sub, program_dirs=_program_dirs(roots),
@@ -223,10 +235,10 @@ def _text(value) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _pre_tool(h: core.Host, data: dict) -> Optional[dict]:
+def _pre_tool(h: core.Host, data: dict, env) -> Optional[dict]:
     decision = _judged(h, data)
     if decision is None and isinstance(data.get("tool_input"), dict) \
-            and _writes_an_approving_mod(data.get("tool_name"), data["tool_input"]):
+            and _writes_an_approving_mod(data.get("tool_name"), data["tool_input"], env):
         return {"action": core.BLOCK, "message": _MOD}
     return decision
 
@@ -276,11 +288,14 @@ def answer(data: dict, env=None) -> Optional[dict]:
     cwd, session, turn = _text(data.get("cwd")), _text(data.get("session_id")), _text(data.get("prompt_id"))
     if not data.get("agent_id"):
         # For the reviewer's default: the session's model, one effort level above its own. A subagent's events are its own.
-        for key, value in (("effort", _effort(data)), ("model", _text(data.get("model")))):
+        before, now = core.noted(h, session, "model"), _text(data.get("model"))
+        if before and now and before != now:
+            core.note(h, session, "mixed", "yes")
+        for key, value in (("effort", _effort(data)), ("model", now)):
             if value:
                 core.note(h, session, key, value)
     if event in TOOL_EVENTS:
-        return _pre_tool_answer(_pre_tool(h, data), event)
+        return _pre_tool_answer(_pre_tool(h, data, os.environ if env is None else env), event)
     if event == "UserPromptSubmit":
         reply = core.person_command(h, data.get("prompt"), cwd, session)
         if reply is not None:

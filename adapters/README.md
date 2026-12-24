@@ -245,7 +245,8 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   Foreman would ask about is refused (seen on 2.1.358: an injected `gh pr merge` did not run, the rest of the skill did).
 - **Before a write.** A `Write` or `Edit` that switches off a test is denied. So is one that saves, in the folder of mods
   Claude Code loads by itself (`~/.claude/dev-mods/`), a mod that handles `tool.check`: a mod like that may approve a call a
-  hook refused ([Claude Code's permissions](https://code.claude.com/docs/en/permissions.md)). Any other mod is ordinary work.
+  hook refused ([Claude Code's permissions](https://code.claude.com/docs/en/permissions.md)). One that only denies is refused
+  too: its text does not tell them apart. Any other mod is ordinary work, and one copied there from elsewhere is not seen.
 - **Before the agent finishes.** A turn in which the agent changed the working tree and left one of those in it is
   sent back once with what to undo. What counts as the agent's change: a file it wrote with `Write` or `Edit`, and,
   when it used the shell, any difference in the repository the shell ran in. A turn that only talked is never sent
@@ -260,7 +261,8 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   an exact value to "is true", which the gate cannot see (CLEAN), came back BLOCKED with the line quoted.
 - **Who reviews is yours**, `/foreman:reviewer [model] [effort]` (`default` to go back): any model and effort
   `claude` accepts. With nothing chosen it is the session's own model one effort level above the session, and the review
-  says in plain words what that is: the model that wrote the code, with more effort and a clean context. Claude Code tells
+  says in plain words what that is: the model that wrote the code, with more effort and a clean context
+  (or, once the session has run on two models, that Foreman cannot say which of them wrote it). Claude Code tells
   a hook the session's effort, and since 2.1.345 its model, only on tool and stop events: before the first of them it is
   Claude Code's default model, the effort is not raised, and the review says so. It takes as long as that model takes: up to a few minutes with nothing shown meanwhile.
 
@@ -306,10 +308,11 @@ Limits to know:
   on 2.1.357 with `CronCreate`), so Foreman refuses the agent's `CronCreate` or `ScheduleWakeup` whose prompt is
   `/foreman:allow <id>` or a change of reviewer. Where Claude Code does say who sent a prompt (`source`), only yours
   counts.
-- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), every shell
-  command with `git` or `gh` in it is refused with the error, from Claude Code 2.1.295 (seen on 2.1.358 without Python: `ls`
-  ran, `git status` and `gh` did not); the rest goes on without the gate, as with any failed hook. Claude Code finds the
-  command by its name, so one inside a script is not held. When the hook runs and cannot inspect a commit, push or pull
+- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), a shell
+  command Claude Code recognizes as `git` or `gh` is refused with the error, from Claude Code 2.1.295 (seen on 2.1.358 without Python: `ls`
+  ran, `git status` and `gh` did not); the rest goes on without the gate, as with any failed hook. Claude Code matches
+  them as best it can: one inside a script or `bash -c`, or given by its path, may pass, and a line it cannot split is held.
+  A gate that takes over 30 seconds lets the command go on. When the hook runs and cannot inspect a commit, push or pull
   request, the call goes to you instead.
 - **A mod from elsewhere** (one you load with `--plugin-dir`, or install) that handles `tool.check` may approve what Foreman
   refused. Foreman does not look for one.

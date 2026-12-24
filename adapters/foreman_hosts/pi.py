@@ -18,7 +18,6 @@ answer says. This module adds what is pi's own (pi 1.5.0, its documentation and 
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import re
@@ -102,7 +101,7 @@ def _package_loads(entry) -> Optional[bool]:
     listed = entry.get("extensions")
     patterns = [p for p in listed if isinstance(p, str)] if isinstance(listed, list) else None
     for mark, loads in (("-", False), ("+", True), ("!", False)):  # in the order one wins over the next
-        if any(p.startswith(mark) and _names_extension(p[1:]) for p in patterns or []):
+        if any(p.startswith(mark) and _names_extension(p[1:], mark != "!") for p in patterns or []):
             return loads
     plain = [p for p in patterns or [] if not p.startswith(("+", "!", "-"))]
     if any(_names_extension(p) for p in plain):
@@ -112,10 +111,15 @@ def _package_loads(entry) -> Optional[bool]:
     return patterns is None or bool(patterns) and not plain
 
 
-def _names_extension(pattern: str) -> bool:
-    pattern = re.sub(r"^\./", "", pattern.replace("\\", "/"))
-    # pi matches a pattern against the path in the package, the full path and the file's name alone
-    return any(fnmatch.fnmatchcase(name, pattern) for name in (EXTENSION, "/" + EXTENSION, "foreman.ts"))
+def _names_extension(pattern: str, exact: bool = False) -> bool:
+    """pi matches a plain or `!` pattern as a glob against the path in the package or the file's name, and a `+` or `-` one
+    as that exact path, in the package or whole."""
+    pattern = pattern.replace("\\", "/")
+    if exact:
+        path = pattern[2:] if pattern.startswith("./") else pattern
+        return path == EXTENSION or path.startswith("/") and path.endswith("/" + EXTENSION)
+    glob = re.escape(pattern).replace(r"\*\*/", "(?:.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+    return any(re.fullmatch(glob, name) for name in (EXTENSION, "foreman.ts"))
 
 
 def _packages(text: str) -> tuple:

@@ -122,7 +122,7 @@ class SwitchingOff(PiCase):
         def write(entry):
             return self.ask("write", path=settings, content=json.dumps({"packages": [entry, "npm:other"]})).get("action")
         for extra in ({"extensions": []}, {"extensions": ["other.ts"]}, {"extensions": ["!adapters/pi/*"]},
-                      {"extensions": ["-adapters/pi/foreman.ts"]}, {"extensions": ["!*.ts"], "autoload": False}):
+                      {"extensions": ["-adapters/pi/foreman.ts"]}, {"extensions": ["!*.ts"], "autoload": False}, {"extensions": ["adapters/*.ts"]}):
             self.assertEqual(write(dict(extra, source=source)), "block", extra)
         for extra in ({}, {"skills": []}, {"extensions": ["adapters/pi/*.ts"]}, {"extensions": ["+adapters/pi/foreman.ts"]},
                       {"extensions": ["!other.ts"]}, {"extensions": ["!*.ts", "+adapters/pi/foreman.ts"]}):

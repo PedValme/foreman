@@ -193,6 +193,25 @@ class WhoReviews(ReviewerCase):
         self.author = core.Session(model="model-a", effort="medium")
         self.assertEqual(len(reviewer.describe(self.host, self.plan())), 1)  # another model: nothing to add
 
+    def test_a_name_without_a_version_is_judged_by_what_answered(self):
+        self.author = core.Session(model="claude-opus-5-6[1m]", effort="medium")
+        for chosen, ran, says in (("opus", "claude-opus-5-6", "It is the same model that wrote the code"),
+                                  ("claude-opus-5-6", "", "It is the same model that wrote the code"),
+                                  ("opus", "", "cannot tell whether `opus` is that same model"), ("max", "", "whether the default is")):
+            reviewer.configure(self.host, "default")
+            reviewer.configure(self.host, chosen)
+            self.assertIn(says, "\n".join(reviewer.describe(self.host, self.plan(), ran=ran)), chosen)
+        reviewer.configure(self.host, "opus")
+        self.assertEqual(len(reviewer.describe(self.host, self.plan(), ran="claude-haiku-5-5")), 1)
+
+    def test_a_session_on_two_models_never_names_the_author(self):
+        self.author = core.Session(model="claude-haiku-5-5", effort="medium", mixed=True)
+        text = "\n".join(reviewer.describe(self.host, self.plan(), ran="claude-haiku-5-5"))
+        self.assertIn("Foreman cannot say which of them wrote the code", text)
+        self.assertNotIn("the model that wrote the code", text)
+        reviewer.configure(self.host, "claude-haiku-5-5")
+        self.assertIn("has run on more than one model", "\n".join(reviewer.describe(self.host, self.plan())))
+
     def test_an_effort_alone_keeps_the_default_model(self):
         self.assertIn("reviewer set", reviewer.configure(self.host, "MAX"))
         p = self.plan()
