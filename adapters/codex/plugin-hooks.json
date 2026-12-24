@@ -11,7 +11,7 @@
       {
         "matcher": "^(Bash|apply_patch|Edit|Write)$",
         "hooks": [
-          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this change", "timeout": 600}
+          {"type": "command", "command": "python3 -I \"${PLUGIN_ROOT}/adapters/hook.py\" codex || exit 1", "statusMessage": "Foreman is checking this step", "timeout": 600}
         ]
       }
     ],

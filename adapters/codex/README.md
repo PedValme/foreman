@@ -171,8 +171,8 @@ Limits in Codex:
   "Reviewer:" line, with the tools that could not be switched off.
   Neither `-c project_doc_max_bytes=0` (it only silenced the warning) nor `-c model_instructions_file=` (the warning
   and the global file stayed) removed it. The file is not Foreman's, and the session has no tool to act on it.
-- **It takes as long as the model takes**, up to 7 minutes (retries included). Meanwhile Codex's terminal counts the seconds
-  beside "Foreman is working" (seen on 0.180.0 with the plugin installed); the hook's timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
+- **It takes as long as the model takes**, up to 7 minutes (retries included). Meanwhile Codex's terminal shows
+  "Foreman is working", and on 0.180.0 the seconds too (seen with the plugin installed); the hook's timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
 
 ## Limits to know
 
