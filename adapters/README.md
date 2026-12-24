@@ -36,7 +36,8 @@ Needs Python 3.9 or newer as `python3`, and git. No other dependency. Outside He
 ## The four harnesses side by side
 
 None is published yet. Each was seen in real sessions on macOS (Claude Code 2.1.331, Codex CLI 0.171.0, pi 1.5.0,
-OpenCode 2.3.2); each harness's own README says exactly what was seen, what was only read, and its limits.
+OpenCode 2.3.2), and the gate and the review at the end of the turn again on Claude Code 2.1.358, Codex CLI 0.180.0, pi
+1.11.0 and OpenCode 2.6.7, with a stand-in for the model; each harness's own README says exactly what was seen, what was only read, and its limits.
 
 ## Install from the repository
 
@@ -197,7 +198,8 @@ agent cannot switch it through a nested harness. Seen on pi 1.5.0: the agent loo
 sent it back once and the agent put the exact value back. Seen in Claude Code 2.1.332, Codex 0.172.0 and
 OpenCode 2.3.2: with an assertion loosened to "is true" in the working tree, the review found it at the end of the
 turn and the agent was sent back with the finding; in OpenCode the agent then put the exact value back and the
-next review passed.
+next review passed. The same loop, a finding sent back once and the next review passing, on Claude Code 2.1.358, Codex
+0.180.0, pi 1.11.0 and OpenCode 2.6.7, with a stand-in for the agent's model and the reviewer's.
 
 | | Claude Code | Codex | pi | OpenCode |
 |---|---|---|---|---|

@@ -88,20 +88,53 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined
 }
 
+/** A path as this machine names it: OpenCode's experimental `machines` setting also writes it `local:/path`. */
+const local = (path: string | undefined) => path?.replace(/^local:(?=[/~\\]|[A-Za-z]:)/, "")
+
 /** The directory a shell call runs in: OpenCode resolves the tool's `workdir` against the session's directory. */
 export function shellCwd(base: string, workdir: unknown): string {
-  let dir = str(workdir)
+  let dir = local(str(workdir))
   if (!dir) return base
   if (dir === "~" || dir.startsWith("~/")) dir = join(homedir(), dir.slice(1))
   return isAbsolute(dir) ? dir : resolve(base, dir)
+}
+
+/** The directory OpenCode last told the model the session is in, from its own system messages, in the shape of the `cd`
+ * tool's result: for a session resumed after a `cd` this plugin did not see. Undefined when none says. */
+export function cwdOfMessages(messages: unknown): unknown {
+  if (!Array.isArray(messages)) return undefined
+  for (const m of [...messages].reverse()) {
+    // Only OpenCode's own block: the project's AGENTS.md comes in system messages too, and may hold the same words.
+    const block = m?.type === "system" ? /<env>\n *Working directory: (.+)\n([^<]*)<\/env>/.exec(str(m.text) ?? "") : null
+    if (block) return { output: { cwd: block[1], environment: /^ *Machine: (.+)$/m.exec(block[2])?.[1] ?? "local" } }
+  }
+  return undefined
+}
+
+const onAnotherMachine = (result: unknown): boolean => {
+  const environment = (result as any)?.output?.environment
+  return !!environment && environment !== "local"
+}
+
+/** The session's directory after OpenCode's experimental `cd` tool ran, from that call's result; undefined when the
+ * result names none. A directory on another machine becomes one that does not exist here, so a command the gate would
+ * inspect there goes to the person. */
+export function movedTo(base: string, result: unknown): string | undefined {
+  const output = (result as any)?.output
+  if (!output || typeof output !== "object" || !("cwd" in output)) return undefined
+  if (output.cwd === null) return base
+  const dir = str(output.cwd)
+  if (!dir) return undefined
+  return onAnotherMachine(result) ? join(base, dir) : shellCwd(base, dir) // `gpu:/work/app` there, a plain path here
 }
 
 const PATCH_PATHS = /^\*\*\* (?:(?:Update|Add|Delete) File|Move to):\s*(.+?)\s*$/gm
 
 /** The requests for one tool call before it runs: [] for a tool Foreman does not look at. */
 export function toolRequests(tool: string, input: unknown, base: string, session: string, turn: string): Request[] {
-  const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const args = { ...(input && typeof input === "object" ? input : {}) } as Record<string, unknown>
   const where = { cwd: base, session, turn }
+  if (typeof args.path === "string") args.path = local(args.path)
   if (tool === SHELL_TOOL) {
     // A shell call with no command string still goes to Foreman, whose check of the request refuses it.
     return [{ event: "shell", command: args.command, ...where, cwd: shellCwd(base, args.workdir) }]
@@ -112,7 +145,7 @@ export function toolRequests(tool: string, input: unknown, base: string, session
               replace_all: args.replaceAll === true, ...where }]
   }
   if (tool === "patch") {
-    const text = str(args.patchText) ?? ""
+    const text = (str(args.patchText) ?? "").replace(/^(\*\*\* (?:(?:Update|Add|Delete) File|Move to):\s*)local:(?=[/~])/gm, "$1")
     const start = text.indexOf("*** Begin Patch")
     if (start >= 0) {
       // OpenCode reads up to the last end line: a file whose content holds that line must not hide what follows.
@@ -218,12 +251,41 @@ export default {
     const turns = new Map<string, string>()   // session -> the id of the person's prompt that started its current run
     const failed = new Map<string, string>()  // session -> why Foreman could not run, not yet shown to the person
     const shown = new Set<string>()           // sessions already shown that error
+    const places = new Map<string, string>()  // session -> its directory, which OpenCode's `cd` tool can move
+    const away = new Set<string>()            // directories of `places` that are on another machine
+    const moved = (session: string, result: unknown): void => {
+      const dir = movedTo(base, result)
+      if (!dir) return
+      if (onAnotherMachine(result)) away.add(dir)
+      places.set(session, dir)
+    }
     const sentBack = new Map<string, number>() // session -> how many times its current run was already sent back
 
     const fault = (session: string, error: Error): string => {
       const text = `Foreman could not run (${error.message}).`
       if (!shown.has(session)) failed.set(session, text)
       return text
+    }
+
+    // The session's directory. OpenCode tells it to no plugin, so it is followed from the `cd` tool's results; a
+    // subagent starts where its parent is.
+    const looking = new Map<string, Promise<void>>() // calls that arrive together wait for the same answer
+    const placeOf = async (session: string): Promise<string> => {
+      if (!places.has(session)) {
+        if (!looking.has(session)) looking.set(session, find(session).finally(() => looking.delete(session)))
+        await looking.get(session)
+      }
+      return places.get(session) ?? base
+    }
+    const find = async (session: string): Promise<void> => {
+      let from: unknown, parent: string | undefined
+      try {
+        from = cwdOfMessages(await ctx.session.context({ sessionID: session }))
+        if (!from) parent = (await ctx.session.get({ sessionID: session }))?.parentID
+      } catch {}
+      if (places.has(session)) return // a `cd` ended meanwhile
+      if (from) moved(session, from)
+      else places.set(session, (parent && places.get(parent)) || base)
     }
 
     // The session's own model, for what the review says about its reviewer: OpenCode's record of the session when
@@ -273,11 +335,23 @@ export default {
 
     await ctx.tool.hook("execute.before", async (event: any) => {
       const session = String(event.sessionID ?? "")
-      const requests = toolRequests(String(event.tool ?? ""), event.input, base, session, turns.get(session) ?? "")
+      const place = await placeOf(session)
+      const gated = event.tool === SHELL_TOOL && looksGated(event.input?.command)
+      const workdir = str(event.input?.workdir)
+      // After a `cd` the command is told to run where Foreman reads it: in the same step OpenCode still uses the
+      // directory before it.
+      if (gated && !workdir && place !== base && !away.has(place)) event.input = { ...event.input, workdir: place }
+      // On another machine every path of the command is that machine's, unless its workdir says `local:`.
+      const elsewhere = gated && away.has(place) && !workdir?.startsWith("local:")
+      const requests = toolRequests(String(event.tool ?? ""), event.input, place, session, turns.get(session) ?? "")
       for (const request of requests) {
         let answer: Answer
         try {
-          answer = await ask(request)
+          answer = await ask(elsewhere ? { ...request, cwd: place } : request)
+          if (elsewhere && answer.action !== "block") {
+            answer = { action: "ask", message: "Foreman could not inspect this command: it runs on another machine. "
+                                               + "Approve only if you have checked the change yourself." }
+          }
         } catch (e) {
           // Foreman's own fault: the agent keeps working, but a command the gate would inspect goes to the person
           // with the error (refused with nobody there). Everything else runs; the error is shown once, at the
@@ -299,12 +373,18 @@ export default {
           } catch (e) {
             // Nobody could answer (`opencode run` rejects every question) or the person said no: refused, with
             // Foreman's message for the model.
-            const detail = (e as Error)?.message
+            const detail = (e as any)?._tag === "Permission.DeclinedError" ? "The user said no." : (e as Error)?.message
             throw new Error(detail && !message.includes(detail) ? `${message}\n\n(${detail})` : message)
           }
         }
       }
     })
+
+    try {
+      await ctx.tool.hook("execute.after", (event: any) => {
+        if (event.tool === "cd" && event.status === "completed") moved(String(event.sessionID ?? ""), event.result)
+      })
+    } catch {} // an OpenCode without it has no `cd` tool either
 
     // The agent's one tool of Foreman: the verdict, read before it tries to commit. An OpenCode that does not take it
     // goes on without it: an error let out of here, or of the callback, would unload the plugin, the gate with it.
@@ -313,8 +393,9 @@ export default {
       description: CHECK.description,
       input: CHECK.input,
       options: { codemode: false }, // in the model's own list, not behind OpenCode's Code Mode
-      execute: async (input: any) => {
-        const said = checkAnswer(await ask({ event: "check", cwd: base, path: input?.path }, HOOK, "python3", CHECK_MS))
+      execute: async (input: any, context: any) => {
+        const cwd = context?.sessionID ? await placeOf(String(context.sessionID)) : base
+        const said = checkAnswer(await ask({ event: "check", cwd, path: input?.path }, HOOK, "python3", CHECK_MS))
         if (said instanceof Error) throw said
         return { content: said }
       },
