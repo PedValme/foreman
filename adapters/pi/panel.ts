@@ -73,6 +73,26 @@ export function draw(panel: Panel, theme: Theme, width: number, rows: number, sc
 	};
 }
 
+const LIST = 10; // what pi's selector shows without scrolling
+const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; // pi.py: EFFORTS
+
+/** The models pi has a login for (the person's own short list, when they keep one), then the thinking level. pi's selector
+ * has no search: with many models, the provider is asked first. */
+async function pickModel(ctx: ExtensionContext): Promise<string | undefined> {
+	const scoped = ctx.scopedModels ?? [];
+	const models = scoped.length ? scoped.map((s) => s.model) : ctx.modelRegistry.getAvailable();
+	const names = [...new Set(models.map((m) => `${m.provider}/${m.id}`))].filter((n) => !/\s/.test(n)).sort();
+	if (!names.length) return "";
+	const providers = [...new Set(models.map((m) => m.provider))].sort();
+	const provider = names.length > LIST && providers.length > 1 ? await ctx.ui.select("Reviewer: whose model", providers) : "";
+	if (provider === undefined) return undefined;
+	const model = await ctx.ui.select("Reviewer: which model", names.filter((n) => !provider || n.startsWith(`${provider}/`)));
+	if (model === undefined) return undefined;
+	const usual = "pi's default for it";
+	const effort = await ctx.ui.select(`${model}: thinking level`, [usual, ...EFFORTS]);
+	return effort === undefined ? undefined : effort === usual ? model : `${model} ${effort}`;
+}
+
 export type PiPanel = Panel & {
 	open: (ctx: ExtensionContext) => Promise<void>;
 	use: (ctx: ExtensionContext) => void;
@@ -123,6 +143,7 @@ export function mount(first: ExtensionContext, ask: Asked, where: (ctx: Extensio
 			return options.find((o) => o.label === picked)?.value ?? null;
 		}),
 		write: (title, value) => covered(() => ctx.ui.editor(title, value)),
+		pickModel: () => covered(() => pickModel(ctx)),
 		isFront: () => close !== undefined && covers === 0,
 		close: () => close?.(),
 		notice: (text, isBad) => ctx.ui.notify(text, isBad ? "error" : "info"),

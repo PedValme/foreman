@@ -74,6 +74,22 @@ function show(ctx: any, message: string, title = "Foreman"): void {
   widen(ctx)
 }
 
+/** One of the models OpenCode offers the person, and one of its variants when it has any (`provider/model#variant`). */
+export async function pickModel(ctx: any): Promise<string | undefined> {
+  const models = (ctx.data.location.model.list() ?? []).filter((m: any) => m.enabled !== false && m.status !== "deprecated" && !/\s/.test(m.id))
+  if (!models.length) return ""
+  const options = models.map((m: any) => ({ title: m.name || m.id, value: `${m.providerID}/${m.id}`, category: m.providerID }))
+  const model = await ctx.ui.dialog.select({ title: "Reviewer: which model", options })
+  if (model === undefined || model === null) return undefined
+  const variants = models.find((m: any) => `${m.providerID}/${m.id}` === model)?.variants ?? []
+  if (!variants.length) return model
+  const variant = await ctx.ui.dialog.select({
+    title: `${model}: variant`,
+    options: [{ title: "the model's default", value: "" }, ...variants.map((v: any) => ({ title: v.id, value: `#${v.id}` }))],
+  })
+  return variant === undefined || variant === null ? undefined : model + variant
+}
+
 /** The session's own model, as OpenCode records it, for what the review says about its reviewer. */
 function modelIn(ctx: any, session: string): string | undefined {
   try {
@@ -101,6 +117,7 @@ async function panelOf(ctx: any): Promise<Mounted | undefined> {
       return options.some((o) => o.value === picked) ? picked : null
     },
     write: (title, value) => ctx.ui.dialog.prompt({ title, value }),
+    pickModel: () => pickModel(ctx),
   })
 }
 

@@ -12,7 +12,7 @@ const NAME = "foreman"
 const SIDEBAR_ITEMS = 4
 const WIDE = 100 // columns: the page outside a session is no wider
 
-type Hosted = Pick<Host, "where" | "ask" | "choose" | "write">
+type Hosted = Pick<Host, "where" | "ask" | "choose" | "write" | "pickModel">
 export type Mounted = { open: () => void; during: <T>(label: string, work: () => Promise<T>) => Promise<T | undefined>; refresh: () => void; stop: () => void }
 
 export function mount(ctx: any, hosted: Hosted): Mounted {

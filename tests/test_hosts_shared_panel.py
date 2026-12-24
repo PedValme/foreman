@@ -51,6 +51,17 @@ class SharedPanel(tui.Writes):
         self.assertIn("merged PR #7 (squash) in acme/widgets", "".join(out["merged"]["screen"]["lines"]))
         self.assertEqual(self.writes(), [tui.MERGE])                  # one gh write, pinned to the commit
 
+    def test_the_reviewer_is_picked_from_the_persons_models(self):
+        out = self.panel("pick", real=False)
+        self.assertEqual(out["page"]["keys"], ["c", "e", "t", "f", "d", "escape"])
+        self.assertEqual(out["closed"], ["reply to reviewer"])  # closed without picking: nothing changes
+        for name in ("none", "broken"):
+            self.assertIn("could not be listed", "".join(out[name]))
+        self.assertEqual(out["picked"], ["reply to reviewer p/big high"])
+        self.assertEqual(out["sent"], ["reviewer", "reviewer p/big high"])
+        self.assertEqual(out["opencode"], ["", "p/a", "p/b#high", "p/b", None, None])
+        self.assertEqual(out["offered"], [["p/a", "p/b"], ["p/a", "p/b"], ["", "#high"]])
+
     def test_a_rejection_posts_the_comment_the_form_showed(self):
         out = self.panel("reject", FAKE_PR="blocked")
         self.assertNotIn("m", out["blocked"]["keys"])                 # a blocked change offers no merge

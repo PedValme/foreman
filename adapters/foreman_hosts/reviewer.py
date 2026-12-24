@@ -36,7 +36,7 @@ NOTICE = core.NOTICE
 
 CONFIG_FILE = "config.json"          # in Foreman's state directory: the person's choices, per harness
 REVIEW_BUDGET_SECONDS = 420.0        # for one review, retries included (the harness's hook has its own limit)
-_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@#+\[\]-]{0,119}$")  # never starts like a flag
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@#+~\[\]-]{0,119}$")  # never starts like a flag
 _UNSET = ("default", "none", "reset", "clear")
 
 
