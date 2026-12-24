@@ -619,7 +619,7 @@ def _tell_computer(h: core.Host, session: str) -> None:
         now = codex_dialog.waiting() if before else 0
         if before and now > int(before):
             notice.arrived(h, now)
-            core.note(h, session, "waiting", str(now))  # a turn sent back ends twice
+            core.note(h, session, "waiting", str(now))
     except Exception:  # never in the way of the turn's own answer
         core.logger.warning("foreman: the computer's notice failed", exc_info=True)
 
@@ -640,11 +640,11 @@ def answer(data: dict, env=None) -> Optional[dict]:
             core.note(h, session, "waiting", str(codex_dialog.waiting()))
         return None
     if event == "Stop":
-        _tell_computer(h, session)
         decision = core.end_of_turn(h, cwd, session, turn)
         if decision and decision["action"] == core.CONTINUE:
             message = decision["message"] if codex_dialog.is_there(session) else codex_words(decision["message"])
             return {"decision": "block", "reason": message}
+        _tell_computer(h, session)  # now that the turn really ends, with what its own check left waiting
         if decision and decision["action"] == core.NOTICE:  # for the person; the turn ends
             return {"systemMessage": decision["message"]}
     return None

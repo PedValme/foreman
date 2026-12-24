@@ -5,6 +5,7 @@ from unittest import mock
 
 from tests_support import GitRepoCase
 
+from foreman.detector import MARKER
 from foreman_hosts import claude_code, codex, codex_dialog, core, neutral, notice, opencode, pi
 
 
@@ -72,6 +73,23 @@ class Notices(GitRepoCase):
                 self.hook("Stop")
                 self.hook("Stop")
             self.assertEqual(self.sent, says)
+
+    def test_codex_tells_what_the_end_of_the_turn_itself_found_and_not_while_the_agent_goes_on(self):
+        skip = "@pytest.mark." + "skip"
+        self.write("tests/test_cart.py", "def test_total():\n    assert True\n")
+        self.commit("a test")
+        notice._save(codex.host({}), True)
+        for turn, mark, says in (("t1", "", []), ("t2", "  # " + MARKER + " flaky upstream", ["1 waiting for you"])):
+            self.hook("UserPromptSubmit", prompt="do it", turn_id=turn)
+            self.hook("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, turn_id=turn)
+            self.write("tests/test_cart.py", "import pytest\n\n" + skip + mark + "\ndef test_total():\n    assert True\n")
+            out = self.hook("Stop", turn_id=turn)
+            self.assertEqual((out or {}).get("decision"), None if mark else "block", out)
+            self.assertEqual(self.sent, says)
+            if not mark:
+                self.write("tests/test_cart.py", "def test_total():\n    assert True\n")
+                self.hook("Stop", turn_id=turn)
+                self.assertEqual(self.sent, [])
 
     def test_codex_asks_before_it_changes(self):
         with mock.patch.object(codex_dialog, "is_there", return_value=True), mock.patch.object(codex_dialog, "ask", return_value="no") as asked:
