@@ -30,6 +30,7 @@ const panel = createPanel({
   choose: async (title, options) => (dialogs.push([title, options.map((o) => o.value)]), pick(options)),
   write: async (title, value) => (dialogs.push([title, value]), typed()),
   pickModel: () => models(),
+  isOpen: () => front,
   isFront: () => front,
   close: () => closed++,
   notice: (text, isBad) => notices.push([text, isBad]),
@@ -67,7 +68,72 @@ const waits = (...changes) => ({ what: "waiting", problem: null, changes, allows
 const exception = { id: "abcd1234", label: "test skipped", file: "tests/a.py", line: 3, message: "m", marked_line: "  @skip", covers: "one", path: "/r", repository: "r", current: true }
 
 const out = {}
-if (scenario === "merge") {
+if (scenario === "inbox") {
+  const row = change(3, { head: "a".repeat(40), why: "ready", ci: "CI failing" })
+  let back = false
+  let total = 17
+  answers = async (r) => {
+    if (r.event === "act") {
+      back = r.action === "later"
+      return { reply: r.action }
+    }
+    if (r.what !== "waiting") return { refused: "no repository" }
+    return { ...waits(...(back ? [] : [row])), total, sentence: "Decisions: " + total, put_off: back ? [row] : [] }
+  }
+  front = false
+  out.baseline = await panel.sync()
+  out.local = asked.splice(0)
+  front = true
+  total++
+  out.increase = await panel.sync()
+  out.open = asked.splice(0)
+  out.home = screen()
+  out.status = panel.status()
+  out.brief = flat(panel.brief(4))
+  pick = cancel
+  panel.press("l")
+  await sleep(20)
+  out.cancelled = asked.length
+  pick = yes
+  panel.press("l")
+  await until("put off", () => has("PUT OFF"))
+  panel.press("l")
+  await until("put back", () => !has("PUT OFF"))
+  out.actions = asked.filter(r => r.event === "act")
+  out.dialogs = dialogs
+  total = 0
+  answers = async () => ({ ...waits(), total, inbox: { certain: false, sentence: "Not checked" } })
+  await panel.lookWaiting()
+  out.uncertain = [screen().lines[0], panel.status()]
+} else if (scenario === "news") {
+  let now = { total: 0, news: 0 }
+  let verdict = "CLEAN"
+  answers = async (r) => r.what === "waiting"
+    ? { ...waits(...(now.total ? [change(1)] : [])), ...now, sentence: now.total + " things" }
+    : { what: "repository", problem: null, name: "r", slug: "a/b", path: "/r", branch: { name: "x", verdict }, prs: [], github: null }
+  front = false
+  out.told = [await panel.sync()]
+  now = { total: 3, news: 0 } // another session's first look brought in what was already there
+  out.told.push(await panel.sync())
+  out.status = panel.status()
+  now = { total: 4, news: 1 }
+  out.told.push(await panel.sync())
+  now = { total: 6 } // a Foreman that does not say what is news
+  out.told.push(await panel.sync())
+  front = true
+  asked.length = 0
+  await panel.sync()
+  panel.press("u")
+  await until("both looks", () => asked.length === 4)
+  await sleep(20)
+  out.fresh = asked.filter((r) => r.what === "waiting").map((r) => [r.look, r.fresh ?? null])
+  out.inside = flat([panel.where()])
+  front = false
+  verdict = "BLOCKED"
+  out.outside = flat([panel.where()])
+  await panel.sync()
+  out.outside.push(...flat([panel.where()]))
+} else if (scenario === "merge") {
   await panel.refresh()
   out.home = screen()
   panel.press("enter")
@@ -79,7 +145,10 @@ if (scenario === "merge") {
   out.cancelled = { dialogs: dialogs.splice(0), screen: screen() }
   panel.press("o")
   out.read = screen().lines
-  await until("the list again", () => panel.view().selected?.startsWith("change:"))
+  // the question ended with its "no": nothing waits, and the pull request is among the others
+  await until("the list again", () => panel.view().selected?.startsWith("pr:"))
+  panel.press("enter")
+  await until("the change again", () => has("CLEAN"))
   pick = yes
   panel.press("m")
   out.running = screen()

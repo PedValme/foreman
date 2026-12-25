@@ -43,16 +43,22 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 12. **Catalog rules are product rules.** Public surfaces only, credentials only through Hermes, approvals never
     bypassed, clean failure when unattended, every risky behaviour disclosed in the README, declared capabilities
     equal to registered ones. No telemetry. The gate itself makes no network call; three things reach the network,
-    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, and what the open panel
-    shows of a repository or a change), the review's model call
+    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, what the open panel
+    shows of a repository or a change, and, when a view of Foreman is opened, refreshed or on screen, how the followed
+    changes stand on GitHub: never from a hook, never on a timer), the review's model call
     (rule 16's levels), and the notices of rule 19.
 13. **Clean is not ready.** Foreman says CLEAN or BLOCKED about rigging; whether a pull request can merge
-    (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides.
+    (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides, also not whether a pull
+    request waits for the person. What GitHub says never approves, unblocks or counts as a review.
 14. **A merge needs a person.** `/foreman merge` asks before merging; with nobody to ask it merges nothing and
     prints the command to confirm by typing it. Refusals (BLOCKED, conflicts, draft) cannot be overridden.
 15. **One line for every change.** write → gate → second-model review → bounce → the owner approves → merge. Each
     change has one persisted state with its stages and events; the board, `/foreman pipeline`, the notifications
-    and the Desktop panel all read that same state.
+    and the Desktop panel all read that same state. One place says from it whose turn a change is, and every view gives
+    the same number: what waits for the person. An open pull request whose branch is in the clone counts once its present
+    commit was read whole and nothing stops it, though nobody asked; a fork's never does. "Not now" (`/foreman later`)
+    takes one out until it changes. What is finished is folded into the history. What could not be asked or read never
+    closes a change and is never told as a plain zero ([0017](decisions/0017.md)).
 16. **Review levels.** `auto_review`: `merge` (default — the second model reviews when someone asks to merge),
     `finish` (the loop inside the agent's turn: review, bounce, fix, re-review, at most `max_bounces`), `off`.
     A review is bound to the exact diff: the same diff never calls the model twice. Verified blocking findings
@@ -68,9 +74,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
     may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
-    Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
+    Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing but, for
+    what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)). The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
-    names it exactly: a merge and a rejection are held to the commit it showed, a rejection to its comment too, an
+    names it exactly: a merge, a rejection and a "not now" are held to the commit it showed, a rejection to its comment too, an
     allow or a no to one finding in one repository. Of the settings that method changes three, each to a value of a
     closed list: when the review runs, the bounce limit, and notices on or off, on only where a destination is already
     set; where notices go and which model reviews are typed by the person ([0013](decisions/0013.md)).
@@ -85,7 +92,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes
     profile.
-24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `reject`
+24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `later`, `reject`
     and `merge` exist only where the model cannot type them (a command the person types; never a tool, never the
     agent's shell), an agent that runs them is blocked, and with nobody attending they do nothing. A harness that
     gives no sound sign that a person typed the command asks them to confirm it in a dialog that only a person can

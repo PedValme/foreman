@@ -139,6 +139,9 @@ permission requests (`--auto`, the TUI's "auto accept" and the app's auto-approv
 So the TUI part counts as a person there; what that does not cover is under "Limits to know" (keys typed into the
 terminal, a plugin the agent plants):
 
+- **The inbox** counts decisions across repositories, including ready pull requests even with failing CI. Press `l`
+  and confirm **Not now** to leave one out until it changes, or **Put back** to restore it. The inbox asks GitHub on
+  opening, refresh and turn end with the panel open. With it closed, startup and turn end read local files only.
 - **The panel**, `/foreman` alone: beside the chat when a session is open and the terminal is wide enough, in its place when it
   is not, a page of its own on the home screen; `esc` closes it. A section in the sidebar and a word under the prompt say what
   waits. What it has and what was seen is in [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui).

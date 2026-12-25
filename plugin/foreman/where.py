@@ -88,17 +88,24 @@ def _target(keys: tuple, cwd: Optional[str]) -> tuple:
     return None, None
 
 
+def seen() -> dict:
+    """What the count of what waits is made of (``panel_api.gather``), of this profile's files."""
+    from . import panel_api, pipeline
+    data, problem = pipeline.state()
+    return panel_api.gather(os.path.join(grants.store_dir(), pipeline.PIPELINE_FILE), state=(data["items"], problem))
+
+
 def _waiting(root: str, slug: str) -> tuple:
-    """(ids of the repository's changes on the pipeline, its findings that wait for the person)."""
-    from . import board, pipeline
+    """(ids of the repository's changes on the pipeline, its findings that wait for the person, how many things wait for
+    the person there: ``inbox.py``'s number, for this repository alone)."""
+    from . import board, panel_api, pipeline
+    now = seen()
     ids = [i["id"] for i in pipeline.items_for(slug, root)]
-    here = board._same_place(root)
-    mine = 0
-    for entry in grants.pending():
-        repo = entry.get("repo") or ""
-        if repo == slug or (os.path.isabs(repo) and board._same_place(repo) == here):
-            mine += 1
-    return ids[:200], mine
+    here, mine = board._same_place(root), set(ids)
+    asks = [a for a in now["asks"] if a["root"] and (a["root"] == slug or (os.path.isabs(a["root"])
+                                                                            and board._same_place(a["root"]) == here))]
+    box = panel_api.count_up(now, [c for c in now["cards"] if c["id"] in mine], asks, choices=0)
+    return ids[:200], len(asks), box["total"]
 
 
 def folder(cwd: Any) -> Optional[str]:
@@ -124,7 +131,8 @@ def target(cwd: Any, keys: tuple) -> tuple:
 
 def where(sid: str, cwd: Optional[str] = None) -> dict:
     """``{"here": {"path", "name", "repository"}, "target": {"path", "name", "branch", "why", "pinned"} | None,
-    "differs", "ids", "allow"}`` for one chat. ``cwd`` is its folder."""
+    "differs", "ids", "allow", "waiting"}`` for one chat. ``cwd`` is its folder. ``allow``: the exceptions that wait there;
+    ``waiting``: everything that does, those included."""
     from . import board
     show = detector.one_line
     cwd = folder(cwd)
@@ -132,13 +140,13 @@ def where(sid: str, cwd: Optional[str] = None) -> dict:
     at = here_root or cwd
     out = {"here": {"path": show(cwd or ""), "name": show(os.path.basename(at) if at else ""),
                     "repository": show(here_root or "")},
-           "target": None, "differs": False, "ids": [], "allow": 0}
+           "target": None, "differs": False, "ids": [], "allow": 0, "waiting": 0}
     root, how = _target(keys_of(sid), cwd)
     if not root:
         return out
     out["target"], slug = _described(root, how)
     out["differs"] = bool(here_root) and board._same_place(here_root) != board._same_place(root)
-    out["ids"], out["allow"] = _waiting(root, slug)
+    out["ids"], out["allow"], out["waiting"] = _waiting(root, slug)
     return out
 
 

@@ -10,11 +10,15 @@ requests and from the agent. The reader never interprets them; it keeps the docu
 fit the shape, caps every string and strips control and bidirectional-override characters. A missing, unreadable,
 oversized or malformed file reads as "no items", with ``problem`` saying why, and never raises.
 
+Whose turn each change is, and how many things wait for the person, is worked out by ``inbox.py`` from what is stored
+(:func:`gather`, :func:`count_up`): every surface, in this process or in Hermes's, counts with these two.
+
 Standard library only, and no imports from the rest of the package: ``dashboard/plugin_api.py`` loads this file on
-its own, by path.
+its own, by path, and this file loads ``inbox.py`` the same way.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -23,6 +27,7 @@ import time
 from typing import Any, Optional
 
 PIPELINE_FILE = "pipeline.json"
+META_FILE = "pipeline-meta.json"  # pipeline.py: here only what GitHub last answered per repository
 GRANTS_FILE = "foreman-grants.json"  # grants.py: here only which findings wait for the person
 ASK_SECONDS = 7 * 24 * 3600
 SNAPSHOT_VERSION = 1
@@ -87,54 +92,166 @@ def empty(problem: Optional[str] = None) -> dict:
     return {"version": SNAPSHOT_VERSION, "items": [], "problem": problem}
 
 
-def read_asks(path: str) -> list:
-    """The marked findings that wait for the person's yes or no, ``{"id", "root"}`` each. Never raises."""
+_inbox: tuple = (None, None)  # (what the file was when it was read, the module)
+
+
+def inbox_module():
+    """``inbox.py``, read again when its file changed, as ``dashboard/plugin_api.py`` does with this one."""
+    global _inbox
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inbox.py")
+    was, module = _inbox
     try:
         st = os.stat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
-            return []
+        now = (st.st_mtime_ns, st.st_size, st.st_ino)
+        if module is None or now != was:
+            spec = importlib.util.spec_from_file_location("foreman_inbox", path)
+            fresh = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fresh)
+            module, _inbox = fresh, (now, fresh)
+    except Exception:  # an update half written: the version before counts until the next request
+        if module is None:
+            raise
+    return module
+
+
+def _load(path: str) -> tuple:
+    """(the JSON in a file of Foreman's, None), or (None, why not): "missing", "unreadable" or "too_large"."""
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):  # a FIFO or a device would block the reading thread
+            return None, "unreadable"
+        if st.st_size > MAX_BYTES:
+            return None, "too_large"
         with open(path, "r", encoding="utf-8") as fh:
-            pending = json.load(fh)["pending"]
+            raw = fh.read(MAX_BYTES + 1)
+        return (None, "too_large") if len(raw) > MAX_BYTES else (json.loads(raw), None)
+    except FileNotFoundError:
+        return None, "missing"
+    except (OSError, ValueError, RecursionError):  # not UTF-8 is a ValueError
+        return None, "unreadable"
+
+
+def read_asks(path: str) -> list:
+    """The marked findings that wait for the person's yes or no, ``{"id", "root"}`` each. Never raises."""
+    return _asks(_load(path)[0]) or []
+
+
+def _asks(data: Any) -> Optional[list]:
+    """``read_asks`` of the approvals' file, however many; None when it is not one."""
+    try:
         now = time.time()
-        return [{"id": text(key, 80), "root": text(entry.get("repo"), MAX_TEXT)} for key, entry in list(pending.items())[:MAX_ITEMS]
+        return [{"id": text(key, 80), "root": text(entry.get("repo"), MAX_TEXT)} for key, entry in data["pending"].items()
                 if ":" in key and isinstance(entry, dict) and (_moment(entry.get("created")) or 0) + ASK_SECONDS > now]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return []
-
-
-def read_snapshot(path: Optional[str] = None) -> dict:
-    """``read_pipeline``, with ``asks`` when a marked finding waits for the person (``read_asks``)."""
-    path = path or pipeline_path()
-    out, asks = read_pipeline(path), read_asks(os.path.join(os.path.dirname(path), GRANTS_FILE))
-    return {**out, "asks": asks} if asks else out
+    except (KeyError, TypeError, AttributeError):
+        return None
 
 
 def read_pipeline(path: str) -> dict:
     """``{"version": 1, "items": [...], "problem": None | "missing" | "unreadable" | "too_large" | "unsupported"}``.
 
     Never raises. Items keep the documented shape (see ``normalize_item``); anything else is dropped."""
-    try:
-        st = os.stat(path)
-    except FileNotFoundError:
-        return empty("missing")
-    except OSError:
-        return empty("unreadable")
-    if not stat.S_ISREG(st.st_mode):  # a FIFO or a device would block the reading thread
-        return empty("unreadable")
-    if st.st_size > MAX_BYTES:
-        return empty("too_large")
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            raw = fh.read(MAX_BYTES + 1)
-    except (OSError, UnicodeDecodeError):
-        return empty("unreadable")
-    if len(raw) > MAX_BYTES:
-        return empty("too_large")
-    try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError):
-        return empty("unreadable")
-    return normalize(data)
+    data, problem = _load(path)
+    return normalize(data) if problem is None else empty(problem)
+
+
+# ─── What waits for the person ───────────────────────────────────────────────
+
+_PROBLEMS = {"unreadable": "its file is damaged or cannot be opened", "too_large": "its file is too large",
+             "unsupported": "its file is of another version"}
+
+
+def gather(path: Optional[str] = None, now: Optional[float] = None, state: Optional[tuple] = None) -> dict:
+    """What the count is made of, from the files beside ``pipeline.json``: ``{"cards": [as stored], "asks", "questions":
+    [(repository, number)], "choices", "repos", "problem": in words or None, "file": what ``read_pipeline`` says of
+    it}``. ``state``: the cards as the package read them, and its problem (``where.seen``). Never raises."""
+    path = path or pipeline_path()
+    directory = os.path.dirname(path)
+    if state is None:
+        data, problem = _load(path)
+    else:
+        data, problem = {"version": SNAPSHOT_VERSION, "items": state[0]}, state[1]
+    cards, problem = _cards(data) if problem is None else ([], problem)
+    given, unread = _load(os.path.join(directory, GRANTS_FILE))
+    asks = [] if unread == "missing" else _asks(given)
+    words = _PROBLEMS.get(problem) if problem else "the file of its approvals is damaged" if asks is None else None
+    meta, unread = _load(os.path.join(directory, META_FILE))
+    repos = meta.get("repos") if isinstance(meta, dict) and isinstance(meta.get("repos"), dict) else {}
+    if unread not in (None, "missing"):  # a request that failed may be written only there
+        repos = {"GitHub": {"at": None, "why": "what it last said cannot be read"}}
+    # Only a question of a live record: one older than ``CHOICE_SECONDS`` is over, and read_commands says so.
+    commands = read_commands(os.path.join(directory, RUNNING_DIR), now)
+    numbers = {(str(c.get("repo") or "").lower(), c["target"].get("number")) for c in cards if not c.get("fork")}
+    asked = [(c["card"]["repo"], c["card"]["number"]) for c in commands if c["state"] == "confirm"]
+    questions = [q for q in asked if (q[0].lower(), q[1]) in numbers]
+    # A merge asked of a change that has no card, or that does not count, is a question all the same.
+    return {"cards": cards, "asks": asks or [], "questions": questions,
+            "choices": sum(c["state"] == "choose" for c in commands) + len(asked) - len(questions),
+            "repos": {k: dict(v, at=_moment(v.get("at"))) for k, v in repos.items() if isinstance(v, dict)},
+            "problem": words, "file": problem}
+
+
+def count_up(seen: dict, cards: Optional[list] = None, asks: Optional[list] = None, choices: Optional[int] = None,
+             now: Optional[float] = None) -> dict:
+    """``inbox.inbox`` of what ``gather`` saw, or of a part of it (one repository's ``cards`` and ``asks``). Every card
+    counts, however many a view shows, but a fork's: it has a place and never waits by itself. ``news``: the total without
+    the ready ones that were already like this when GitHub first answered for their repository; what a notice compares."""
+    cards, now, inbox = seen["cards"] if cards is None else cards, time.time() if now is None else now, inbox_module()
+    box = inbox.inbox([c for c in cards if not c.get("fork")], asks=len(seen["asks"] if asks is None else asks),
+                      questions=seen["questions"], choices=seen["choices"] if choices is None else choices,
+                      repos=seen["repos"], now=now, problem=seen["problem"])
+    for card in cards:
+        if card.get("fork"):
+            view, why = inbox.place(card, now)
+            view, why = (inbox.MOVING, "fork") if view == inbox.YOURS or why == "not_inspected" else (view, why)
+            box["rows"][card["id"]] = {"view": view, "why": why, "later": False}
+            box["counts"][view] += 1
+    old = sum(_is_old(c) and box["rows"][c["id"]] == {"view": inbox.YOURS, "why": "ready", "later": False} for c in cards)
+    box["news"] = box["total"] - old
+    return box
+
+
+def _is_old(raw: dict) -> bool:
+    """It was already like this when GitHub first answered for its repository, so it is not news."""
+    github = raw.get("github") if isinstance(raw.get("github"), dict) else {}
+    return github.get("baseline") is True and github.get("head") == inbox_module().head_of(raw)
+
+
+def summary(box: dict, now: Optional[float] = None) -> dict:
+    """What a surface shows of ``count_up``'s answer: the number, its sentence and what is not known. The age is counted
+    here: the window may be on another machine, with another clock."""
+    now = time.time() if now is None else now
+    return {"total": box["total"], "news": box["news"], "sentence": inbox_module().sentence(box, now), "counts": box["counts"], "asks": box["asks"],
+            "not_inspected": box["not_inspected"],
+            "checked_age": None if box["checked"] is None else max(0, int(now - box["checked"])),
+            "unchecked": [{"repo": text(u["repo"], MAX_SHORT), "why": text(u["why"], MAX_SHORT)} for u in box["unchecked"][:MAX_ITEMS]],
+            "certain": box["certain"], "problem": box["problem"]}
+
+
+def placed(raw: dict, row: dict) -> dict:
+    """What a view shows of a card besides its own fields. ``head``: the commit "Not now" is held to. ``baseline``: ``_is_old``."""
+    github = raw.get("github") if isinstance(raw.get("github"), dict) else {}
+    head = inbox_module().head_of(raw)
+    return {"view": row["view"], "why": row["why"], "later": row["later"], "ci": text(github.get("ci"), MAX_SHORT),
+            "head": head if _SHA.match(head) else None,
+            "baseline": _is_old(raw)}
+
+
+def in_order(cards: list, rows: dict) -> list:
+    """The active ones first, then the newest."""
+    newest = sorted(cards, key=lambda c: str(c.get("updated") or ""), reverse=True)
+    return sorted(newest, key=lambda c: rows[c["id"]]["view"] == "history")
+
+
+def read_snapshot(path: Optional[str] = None) -> dict:
+    """The panel's whole answer: ``read_pipeline``'s, each item with ``placed``, the inbox (``summary``), and ``asks``
+    when a marked finding waits for the person (``read_asks``)."""
+    seen = gather(path)
+    box = count_up(seen)
+    out = empty(seen["file"])
+    for raw in in_order(seen["cards"], box["rows"])[:MAX_ITEMS]:
+        out["items"].append(dict(normalize_item(raw), **placed(raw, box["rows"][raw["id"]])))
+    out["inbox"] = summary(box)
+    return {**out, "asks": seen["asks"][:MAX_ITEMS]} if seen["asks"] else out
 
 
 def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:
@@ -251,20 +368,24 @@ def _moment(value: Any) -> Optional[float]:
     return float(value)
 
 
-def normalize(data: Any) -> dict:
+def _cards(data: Any) -> tuple:
+    """(the cards that can be shown, each once and as stored but for a target that is none; None or why there are none)."""
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
-        return empty("unreadable")
+        return [], "unreadable"
     if data.get("version") != SNAPSHOT_VERSION:
-        return empty("unsupported")
-    items, seen = [], set()
+        return [], "unsupported"
+    found: dict = {}
     for raw in data["items"]:
         item = normalize_item(raw)
-        if item is not None and item["id"] not in seen:
-            seen.add(item["id"])
-            items.append(item)
-        if len(items) >= MAX_ITEMS:
-            break
-    return {"version": SNAPSHOT_VERSION, "items": items, "problem": None}
+        if item is not None:
+            target = raw["target"] if isinstance(raw.get("target"), dict) else {}
+            found.setdefault(item["id"], dict(raw, target=dict(target, number=item["target"]["number"])))
+    return list(found.values()), None
+
+
+def normalize(data: Any) -> dict:
+    cards, problem = _cards(data)
+    return dict(empty(problem), items=[normalize_item(raw) for raw in cards[:MAX_ITEMS]])
 
 
 def normalize_item(raw: Any) -> Optional[dict]:

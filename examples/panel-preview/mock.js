@@ -28,11 +28,49 @@
       bounces: o.bounces || 0,
       max_bounces: 3,
       updated: iso(o.updated || 0),
+      ci: o.ci || '',
       events: (o.events || []).map(function (e) { return { at: iso(e[0]), text: e[1] } })
     }
   }
 
-  function snap(items, problem) { return { version: 1, items: items, problem: problem || null } }
+  // What foreman/inbox.py says of these samples. The real answer is Python's; this only gives them its shape.
+  function place(o) {
+    var st = {}
+    o.stages.forEach(function (s) { st[s.name] = s.status })
+    if (o.stage === 'merged' || o.stage === 'rejected') return ['history', o.stage]
+    if (st.gate === 'fail') return ['blocked', 'gate']
+    if (st.review === 'fail') return ['blocked', 'review']
+    if (o.target.kind !== 'pr') return ['moving', 'branch']
+    return st.gate === 'pass' ? ['yours', 'ready'] : ['moving', 'not_inspected']
+  }
+
+  function snap(items, problem, more) {
+    more = more || {}
+    var counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0 }
+    var unread = 0
+    items.forEach(function (i) {
+      var at = place(i)
+      i.view = at[0]; i.why = at[1]; i.later = at[1] === 'ready' && (more.later || []).indexOf(i.target.number) >= 0
+      if (i.target.kind === 'pr' && !i.ci) i.ci = 'CI passing'
+      counts[i.later ? 'later' : i.view] += 1
+      if (i.why === 'not_inspected') unread += 1
+    })
+    var asks = more.asks || []
+    var unchecked = more.unchecked || []
+    var total = counts.yours + asks.length + (more.choices || 0)
+    var sure = !problem && !unread && !unchecked.length
+    var said = total ? total + (total === 1 ? ' thing needs' : ' things need') + ' your decision' : 'Nothing needs you' + (sure ? '' : ' as far as Foreman knows')
+    if (problem && problem !== 'missing') said = 'Foreman cannot read its own state (' + problem + '): it does not know what waits for you'
+    else if (sure) said += ' \u00b7 checked just now'
+    else {
+      if (unread) said += ' \u00b7 ' + unread + ' open pull request' + (unread === 1 ? '' : 's') + ' not inspected'
+      if (unchecked.length) said += ' \u00b7 ' + unchecked.length + (unchecked.length === 1 ? ' repository' : ' repositories') + ' not checked on GitHub'
+    }
+    var out = { version: 1, items: items, problem: problem || null, inbox: { total: total, sentence: said, counts: counts, asks: asks.length, not_inspected: unread,
+      checked_age: sure ? 20 : null, unchecked: unchecked, certain: sure, problem: problem && problem !== 'missing' ? problem : null } }
+    if (asks.length) out.asks = asks
+    return out
+  }
 
   var REVIEWER = 'openrouter/qwen3-coder'
 
@@ -65,7 +103,7 @@
   }
 
   // ── (4) several at once (one repository: the panel offers commands only then) ─────────────────────────────────────────────────────────────────────────────────────────
-  function several() {
+  function several(more) {
     return snap([
       item({ repo: 'acme/app', number: 3, branch: 'chore/deps', title: 'Bump the date library', stage: 'merged', updated: 240,
         stages: [station('gate', 'pass', '', 300), station('review', 'skipped', 'Review not requested', 300), station('owner', 'approved', '', 240), station('merge', 'done', 'squash', 240)],
@@ -84,8 +122,24 @@
         events: [[25, 'Bounced back (1/3): no jitter'], [4, 'Bounced back (2/3): retries never stop on a permanent error']] }),
       item({ repo: 'acme/app', number: 4, branch: 'feat/dark-mode', title: 'Dark mode for the settings page', stage: 'rejected', updated: 600,
         stages: [station('gate', 'pass', '', 700), station('review', 'notes', '3 notes', 650, { model: REVIEWER }), station('owner', 'rejected', 'Rejected by you: out of scope', 600), station('merge', 'skipped')],
-        events: [[600, 'Rejected with reasons posted on the pull request']] })
-    ])
+        events: [[600, 'Rejected with reasons posted on the pull request']] }),
+      item({ repo: 'acme/app', number: 17, branch: 'feat/csv', title: 'Export the report as CSV', stage: 'ready', updated: 90, ci: 'CI failing (1 of 3)',
+        stages: [station('gate', 'pass', 'Clean', 95), station('review', 'pending'), station('owner', 'pending'), station('merge', 'pending')],
+        events: [[95, 'Gate passed']] })
+    ], null, more)
+  }
+
+  // ── (12) nothing to decide, with a long history: known, and not known ───────────────────────────────────────────
+  function quiet(step) {
+    var done = []
+    for (var n = 1; n <= 60; n++) {
+      done.push(item({ repo: 'acme/app', number: n, branch: 'feat/' + n, title: 'Finished change ' + n, stage: 'merged', updated: n * 300,
+        stages: [station('gate', 'pass'), station('review', 'pass'), station('owner', 'approved'), station('merge', 'done')], events: [] }))
+    }
+    if (!step) return snap(done)
+    return snap([item({ repo: 'acme/app', number: 71, branch: 'feat/import', title: 'Import schedules from a file', stage: 'gate', updated: 3,
+      stages: [station('gate', 'pending'), station('review', 'pending'), station('owner', 'pending'), station('merge', 'pending')], events: [] })].concat(done), null,
+    { unchecked: [{ repo: 'acme/app', why: 'gh did not answer' }] })
   }
 
   // ── (5) the edges ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -143,26 +197,28 @@
 
   // ── (8) a command that cannot tell its repository ───────────────────────────────────────────────────────────────
   function asks() {
-    return Object.assign(snap([], null), { commands: [{ id: 'a1b2c3d4e5f6', command: '/foreman review', sessions: ['chat-1'],
+    return Object.assign(snap([], null, { choices: 1 }), { commands: [{ id: 'a1b2c3d4e5f6', command: '/foreman review', sessions: ['chat-1'],
       state: 'choose', elapsed: 0, headline: 'Which repository is `/foreman review` for?', output: '', cut: false, read: false,
       options: ['/home/dev/cart', '/home/dev/billing', '/home/dev/work/app', '/home/dev/old/app'] }] })
   }
 
   window.__PREVIEW_SCENARIOS__ = [
-    { id: 1, name: 'Empty', steps: [snap([], 'missing')] },
+    { id: 1, name: 'Empty', steps: [snap([])] },
     { id: 2, name: 'Blocked at the gate', steps: [blocked()] },
     { id: 3, name: 'Gate → review → bounce → owner → merged', steps: [0, 1, 2, 3, 4, 5].map(story) },
-    { id: 4, name: 'Several changes', steps: [several()] },
+    { id: 4, name: 'Several changes', steps: [several({ later: [17] })] },
     { id: 5, name: 'Long text, corrupt file, backend off', steps: [0, 1, 2].map(edges) },
     { id: 6, name: 'Failed review at merge, then reconnecting', steps: [0, 1, 2].map(realApp) },
     { id: 7, name: 'Commands: working, to read, read', steps: [0, 1, 2].map(commands) },
     { id: 8, name: 'Which repository?', steps: [asks()] },
     { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) },
     { id: 10, name: 'Merge: confirm, without review', steps: [0, 1].map(confirms) },
-    { id: 11, name: 'The views: for you, repository, one change', steps: [several()] }
+    { id: 11, name: 'The views: for you, repository, one change', steps: [several({ asks: [{ id: 'bf281514:1', root: '/home/dev/app' }], later: [17] })] },
+    { id: 12, name: 'Nothing waits: known, not known', steps: [0, 1].map(quiet) }
   ]
   // What `plugin.foreman.read` answers in scenario 11; elsewhere it is not there.
   window.__PREVIEW_READ__ = function (scenario, asked) {
+    if (scenario !== 11 && asked.what === 'waiting') return { what: 'waiting', problem: null, age: 0, more: 0, changes: [], put_off: [], allows: [] }
     if (scenario !== 11) return null
     var now = new Date().toISOString()
     function reason(rule, label, file, line, message, fix) {
@@ -205,12 +261,12 @@
   }
   // What `plugin.foreman.where` answers in scenario 9; elsewhere it is not there, as on an older Foreman.
   window.__PREVIEW_WHERE__ = function (scenario, step) {
-    if (scenario !== 9 && scenario !== 11) return null
+    if (scenario !== 9 && scenario !== 11 && scenario !== 12) return null
     var here = { path: '/home/dev/app', name: 'app', repository: '/home/dev/app' }
-    if (step === 2) return { here: { path: '/home/dev', name: 'dev', repository: '' }, target: null, differs: false, ids: [], allow: 0 }
-    if (step === 1) return { here: here, target: { path: '/home/dev/billing', name: 'billing', branch: 'main', why: 'pinned', pinned: true }, differs: true, ids: [], allow: 0 }
+    if (scenario === 9 && step === 2) return { here: { path: '/home/dev', name: 'dev', repository: '' }, target: null, differs: false, ids: [], allow: 0 }
+    if (scenario === 9 && step === 1) return { here: here, target: { path: '/home/dev/billing', name: 'billing', branch: 'main', why: 'pinned', pinned: true }, differs: true, ids: [], allow: 0 }
     return { here: here, target: { path: '/home/dev/app', name: 'app', branch: 'feat/tz', why: 'this session', pinned: false }, differs: false,
-      ids: ['acme/app#pr:12', 'acme/app#pr:9'], allow: 1 }
+      ids: ['acme/app#pr:12', 'acme/app#pr:14', 'acme/app#pr:9', 'acme/app#pr:71'], allow: scenario === 11 ? 1 : 0 }
   }
   // Rebuilt on demand so relative times stay fresh.
   window.__PREVIEW_STEP__ = function (scenario, step) {

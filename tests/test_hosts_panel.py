@@ -10,7 +10,7 @@ from tests_support import ROOT, GitRepoCase
 
 from foreman import board, gate, grants, pipeline, review
 from foreman.detector import MARKER
-from foreman_hosts import claude_code
+from foreman_hosts import claude_code, panel
 
 MARKED = "import pytest\n\n\n@pytest.mark." + "skip  # " + MARKER + " flaky\ndef test_total():\n    assert True\n"
 
@@ -69,6 +69,24 @@ class Panel(GitRepoCase):
         self.assertIn("nobody is attending", self.ask(event="command", args="allow " + wanted, attended=False)["reply"])
         self.assertIn("allowed " + wanted, self.ask(event="command", args="allow " + wanted, attended=True)["reply"])
 
+    def test_the_inbox_looks_only_on_request_and_decisions_need_a_person(self):
+        from foreman import read
+        def waiting(repo, change, keys, fresh, look=False):
+            return {"changes": [], "allows": [], "looked": look}
+
+        with mock.patch.dict(read.WHAT, waiting=waiting):
+            for value in (False, True, "true", 1):
+                self.assertIs(self.ask(event="view", what="waiting", look=value)["looked"], value is True)
+        prepare = mock.Mock(return_value=(lambda: "done", ""))
+        with mock.patch.dict(panel.ACTIONS, later=prepare, now=prepare):
+            for action in ("later", "now"):
+                request = dict(event="act", action=action, number=3, repo=self.root, head="a" * 40)
+                self.assertIn("nobody is attending", self.ask(**request)["refused"])
+                self.assertEqual(self.ask(**request, attended=True)["reply"], "done")
+                self.assertEqual(prepare.call_args.args[0]["head"], request["head"])
+            self.assertEqual(prepare.call_count, 2)
+        self.assertIn("nobody is attending", self.ask(event="command", args="later 3", attended=False)["reply"])
+
     def test_a_rejection_is_held_to_what_the_form_showed(self):
         good = dict(event="act", action="reject", attended=True, number=7, head="a" * 40, digest="b" * 64)
         for wrong in ({"head": "a" * 7}, {"digest": None}, {"number": "7"}, {"note": "x" * 5000}):
@@ -95,8 +113,9 @@ class Panel(GitRepoCase):
         self.write("tests/test_b.py", MARKED.replace(MARKER, "x"))
         repository, change = self.ask(event="view", what="repository"), self.ask(event="view", what="change")
         item = {"id": "a/b#6", "repo": "a/b", "root": self.root, "stage": "ready", "stages": [], "updated": None,
+                "github": {"state": "OPEN", "head": "a" * 40}, "evidence": {"head": "a" * 40, "status": "pass"},
                 "target": {"kind": "pr", "number": 6, "branch": "x", "title": "t"}}
-        with mock.patch.object(pipeline, "snapshot", return_value={"items": [item]}), mock.patch.object(pipeline, "line", return_value=""):
+        with mock.patch.object(pipeline, "state", return_value=({"items": [item]}, None)), mock.patch.object(pipeline, "line", return_value=""):
             row = self.ask(event="view", what="waiting")["changes"][0]
         for name, given in (("Waiting", waiting), ("Allow", waiting["allows"][0]), ("WaitingChange", row), ("Change", change),
                             ("Repository", repository), ("Rejection", {k: 1 for k in read_rejection()}), ("Reason", repository["branch"]["reasons"][0])):
@@ -122,7 +141,7 @@ class Panel(GitRepoCase):
             out = claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": name, "session_id": "s1", "cwd": self.root,
                                       "tool_input": given}, {})
             return out and out["hookSpecificOutput"]["permissionDecision"]
-        for text in ("/foreman merge 7 --yes", "/foreman reject 7 no", "/foreman merge"):
+        for text in ("/foreman later 7", "/foreman later 7 --undo", "/foreman merge 7 --yes", "/foreman reject 7 no", "/foreman merge"):
             self.assertEqual(tool("Bash", command='claude "%s"' % text), "deny", text)
             self.assertEqual(tool("CronCreate", prompt=text), "deny", text)
         for text in ("/foreman verdict 7", "tell the user to type /foreman merge 7"):

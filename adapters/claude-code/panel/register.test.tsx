@@ -30,23 +30,36 @@ const QUESTION = { id: 'q1', question: 'Merge PR #6 of acme/widgets (abc1234, sq
 
 const TYPED = { command: 'foreman', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
 
-type Sent = { event: string; path?: string; number?: number; repo?: string; note?: string; args?: string; what?: string; action?: string; attended?: boolean; answer?: { id: string; value: string } }
+type Sent = { event: string; look?: boolean; fresh?: boolean; head?: string; path?: string; number?: number; repo?: string; note?: string; args?: string; what?: string; action?: string; attended?: boolean; answer?: { id: string; value: string } }
 
 /** The engine beneath the mod, with a Foreman that answers from memory; what it was asked is kept. */
-function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCode: number; stdout: string; stderr: string }, say?: (request: Sent) => unknown) {
+function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCode: number; stdout: string; stderr: string }, say?: (request: Sent) => unknown, over: { repo?: string; noPane?: boolean } = {}) {
   const sent: Sent[] = []
   const clock = mock.clock(on)
   mock.store(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
   on('session.cwd', () => ({ value: '/r' }))
   on('session.id', () => ({ value: 's1' }))
-  on('session.repo', () => ({ value: null }))
+  on('session.repo', () => ({ value: over.repo ?? null }) as never)
   on('tool.register', (_, e) => ({ value: { tool: `mcp__foreman__${e.name}` } }))
   on('tool.check', () => ({ decision: 'allow' }))
   on('command.register', () => ({ value: { command: 'foreman' } }))
   on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ATTENDED: '1' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.status', () => ({ value: undefined }))
+  on('ui.open', () => {
+    if (over.noPane) throw new Error('no pane here')
+    return { value: { isPlaced: true } }
+  })
+  const states: (string | undefined)[] = []
+  on('ui.status', (_, e) => {
+    states.push((e as { text?: string }).text)
+    return { value: undefined }
+  })
+  const notices: string[] = []
+  on('ui.notify', (_, e) => {
+    notices.push(String(e.text))
+    return { value: undefined } as never
+  })
   const toasts: string[] = []
   on('ui.toast', (_, e) => {
     toasts.push(String(e.text))
@@ -67,7 +80,7 @@ function engine(on: Parameters<Parameters<typeof test>[1]>[1], broken?: { exitCo
     const ran = broken ?? { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
     return { value: { ...ran, isStdoutTruncated: false, isStderrTruncated: false } }
   })
-  return { sent, toasts, settle: () => clock.settle() }
+  return { sent, toasts, states, notices, settle: () => clock.settle() }
 }
 
 test('a merge is one press, then a card, and only the card merges', async ($, on) => {
@@ -90,12 +103,14 @@ test('a merge is one press, then a card, and only the card merges', async ($, on
 test('a command the person did not type finds nobody attending', async ($, on) => {
   const { sent, settle } = engine(on)
   for (const kind of ['scheduled-trigger', 'peer', 'sdk', 'bridge', 'composer'] as const) {
-    sent.length = 0
-    await $.command.run({ ...TYPED, origin: { kind }, args: 'allow 3f2a3f2a' })
-    const command = sent.find(s => s.event === 'command')
-    expect(command?.args).toBe('allow 3f2a3f2a')
-    expect(command?.attended).toBe(kind === 'composer')
-    await settle()
+    for (const args of ['allow 3f2a3f2a', 'later 6', 'later 6 --undo']) {
+      sent.length = 0
+      await $.command.run({ ...TYPED, origin: { kind }, args })
+      const command = sent.find(s => s.event === 'command')
+      expect(command?.args).toBe(args)
+      expect(command?.attended).toBe(kind === 'composer')
+      await settle()
+    }
   }
 })
 
@@ -130,6 +145,31 @@ test('an answer Foreman could not give is said, and nothing is drawn from it', a
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await ui.find({ type: 'Text', text: /could not run: Foreman: boom/ })).toBeDefined()
   expect(await ui.find({ key: 'merge:/r#6' })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('the inbox shows the full total and keeps both decisions on the displayed commit', async ($, on) => {
+  const head = 'a'.repeat(40)
+  const row = { ...WAITING.changes[0], why: 'ready', head, ci: 'CI failing' }
+  const { sent, settle } = engine(on, undefined, r => r.what === 'waiting' ? {
+    ...WAITING, total: 19, sentence: '19 things need your decision', changes: [row], put_off: [{ ...row, number: 7 }],
+  } : undefined)
+  await $.session.start({ cwd: '/r', isInteractive: true } as never)
+  await settle()
+  expect(sent.filter(r => r.event === 'view').map(r => r.what)).toEqual(['waiting'])
+  expect(sent[0]?.look).toBe(undefined)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  expect(sent.some(r => r.what === 'waiting' && r.look === true)).toBe(true)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /19 things need your decision/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /ready · CI failing/ })).toBeDefined()
+  expect(await ui.find({ key: 'merge:/r#6' })).toBeDefined()
+  for (const [action, number] of [['later', 6], ['now', 7]] as const) {
+    await ui.press({ key: `${action}:/r#${number}` })
+    await settle()
+    expect(sent.find(r => r.action === action)).toEqual({ cwd: '/r', session: 's1', attended: true, event: 'act', action, number, repo: '/r', head })
+  }
   await ui.unmount()
 })
 
@@ -246,5 +286,66 @@ test('a merge that was cut short does not say it failed', async ($, on) => {
   await ui.press({ key: 'merge:/r#6' })
   await settle()
   expect(await ui.find({ type: 'Text', text: /not known whether it merged/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('what another session found already there is counted and is no news', { options: { notify: true } }, async ($, on) => {
+  let now = { total: 0, news: 0 }
+  const { notices, states, settle } = engine(on, undefined, r => (r.what === 'waiting' ? { ...WAITING, ...now } : undefined))
+  await $.session.start({ cwd: '/r', isInteractive: true } as never)
+  await settle()
+  for (const [total, news, told] of [[3, 0, []], [4, 1, ['4 waiting for you']], [4, 1, ['4 waiting for you']]] as const) {
+    now = { total, news }
+    await $.turn.complete({ reason: 'answer', answer: 'done' } as never)
+    await settle()
+    expect(notices).toEqual([...told])
+    expect(states.at(-1)).toBe(`${total} waiting for you`)
+  }
+})
+
+test('a session starts with what is known here, and GitHub is asked after', async ($, on) => {
+  let answerGitHub = () => {}
+  const { sent, settle } = engine(on, undefined, r => (r.look ? new Promise(done => (answerGitHub = () => done(undefined))) : undefined), { repo: '/r' })
+  await $.session.start({ cwd: '/r', isInteractive: true } as never)
+  await settle()
+  expect(sent.filter(r => r.what === 'waiting').map(r => r.look)).toEqual([undefined, true])
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ key: 'merge:/r#6' })).toBeDefined() // GitHub has not answered yet
+  answerGitHub()
+  await settle()
+  await ui.unmount()
+})
+
+test('without a pane, what waits is read all the same', async ($, on) => {
+  const { sent, states, settle } = engine(on, undefined, undefined, { repo: '/r', noPane: true })
+  await $.session.start({ cwd: '/r', isInteractive: true } as never)
+  await settle()
+  expect(sent.map(r => [r.what, r.look])).toEqual([['waiting', undefined]])
+  expect(states.at(-1)).toMatch(/waiting for you/)
+})
+
+test('an old look that lands late changes nothing, and only the person\'s refresh lifts the wait after a failure', async ($, on) => {
+  const held: ((answer: unknown) => void)[] = []
+  let isHeld = false
+  const { sent, states, settle } = engine(on, undefined, r => (r.what === 'waiting' && isHeld ? new Promise(done => held.push(done)) : undefined))
+  await $.session.start({ cwd: '/r', isInteractive: true } as never)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  sent.length = 0
+  isHeld = true
+  await $.turn.complete({ reason: 'answer', answer: 'done' } as never)
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const pressed = ui.press({ key: 'refresh' })
+  await settle()
+  expect(sent.filter(r => r.what === 'waiting').map(r => [r.look, r.fresh])).toEqual([[true, undefined], [true, true]])
+  held[1]?.({ ...WAITING, total: 5, sentence: '5 things need your decision' })
+  await pressed
+  await settle()
+  held[0]?.({ refused: 'too late' })
+  await settle()
+  expect(states.at(-1)).toBe('5 waiting for you')
+  expect(await ui.find({ type: 'Text', text: /5 things need your decision/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /too late/ })).toBe(undefined)
   await ui.unmount()
 })

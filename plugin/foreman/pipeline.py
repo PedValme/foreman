@@ -2,9 +2,10 @@
 
 write -> gate -> second-model review -> bounce back to the agent -> ready -> the owner approves -> merge
 
-The state lives in the plugin data directory as ``pipeline.json`` (written atomically; a missing or damaged file
-starts empty; nothing here ever raises into a hook). Its shape is a contract with the messaging notifier and the
-Desktop panel::
+The state lives in the plugin data directory as ``pipeline.json`` (written atomically, by one process at a time; a
+missing file starts empty, and one that is there and cannot be read is left as it is and nothing is recorded: ``state``
+says so; nothing here ever raises into a hook). Its shape is a contract with the messaging notifier and the Desktop
+panel::
 
     {"version": 1, "items": [{
       "id": "owner/repo#pr:6" | "owner/repo#branch:feat/x" | "local/<dirname>#branch:x",
@@ -19,6 +20,13 @@ Desktop panel::
                  {"name": "merge", "status": "pending|done|refused|skipped", "detail": "squash", "at": "..."}],
       "bounces": 1, "max_bounces": 3, "updated": "<ISO UTC>",
       "events": [{"at": "...", "text": "..."}]}]}            # newest last, at most 50
+
+An item may also carry what ``inbox.py`` documents (``github``, ``evidence``, ``later``, ``stuck``, ``gone``) and::
+
+      "question": {"until": <epoch>, "pid": 123 | null, "back": "ready"}  # the merge question open now: when it ends at the
+                   # latest, the process that holds it (null: a harness asks it itself) and the stage it returns to
+      "fork": true                                                        # a fork's: its branch is not the clone's
+      "stuck": {..., "local": "<sha>"}  # the agent's own commit, when its pull request does not have it yet
 
 Bookkeeping that is not part of that contract (notifications already sent, which diff a turn was nudged for,
 which reviews counted as a bounce) lives next to it in ``pipeline-meta.json``. Both files are Foreman's store: the
@@ -38,7 +46,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import detector, grants
+from . import detector, grants, inbox
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +57,9 @@ MAX_ITEMS = 200
 MAX_EVENTS = 50
 MAX_NOTIFIED = 2000
 MAX_PENDING = 100
+MAX_REPOS = 50  # what GitHub answered per repository, past those with a change here
 MAX_SEND_PER_CALL = 3
+QUESTION_SECONDS = 30 * 60  # as long as Desktop's card can be answered (running.CHOICE_SECONDS)
 STAGES = ("gate", "review", "bounced", "ready", "awaiting_owner", "merged", "rejected")
 STATUSES = {"gate": ("pass", "fail", "pending", "skipped"),
             "review": ("pass", "notes", "fail", "pending", "skipped", "error"),
@@ -134,11 +144,23 @@ def _path(name: str) -> str:
 
 
 def _read(name: str) -> Any:
-    try:
-        with open(_path(name), "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
+    return _read_file(name)[0]
+
+
+def _read_file(name: str) -> tuple:
+    """(content, None), or (None, why): "missing", "unreadable" (the system refuses it now) or "damaged"."""
+    for wait in (0.02, 0.05, 0.1, None):
+        try:
+            with open(_path(name), "r", encoding="utf-8") as fh:
+                return json.load(fh), None
+        except FileNotFoundError:
+            return None, "missing"
+        except (ValueError, RecursionError):
+            return None, "damaged"
+        except OSError:  # Windows refuses it while another process replaces it
+            if wait is None:
+                return None, "unreadable"
+            time.sleep(wait)
 
 
 def _write(name: str, data: Any) -> None:
@@ -161,11 +183,37 @@ def _valid_item(item: Any) -> bool:
             and isinstance(item.get("stages"), list) and isinstance(item.get("events"), list))
 
 
-def _load() -> dict:
-    data = _read(PIPELINE_FILE)
-    if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("items"), list):
-        return {"version": VERSION, "items": []}
-    return {"version": VERSION, "items": [i for i in data["items"] if _valid_item(i)]}
+def _load() -> tuple:
+    """(the state, None, the file's own content); or (an empty one, "unreadable" | "unsupported", {}) when there is a
+    file that cannot be used."""
+    data, problem = _read_file(PIPELINE_FILE)
+    empty = {"version": VERSION, "items": []}
+    if problem == "missing":
+        return empty, None, {}
+    if problem or not isinstance(data, dict):
+        return empty, "unreadable", {}
+    if data.get("version") != VERSION:
+        return empty, "unsupported", {}
+    if not isinstance(data.get("items"), list):
+        return empty, "unreadable", {}
+    return {"version": VERSION, "items": [i for i in data["items"] if _valid_item(i)]}, None, data
+
+
+def _whole_file(data: dict, was: dict) -> dict:
+    """What is written: ``data``, and what the file had that is not understood here, as it was: a card without the
+    documented shape does not count, and is not thrown away either."""
+    return dict(was, version=VERSION, items=data["items"] + [i for i in was.get("items", []) if not _valid_item(i)])
+
+
+def _meta_usable() -> bool:
+    """Whether the bookkeeping can be written. A damaged one is put aside, whole, and starts again: without it no
+    change could be recorded any more, and no decision is in it. One the system refuses to read now is left alone."""
+    data, problem = _read_file(META_FILE)
+    if problem == "damaged" or (problem is None and not isinstance(data, dict)):
+        logger.warning("foreman: %s is damaged; it is kept as %s.damaged and starts again", META_FILE, META_FILE)
+        os.replace(_path(META_FILE), _path(META_FILE) + ".damaged")
+        return True
+    return problem in (None, "missing")
 
 
 def _load_meta() -> dict:
@@ -187,15 +235,27 @@ def _load_meta() -> dict:
             "model_calls": {k: v for k, v in calls.items() if isinstance(k, str) and isinstance(v, int)
                             and not isinstance(v, bool)} if isinstance(calls, dict) else {},
             "last_review": {k: v for k, v in last.items() if isinstance(k, str) and isinstance(v, str)}
-            if isinstance(last, dict) else {}}
+            if isinstance(last, dict) else {},
+            "repos": _repos(data.get("repos"))}
+
+
+def _repos(raw: Any) -> dict:
+    """What GitHub last answered per repository (``reconcile``): ``{"owner/name": {"at": <epoch of the last answer>,
+    "why": None | "why the last try failed", "tried": <epoch>, "fails": how many in a row}}``."""
+    def moment(value):
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e12 else None
+    return {k: {"at": moment(v.get("at")), "why": v["why"] if isinstance(v.get("why"), str) and v["why"] else None,
+                "tried": moment(v.get("tried")) or 0, "fails": int(moment(v.get("fails")) or 0)}
+            for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
 def _prune(data: dict, meta: dict) -> None:
     items = data["items"]
     if len(items) > MAX_ITEMS:
-        # the oldest finished items go first, then the oldest of the rest
-        order = sorted(range(len(items)), key=lambda i: (items[i].get("stage") not in DONE,
-                                                          str(items[i].get("updated") or "")))
+        # Only what is in the history goes, the oldest first: a change under way is kept, however many there are.
+        now = CLOCK()
+        order = sorted((i for i, it in enumerate(items) if inbox.place(it, now)[0] == inbox.HISTORY),
+                       key=lambda i: str(items[i].get("updated") or ""))
         drop = set(order[:len(items) - MAX_ITEMS])
         data["items"] = [it for i, it in enumerate(items) if i not in drop]
     meta["nudged"] = dict(list(meta["nudged"].items())[-MAX_ITEMS * 2:])
@@ -204,6 +264,10 @@ def _prune(data: dict, meta: dict) -> None:
     meta["last_review"] = {k: v for k, v in meta["last_review"].items() if k in ids}
     budgets = {_budget_key(i) for i in data["items"]}
     meta["model_calls"] = {k: v for k, v in meta["model_calls"].items() if k in budgets}
+    here = {i.get("repo") for i in data["items"]}
+    others = sorted((k for k in meta["repos"] if k not in here), key=lambda k: meta["repos"][k]["tried"])
+    for k in others[:max(0, len(others) - MAX_REPOS)]:
+        del meta["repos"][k]
     meta["notified"] = meta["notified"][-MAX_NOTIFIED:]
     if len(meta["pending_notifications"]) > MAX_PENDING:
         logger.warning("foreman: %d queued notification(s) dropped (more than %d waiting)",
@@ -218,13 +282,18 @@ def _prune(data: dict, meta: dict) -> None:
 _IN_HOOK: contextvars.ContextVar = contextvars.ContextVar("foreman_in_hook", default=False)
 
 
+# What is left of the time one hook may wait for the store's lock, however many things it records; None outside a hook.
+_WAIT_LEFT: contextvars.ContextVar = contextvars.ContextVar("foreman_wait_left", default=None)
+
+
 @contextlib.contextmanager
 def hook_context():
-    token = _IN_HOOK.set(True)
+    token, wait = _IN_HOOK.set(True), _WAIT_LEFT.set([grants.LOCK_SECONDS])
     try:
         yield
     finally:
         _IN_HOOK.reset(token)
+        _WAIT_LEFT.reset(wait)
 
 
 def in_hook() -> bool:
@@ -245,18 +314,54 @@ def flush_notifications() -> None:
         _mutate(lambda data, meta: None)
 
 
-def snapshot() -> dict:
-    """The whole state, in the contract's shape."""
+def state() -> tuple:
+    """(the whole state in the contract's shape, None); or (an empty one, why) when the file is there and cannot be
+    used: "unreadable", or "unsupported" (another version's). A question that ended is not shown as open."""
     with _lock:
-        return _load()
+        data, problem, _was = _load()
+    for item in data["items"]:
+        if _question_over(item):
+            _close_question(item)
+    return data, problem
+
+
+def snapshot() -> dict:
+    """The whole state, in the contract's shape (``state`` also says whether it could be read)."""
+    return state()[0]
+
+
+@contextlib.contextmanager
+def _alone():
+    """The only writer, among the processes and the threads; gives False when another one kept the lock too long. The
+    threads' own lock comes second: nobody that only reads waits for another process."""
+    left, began = _WAIT_LEFT.get(), time.monotonic()
+    with grants.held(_path(PIPELINE_FILE) + ".lock", "the pipeline", left[0] if left else None) as mine:
+        if left:
+            left[0] = max(0.0, left[0] - (time.monotonic() - began))
+        with _lock:
+            yield mine
 
 
 def _mutate(fn: Callable[[dict, dict], Any]) -> Any:
     """Apply ``fn(data, meta)`` under the lock and save both files; send the notifications it queued after saving.
-    Never raises: the pipeline is a record, and a failure to keep it must not break a hook or a command."""
+    One writer at a time, among the processes too: without the lock it could erase what another one just wrote. When the
+    lock does not come, or a state that is there cannot be read, nothing is written and the answer is None. Never raises: the pipeline is a record, and a failure to keep it must not
+    break a hook or a command."""
     try:
-        with _lock:
-            data, meta = _load(), _load_meta()
+        with _alone() as mine:
+            if not mine:
+                logger.warning("foreman: the pipeline is busy: nothing is recorded")
+                return None
+            data, problem, was = _load()
+            if problem or not _meta_usable():
+                logger.warning("foreman: the pipeline's files cannot be read (%s): nothing is recorded, and they are left "
+                               "as they are", problem or META_FILE)
+                return None
+            meta = _load_meta()
+            for item in data["items"]:
+                if _question_over(item):
+                    _close_question(item)
+                    _event(item, "The merge question is no longer open; nobody answered it", now_iso())
             meta["_outbox"] = []
             result = fn(data, meta)
             outbox = meta.pop("_outbox")
@@ -267,7 +372,7 @@ def _mutate(fn: Callable[[dict, dict], Any]) -> Any:
                 waiting = meta["pending_notifications"] + outbox
                 outbox, meta["pending_notifications"] = waiting[:MAX_SEND_PER_CALL], waiting[MAX_SEND_PER_CALL:]
             _prune(data, meta)
-            _write(PIPELINE_FILE, data)
+            _write(PIPELINE_FILE, _whole_file(data, was))
             _write(META_FILE, meta)
     except Exception:
         logger.warning("foreman: cannot update the pipeline", exc_info=True)
@@ -306,12 +411,15 @@ def _send(event: dict) -> None:
 # ─── Items ───────────────────────────────────────────────────────────────────
 
 class Ref:
-    """Which change: a pull request or a branch of a repository."""
+    """Which change: a pull request or a branch of a repository. ``fork``: the pull request comes from a fork, whose
+    branch is not this clone's whatever its name. ``over``: GitHub says it is merged or closed."""
 
     def __init__(self, slug: str, root: str, kind: str = "branch", number: Optional[int] = None,
-                 branch: str = "", title: str = "", url: Optional[str] = None, head: Optional[str] = None):
+                 branch: str = "", title: str = "", url: Optional[str] = None, head: Optional[str] = None,
+                 fork: bool = False, over: bool = False):
         self.slug, self.root, self.kind, self.number = slug or "local/unknown", root or "", kind, number
         self.branch, self.title, self.url, self.head = branch or "", title or "", url, head or None
+        self.fork, self.over = bool(fork), bool(over)
 
     @property
     def id(self) -> str:
@@ -350,62 +458,288 @@ def stage_of(item: dict, name: str) -> dict:
     return s
 
 
+def _over(item: dict) -> bool:
+    """Finished: merged, closed on GitHub, or a branch that was rejected. A pull request rejected without closing it is
+    not: the agent goes on with it."""
+    state = inbox._dict(item.get("github")).get("state")
+    is_pr, stage = item["target"].get("kind") == "pr", item.get("stage")
+    if stage == "merged" or (is_pr and state in ("MERGED", "CLOSED")):
+        return True
+    if stage != "rejected" or state == "OPEN":
+        return False
+    return not is_pr or any(isinstance(e, dict) and str(e.get("text")).startswith("Rejected and closed")
+                            for e in item["events"])
+
+
+def _same_repo(one: Any, other: Any) -> bool:
+    """GitHub's names do not tell capitals apart, and a clone's remote may be typed either way."""
+    one, other = str(one or ""), str(other or "")
+    return one == other or (one.lower() == other.lower() and not one.startswith("local/"))
+
+
+def _pr_card(data: dict, slug: str, number: Any) -> Optional[dict]:
+    return next((i for i in data["items"] if i["target"].get("kind") == "pr" and i["target"].get("number") == number
+                 and _same_repo(i.get("repo"), slug)), None)
+
+
+def _branch_card(data: dict, slug: str, branch: str) -> Optional[dict]:
+    return next((i for i in data["items"] if i["target"].get("kind") == "branch" and i["target"].get("branch") == branch
+                 and _same_repo(i.get("repo"), slug)), None)
+
+
+def _prs_of(data: dict, slug: str, branch: str) -> list:
+    """The cards of the pull requests of this clone's ``branch``, the newest first; never a fork's."""
+    return [i for i in reversed(data["items"]) if branch and i["target"].get("kind") == "pr" and not i.get("fork")
+            and i["target"].get("branch") == branch and _same_repo(i.get("repo"), slug)]
+
+
+def _moved_on(own: dict, head: Any) -> bool:
+    """A branch's card with other commits than the finished pull request's ``head``."""
+    return bool(own.get("head") and head and own["head"] != head)
+
+
 def _find(data: dict, ref: Ref) -> Optional[dict]:
-    """The item for ``ref``. A branch with an open pull request item is that item; a pull request takes over an
-    active item of its branch (same repository), so one change keeps one line."""
-    items = data["items"]
-    by_id = next((i for i in items if i["id"] == ref.id), None)
-    if by_id is not None:
-        return by_id
-    if ref.kind == "branch" and ref.branch:
-        return next((i for i in reversed(items) if i.get("repo") == ref.slug and i["target"].get("kind") == "pr"
-                     and i["target"].get("branch") == ref.branch and i.get("stage") not in DONE), None)
-    if ref.kind == "pr" and ref.branch:
-        own = next((i for i in items if i.get("repo") == ref.slug and i["target"].get("kind") == "branch"
-                    and i["target"].get("branch") == ref.branch and i.get("stage") not in DONE), None)
-        if own is not None:
-            own["id"] = ref.id
-            own["target"].update(kind="pr", number=ref.number, url=ref.url)
-            return own
-    return None
+    """The item for ``ref``, unchanged. A branch with a pull request under way is that pull request's item; a pull
+    request without one is its branch's active item (``join`` makes them one)."""
+    if ref.kind == "pr":
+        found = _pr_card(data, ref.slug, ref.number)
+        if found is not None or ref.fork or not ref.branch:
+            return found
+        own = _branch_card(data, ref.slug, ref.branch)
+        return None if own is None or _over(own) or (ref.over and _moved_on(own, ref.head)) else own
+    own = _branch_card(data, ref.slug, ref.branch)
+    if own is not None and not _over(own):
+        return own
+    return next((i for i in _prs_of(data, ref.slug, ref.branch) if not _over(i)), own)
 
 
-def _ensure(data: dict, ref: Ref, at: str) -> dict:
-    item = _find(data, ref)
+def join(data: dict, repo: str, branch: str, number: int, meta: Optional[dict] = None,
+         finished_head: Optional[str] = None) -> Optional[dict]:
+    """One change, one card: the card of pull request ``number``, with what its branch's card had, whichever came
+    first; None when neither is there. For a caller inside ``_mutate``, which gives its ``meta`` too. Never call it for
+    a fork's pull request. ``finished_head``: the head of one that GitHub says is merged or closed; a branch with other
+    commits since is another change, and stays its own card. Two pull requests of one branch stay two."""
+    pr, own = _pr_card(data, repo, number), _branch_card(data, repo, branch)
+    if pr is not None and pr.get("fork"):
+        return pr
+    if own is not None and (_over(own) or _moved_on(own, finished_head or (
+            inbox.head_of(pr) if pr is not None and _over(pr) else None))):
+        own = None
+    if own is None:
+        if pr is not None and branch and not pr["target"].get("branch"):
+            _name_branch(pr, branch, meta)
+        return pr
+    if pr is None:
+        was, own["id"] = own["id"], item_id(own["repo"], "pr", number)
+        own["target"].update(kind="pr", number=number, url=None)
+        own.pop("gone", None)
+        _rekey(meta, was, own["id"])
+        return own
+    if not pr["target"].get("branch"):
+        _name_branch(pr, branch, meta)
+    _absorb(pr, own, _bounces(pr, own, meta))
+    _rekey(meta, own["id"], pr["id"])
+    data["items"][:] = [i for i in data["items"] if i is not own]
+    return pr
+
+
+def _name_branch(item: dict, branch: str, meta: Optional[dict]) -> None:
+    was = _budget_key(item)
+    item["target"]["branch"] = branch
+    calls = (meta or {}).get("model_calls", {})
+    if was in calls:  # the review budget goes by the branch
+        calls[_budget_key(item)] = calls.get(_budget_key(item), 0) + calls.pop(was)
+
+
+def _rekey(meta: Optional[dict], was: str, now: str) -> None:
+    """The reviews already counted as a bounce, and the last one, go with the card."""
+    if meta is None or was == now:
+        return
+    counted = meta["counted"].pop(was, [])
+    if counted:
+        kept = meta["counted"].setdefault(now, [])
+        kept[:0] = [k for k in counted if k not in kept]
+    last = meta["last_review"].pop(was, None)
+    if last is not None:
+        meta["last_review"].setdefault(now, last)
+
+
+def _bounces(pr: dict, own: dict, meta: Optional[dict]) -> int:
+    """The bounces of both cards: each reviewed diff once, and never fewer than either had. Of the diffs counted under a
+    card's name, those of this round: as many of the last ones as the card has bounces."""
+    counts = [max(0, int(i.get("bounces") or 0)) for i in (pr, own)]
+    diffs = {k for i, n in zip((pr, own), counts) if n for k in (meta or {}).get("counted", {}).get(i["id"], [])[-n:]}
+    most = max(int(pr.get("max_bounces") or 0), int(own.get("max_bounces") or 0))
+    return max(counts + [min(len(diffs), most)])
+
+
+def _absorb(pr: dict, own: dict, bounces: int) -> None:
+    """``own``, the branch's card, into its pull request's."""
+    pr["events"] = sorted(pr["events"] + own["events"],
+                          key=lambda e: str(e.get("at") or "") if isinstance(e, dict) else "")[-MAX_EVENTS:]
+    pr["bounces"] = bounces
+    newer = str(own.get("updated") or "") > str(pr.get("updated") or "")
+    if own.get("head") and pr.get("head") in (None, "", own["head"]):  # the same commit: the last word on each stage
+        for name in ("gate", "review"):
+            mine, its = stage_of(pr, name), stage_of(own, name)
+            if its.get("status") != "pending" and (mine.get("status") == "pending"
+                                                   or str(its.get("at") or "") > str(mine.get("at") or "")):
+                mine.update(its)
+        if pr.get("stage") not in DONE + ("awaiting_owner",) and (newer or not pr.get("head")):
+            pr["stage"] = own.get("stage")
+        pr["head"] = own["head"]
+    scans = [i["evidence"] for i in (pr, own) if isinstance(i.get("evidence"), dict)]
+    if scans:
+        pr["evidence"] = max(scans, key=lambda e: (e.get("head") == inbox.head_of(pr), inbox._number(e.get("at")) or 0))
+    if isinstance(own.get("stuck"), dict) and not pr.get("stuck") and not _over(pr):
+        pr["stuck"] = dict(own["stuck"], head=inbox.head_of(pr) or None, local=own["stuck"].get("head"))
+    for key, value in own.items():  # what another version keeps on a card
+        if key not in ("gone", "question", "stuck"):
+            pr.setdefault(key, value)
+    if newer:
+        pr["updated"] = own["updated"]
+
+
+def _ensure(data: dict, ref: Ref, at: str, meta: Optional[dict] = None) -> dict:
+    """The item for ``ref``, made when there is none, as it is at ``ref``'s head."""
+    if ref.kind == "pr" and ref.branch and not ref.fork:
+        item = join(data, ref.slug, ref.branch, ref.number, meta, ref.head if ref.over else None)
+    else:
+        item = _find(data, ref)
+        pr = None if ref.kind == "pr" else next((i for i in _prs_of(data, ref.slug, ref.branch) if not _over(i)), None)
+        if pr is not None:
+            item = join(data, ref.slug, ref.branch, pr["target"].get("number"), meta)
     if item is not None and ref.kind == "branch" and item["target"].get("kind") == "pr":
         # the local branch of an open pull request: its HEAD is not the pull request's head on GitHub
+        stuck = item.get("stuck")
+        if ref.head and isinstance(stuck, dict) and stuck.get("local") not in (None, ref.head):
+            del item["stuck"]
         ref = Ref(ref.slug, ref.root, "branch", branch=ref.branch, title=ref.title)
+    moved = item is not None and bool(ref.head and item.get("head") and ref.head != item["head"])
     if item is None:
         item = _new_item(ref, at)
         data["items"].append(item)
-    elif item.get("stage") in DONE and ref.head and ref.head != item.get("head"):
+    elif item.get("stage") in DONE and moved and not ref.over:
         # a finished change whose branch moved on: a new round on the same line
         fresh = _new_item(ref, at)
         fresh["events"] = item["events"]
+        for key, value in item.items():  # what is told by its own commit, or by GitHub, still holds
+            if key not in ("stuck", "question", "gone"):
+                fresh.setdefault(key, value)
         item.clear()
         item.update(fresh)
-    elif ref.head and item.get("head") and ref.head != item["head"] and item.get("stage") not in DONE:
-        # new commits: what was reviewed and approved was another head
-        for name in ("review", "owner", "merge"):
-            s = stage_of(item, name)
-            if s.get("status") != "pending":
+    elif moved and item.get("stage") not in DONE:
+        # new commits: what was checked, reviewed and approved was another head
+        for s in (stage_of(item, name) for name in ("gate", "review", "owner", "merge")):
+            if s.get("status") != "pending" or s.get("detail"):
                 s.update(status="pending", detail="", at=at)
-        if item.get("stage") in ("ready", "awaiting_owner", "review", "bounced"):
-            item["stage"] = "gate" if stage_of(item, "gate").get("status") != "pass" else "review"
+        item["stage"] = "gate"
+        item.pop("stuck", None)
+        item.pop("question", None)
     t = item["target"]
     if ref.title:
         t["title"] = ref.title
     if ref.kind == "pr" and ref.url:
         t["url"] = ref.url
     if ref.branch and not t.get("branch"):
-        t["branch"] = ref.branch
+        _name_branch(item, ref.branch, meta)
     if ref.root:
         item["root"] = ref.root
     if ref.head:
         item["head"] = ref.head
+    if ref.kind == "pr" and ref.fork:
+        item["fork"] = True
+    item.pop("gone", None)
+    if moved:
+        _gate_says(item, at)
     item["max_bounces"] = max_bounces()
     item["updated"] = at
     return item
+
+
+# ─── The merge question ──────────────────────────────────────────────────────
+
+def _question_over(item: dict) -> bool:
+    """A question that nobody can answer any more: its time passed, or the process that held it is gone. One written
+    by a version that did not say when it ends is left as it is: no view trusts the stage for it (``inbox.py``)."""
+    question = item.get("question")
+    if item.get("stage") != "awaiting_owner" or not isinstance(question, dict):
+        return False
+    until = inbox._number(question.get("until"))
+    return until is None or until <= CLOCK() or _gone(question.get("pid"))
+
+
+def _gone(pid: Any) -> bool:
+    """The process is known to have ended. Not asked on Windows, where the question's time ends it."""
+    if type(pid) is not int or pid <= 0 or pid == os.getpid() or os.name != "posix":
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, OverflowError):
+        return False
+    return False
+
+
+def _close_question(item: dict) -> None:
+    question = inbox._dict(item.pop("question", None))
+    if item.get("stage") == "awaiting_owner":
+        back = question.get("back")
+        item["stage"] = back if back in ("gate", "review", "bounced", "ready") else _stage_given(item)
+
+
+def _stage_given(item: dict) -> str:
+    """The stage a change's gate and review give it."""
+    if stage_of(item, "gate").get("status") != "pass":
+        return "gate"
+    return "ready" if stage_of(item, "review").get("status") in ("pass", "notes") else "review"
+
+
+# ─── Evidence: a scan of the whole change ────────────────────────────────────
+
+def _put_evidence(item: dict, at: str, head: str, base: str, status: str, detail: str = "",
+                  until: Optional[float] = None) -> None:
+    item["evidence"] = scan_result(head, base, status, detail, until)
+    _gate_says(item, at)
+
+
+def scan_result(head: str, base: str, status: str, detail: str = "", until: Optional[float] = None) -> dict:
+    """A card's ``evidence``. A look at GitHub writes it alone: only what Foreman did moves the line."""
+    return {"head": head, "base": base or "", "status": status, "detail": _one_line(detail, 200), "until": until, "at": CLOCK()}
+
+
+def _gate_says(item: dict, at: str) -> None:
+    """The gate's stage as the scan of the whole change at this very head left it: what it did not pass is not passed,
+    and where nothing else was recorded its pass counts."""
+    ev, gate = inbox._dict(item.get("evidence")), stage_of(item, "gate")
+    if not item.get("head") or ev.get("head") != item["head"] or ev.get("status") not in ("pass", "fail", "pending") \
+            or item.get("stage") in DONE:
+        return
+    if ev["status"] != "pass":
+        gate.update(status=ev["status"], detail=_one_line(ev.get("detail"), 200), at=at)
+        item["stage"] = "gate"
+        item.pop("question", None)
+    elif gate.get("status") == "pending" and not gate.get("detail"):
+        gate.update(status="pass", detail=_one_line(ev.get("detail"), 200), at=at)
+        if item.get("stage") == "gate":
+            item["stage"] = "review"
+
+
+def record_evidence(ref: Ref, head: str, base: str, status: str, detail: str, until: Optional[float] = None) -> bool:
+    """What a scan of the whole change found, from where it leaves ``base`` (a branch's name, without its remote) to
+    ``head``, the commit that was read. Never of a part of it, nor of uncommitted changes. ``until``: when the first of
+    the exceptions it relies on ends. On the card ``ref`` has, a branch's on its pull request's; it makes none."""
+    if status not in ("pass", "fail", "pending") or not head:
+        return False
+
+    def apply(data, meta):
+        item = _find(data, ref)
+        if item is None:
+            return False
+        _put_evidence(item, now_iso(), head, base, status, detail, until)
+        return True
+    return bool(_mutate(apply))
 
 
 def _event(item: dict, text: str, at: str) -> None:
@@ -455,15 +789,53 @@ def _queue(meta: dict, item: dict, kind: str, summary: str, notes: bool = False)
 
 # ─── Recording ───────────────────────────────────────────────────────────────
 
-def record_gate(ref: Ref, status: str, detail: str = "", event: str = "") -> None:
-    """The deterministic gate's verdict: pass, fail or pending (INCOMPLETE, or marked findings waiting)."""
-    if status not in STATUSES["gate"]:
+def _is_trunk(ref: Ref) -> bool:
+    """The repository's base branch, or a detached HEAD: with nothing wrong there, there is no change to follow."""
+    if ref.branch in ("main", "master", "HEAD"):
+        return True
+    heads = detector.Repo(ref.root, budget=3).try_git("for-each-ref", "--format=%(symref)", "refs/remotes/*/HEAD") \
+        if ref.root and os.path.isdir(ref.root) else None
+    return any(name.split("/", 3)[-1] == ref.branch for name in (heads or "").splitlines())
+
+
+def _nothing_new(data: dict, ref: Ref) -> bool:
+    """The branch of a finished pull request, with no commit that was not in it."""
+    heads = [h for i in _prs_of(data, ref.slug, ref.branch) if _over(i)
+             for h in (inbox.head_of(i), i.get("head")) if h]
+    if not heads or not ref.head:
+        return False
+    if ref.head in heads:
+        return True
+    repo = detector.Repo(ref.root, budget=3) if ref.root and os.path.isdir(ref.root) else None
+    return repo is not None and any(repo.try_git("merge-base", "--is-ancestor", ref.head, h) is not None for h in heads)
+
+
+def _no_change(ref: Ref, status: str) -> bool:
+    """Nothing to make a card of. Asked before the store's lock: git may answer it."""
+    if ref.kind != "branch":
+        return False
+    data = snapshot()
+    return _find(data, ref) is None and ((status == "pass" and _is_trunk(ref)) or _nothing_new(data, ref))
+
+
+def record_gate(ref: Ref, status: str, detail: str = "", event: str = "", evidence: Optional[dict] = None) -> None:
+    """The deterministic gate's verdict: pass, fail or pending (INCOMPLETE, or marked findings waiting).
+    ``evidence``: what ``record_evidence`` takes, when that verdict is of the whole change; without it, a pass is of a
+    part, and does not undo what the whole change at the same head did not pass."""
+    if status not in STATUSES["gate"] or _no_change(ref, status):
         return
 
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
-        s = stage_of(item, "gate")
+        item = _ensure(data, ref, at, meta)
+        if evidence:
+            _put_evidence(item, at, **evidence)
+        s, whole = stage_of(item, "gate"), inbox._dict(item.get("evidence"))
+        last = item["events"][-1].get("text") if item["events"] else None
+        if status == "pass" and whole.get("status") in ("fail", "pending") and whole.get("head") == (ref.head or item.get("head")):
+            if event and last != _one_line(event, 300):
+                _event(item, event, at)
+            return
         same = s.get("status") == status and s.get("detail") == _one_line(detail, 200)
         s.update(status=status, detail=_one_line(detail, 200), at=at)
         if item["stage"] not in DONE:
@@ -471,7 +843,6 @@ def record_gate(ref: Ref, status: str, detail: str = "", event: str = "") -> Non
                 item["stage"] = "gate"
             elif item["stage"] == "gate":
                 item["stage"] = "review"
-        last = item["events"][-1].get("text") if item["events"] else None
         if event and not (same and (status == "pass" or last == _one_line(event, 300))):  # no repeated lines
             _event(item, event, at)
     _mutate(apply)
@@ -525,7 +896,8 @@ def blocking_findings(record: dict) -> list:
 
 
 def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = False) -> dict:
-    """A review result. ``then`` is the stage a passing review leads to (ready, or awaiting_owner inside a merge).
+    """A review result. ``then``: "ready", and a passing review says so to the person; or "awaiting_owner" inside a
+    merge, where the question that follows (``record_waiting``) is what tells them.
     ``bounce`` counts a failing review as one bounce back to the agent (the finish loop), once per reviewed diff.
     Returns {"bounces", "max_bounces", "limit"} after the update."""
     status, detail, model = review_status(record)
@@ -533,7 +905,7 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
 
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         s = stage_of(item, "review")
         s.update(status=status, detail=_one_line(detail, 200), model=model, at=at)
         # The same stored review recorded again for this head (the review tool, then the finish loop reading it
@@ -553,6 +925,9 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
             # a passing gate, or one never recorded here (the review's own gate verdict, CLEAN, then decides): a
             # recorded "pending" is INCOMPLETE or NEEDS YOUR OK, never a step to ready
             gate = stage_of(item, "gate")
+            if gate.get("status") == "pending" and not gate.get("detail") and status in ("pass", "notes") \
+                    and inbox._dict(record.get("deterministic")).get("verdict") == "CLEAN":
+                gate.update(status="pass", detail="CLEAN", at=at)
             gate_ok = gate.get("status") == "pass" or (gate.get("status") == "pending" and not gate.get("detail"))
             if status == "fail":
                 counted = meta["counted"].setdefault(item["id"], [])
@@ -567,13 +942,16 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
                 event("Review sent it back (%s)%s" % (detail, ", bounce %d/%d" % (
                     item["bounces"], item["max_bounces"]) if bounce else ""))
                 if limit:
+                    _give_up(item, ref, "the reviewer still finds problems after %d bounce(s)" % item["bounces"])
                     _queue(meta, item, "needs_owner", "%s: the reviewer still finds problems after %d bounce(s); "
                            "it needs you" % (_label(item), item["bounces"]))
             elif status in ("pass", "notes") and gate_ok:
                 # bounces stay: they count every time this change went back (the line shows "bounced 1/3")
                 worktree_on_pr = ref.kind == "branch" and item["target"].get("kind") == "pr"
                 # a review of the local working tree says nothing about the pull request's head on GitHub
-                item["stage"] = "review" if worktree_on_pr and then == "ready" else then
+                item["stage"] = "review" if worktree_on_pr else "ready"
+                item.pop("question", None)
+                item.pop("stuck", None)
                 event("Review %s (%s)%s" % ("passed" if status == "pass" else "passed with notes", detail,
                                             " on the local changes" if worktree_on_pr else ""))
                 if then == "ready" and not worktree_on_pr:
@@ -587,65 +965,106 @@ def record_review(ref: Ref, record: dict, then: str = "ready", bounce: bool = Fa
     return _mutate(apply) or {"bounces": 0, "max_bounces": max_bounces(), "limit": False}
 
 
+def _give_up(item: dict, ref: Ref, why: str) -> None:
+    """The loop stops sending the change back: it waits for the person, until its commit is another."""
+    item["stuck"] = {"head": inbox.head_of(item) or None, "why": _one_line(why, 200), "at": CLOCK()}
+    if ref.kind == "branch" and item["target"].get("kind") == "pr" and ref.head:
+        item["stuck"]["local"] = ref.head  # what the agent works on, that GitHub does not have yet
+
+
 def record_waiting(ref: Ref, detail: str = "") -> None:
-    """A person is being asked to approve the merge."""
+    """A person is being asked to approve the merge. The question ends with their answer (``record_question_ended``),
+    with this process or with its time, whichever comes first."""
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         if item["stage"] in DONE:
             return
+        _close_question(item)
+        item["question"] = {"until": CLOCK() + QUESTION_SECONDS, "pid": os.getpid(), "back": item["stage"]}
         item["stage"] = "awaiting_owner"
         stage_of(item, "owner").update(status="pending", detail=_one_line(detail, 200), at=at)
         _event(item, "Waiting for your merge decision%s" % (": " + detail if detail else ""), at)
     _mutate(apply)
 
 
+def record_question_ended(ref: Ref, text: str = "") -> None:
+    """The merge question was answered, cancelled or left without an answer: the change is back where its gate and
+    review put it. ``ref`` may be of the commit that was asked about: the card keeps the one it has now."""
+    def apply(data, meta):
+        item = _find(data, ref)
+        if item is None:
+            return
+        at = now_iso()
+        _close_question(item)
+        if text:
+            _event(item, text, at)
+        item["updated"] = at
+    _mutate(apply)
+
+
+def record_asked_elsewhere(ref: Ref) -> None:
+    """The harness asks the question itself, after this process ends: only its time or an answer ends it."""
+    def apply(data, meta):
+        item = _find(data, ref)
+        if item is not None and isinstance(item.get("question"), dict):
+            item["question"]["pid"] = None
+    _mutate(apply)
+
+
 def record_merge_refused(ref: Ref, detail: str, event: str = "") -> None:
-    """Foreman or Hermes's approval refused the merge; the change stays where it is."""
+    """Foreman or Hermes's approval refused the merge; the change stays where its gate and review put it."""
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
+        _close_question(item)
         stage_of(item, "merge").update(status="refused", detail=_one_line(detail, 200), at=at)
         _event(item, event or "Merge refused: %s" % detail, at)
     _mutate(apply)
 
 
+def _finish(item: dict, stage: str, meta: dict) -> None:
+    item["stage"] = stage
+    item.pop("question", None)
+    item.pop("stuck", None)
+    meta["model_calls"].pop(_budget_key(item), None)
+
+
 def record_merged(ref: Ref, method: str) -> None:
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         stage_of(item, "owner").update(status="approved", at=at)
         stage_of(item, "merge").update(status="done", detail=method, at=at)
-        item["stage"] = "merged"
-        meta["model_calls"].pop(_budget_key(item), None)
+        _finish(item, "merged", meta)
         _event(item, "Merged (%s) after your approval" % method, at)
         _queue(meta, item, "merged", "%s merged (%s)" % (_label(item), method))
     _mutate(apply)
 
 
 def record_seen_merged(ref: Ref) -> None:
-    """GitHub shows as merged a pull request Foreman did not see merge."""
+    """GitHub shows as merged a pull request Foreman did not see merge: who approved it there is not known here."""
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         if item["stage"] == "merged":
             return
-        stage_of(item, "owner").update(status="approved", at=at)
+        stage_of(item, "owner").update(status="skipped", detail="", at=at)
         stage_of(item, "merge").update(status="done", detail="on GitHub", at=at)
-        item["stage"] = "merged"
-        meta["model_calls"].pop(_budget_key(item), None)
-        _event(item, "GitHub shows it merged", at)
+        _finish(item, "merged", meta)
+        _event(item, "Merged on GitHub", at)
     _mutate(apply)
 
 
 def record_rejected(ref: Ref, note: str = "", closed: bool = False) -> None:
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         stage_of(item, "owner").update(status="rejected", detail=_one_line(note, 200), at=at)
         stage_of(item, "merge").update(status="skipped", detail="", at=at)
-        item["stage"] = "rejected"
-        meta["model_calls"].pop(_budget_key(item), None)
+        _finish(item, "rejected", meta)
+        if closed:
+            item["github"] = dict(inbox._dict(item.get("github")), state="CLOSED", at=CLOCK())
         _event(item, "Rejected%s%s" % (" and closed" if closed else "", ": " + note if note else ""), at)
         _queue(meta, item, "rejected", "%s rejected%s" % (_label(item), ": " + note if note else ""))
     _mutate(apply)
@@ -654,16 +1073,18 @@ def record_rejected(ref: Ref, note: str = "", closed: bool = False) -> None:
 def record_event(ref: Ref, text: str) -> None:
     def apply(data, meta):
         at = now_iso()
-        _event(_ensure(data, ref, at), text, at)
+        _event(_ensure(data, ref, at, meta), text, at)
     _mutate(apply)
 
 
 def record_needs_owner(ref: Ref, summary: str) -> None:
     def apply(data, meta):
         at = now_iso()
-        item = _ensure(data, ref, at)
+        item = _ensure(data, ref, at, meta)
         if item["stage"] in DONE:
             return
+        item.pop("question", None)
+        _give_up(item, ref, summary)
         if int(item.get("bounces") or 0) > 0:
             item["stage"] = "bounced"
         elif item["stage"] in ("ready", "awaiting_owner"):  # never "bounced 0/3", and never "ready" for unreviewed work
@@ -674,12 +1095,20 @@ def record_needs_owner(ref: Ref, summary: str) -> None:
 
 
 def event_in_repo(root: str, text: str) -> None:
-    """An event on every active item of the repository at ``root`` (``/foreman allow``)."""
+    """An event on every active item of the repository at ``root``: the person allowed an exception there, or did not
+    (``/foreman allow``). A scan whose result that may change speaks for nothing any more, in any of its worktrees."""
     def apply(data, meta):
         at = now_iso()
         key = _same_path(root or "")
+        here = [i for i in data["items"] if _same_path(i.get("root") or "") == key]
+        slugs = {i.get("repo") for i in here if not str(i.get("repo")).startswith("local/")}
         for item in data["items"]:
-            if item.get("stage") not in DONE and _same_path(item.get("root") or "") == key:
+            if any(item is i for i in here) or item.get("repo") in slugs:
+                scan = item.get("evidence")
+                if isinstance(scan, dict) and (scan.get("status") != "pass" or scan.get("until") is not None):
+                    del item["evidence"]
+        for item in here:
+            if item.get("stage") not in DONE:
                 _event(item, text, at)
     if root:
         _mutate(apply)
@@ -695,13 +1124,14 @@ def review_budget() -> int:
 
 
 def _budget_key(item: dict) -> str:
-    """The budget belongs to the change's branch, so it survives the branch item becoming its pull request's."""
-    branch = item["target"].get("branch") or ""
+    """The budget belongs to the change's branch, so it survives the branch item becoming its pull request's. A fork's
+    branch is not the clone's: its pull request has its own."""
+    branch = "" if item.get("fork") else item["target"].get("branch") or ""
     return "%s#branch:%s" % (item.get("repo"), branch) if branch else item["id"]
 
 
 def _ref_budget_key(ref: Ref) -> str:
-    return "%s#branch:%s" % (ref.slug, ref.branch) if ref.branch else ref.id
+    return "%s#branch:%s" % (ref.slug, ref.branch) if ref.branch and not ref.fork else ref.id
 
 
 def model_calls(ref: Ref) -> int:
@@ -715,11 +1145,22 @@ def model_calls(ref: Ref) -> int:
 
 
 def count_model_call(ref: Ref) -> int:
+    """The calls of this change with one more; 0 when it could not be counted, and then none is to be made."""
     def apply(data, meta):
-        key = _budget_key(_ensure(data, ref, now_iso()))
+        key = _budget_key(_ensure(data, ref, now_iso(), meta))
         meta["model_calls"][key] = meta["model_calls"].get(key, 0) + 1
         return meta["model_calls"][key]
     return _mutate(apply) or 0
+
+
+def uncount_model_call(ref: Ref) -> None:
+    """The call that was counted was not made."""
+    def apply(data, meta):
+        item = _find(data, ref)
+        key = _budget_key(item) if item else _ref_budget_key(ref)
+        if meta["model_calls"].get(key, 0) > 0:
+            meta["model_calls"][key] -= 1
+    _mutate(apply)
 
 
 def reset_model_calls(ref: Ref) -> None:
@@ -753,9 +1194,7 @@ def get(item: str) -> Optional[dict]:
 def find(ref: Ref) -> Optional[dict]:
     """The item ``ref`` would update (a branch's open pull request included), without creating it."""
     try:
-        data = snapshot()
-        items = [dict(i, target=dict(i["target"])) for i in data["items"]]
-        return _find({"items": items}, ref)
+        return _find(snapshot(), ref)
     except Exception:
         return None
 
@@ -777,7 +1216,8 @@ def pr_ref(root: str, v: dict) -> Ref:
     from .detector import Repo
     slug = v.get("name") or review.slug_of(Repo(root, budget=5))
     return Ref(slug, root, "pr", int(v["number"]), branch=v.get("head") or "", title=v.get("title") or "",
-               url=v.get("url") or None, head=v.get("head_oid") or None)
+               url=v.get("url") or None, head=v.get("head_oid") or None, fork=bool(v.get("fork")),
+               over=v.get("state") in ("MERGED", "CLOSED"))
 
 
 def gate_from_verdict(v: dict) -> tuple:

@@ -194,6 +194,7 @@ _PERSON_WRITES = ("Foreman blocked this command: merging or rejecting a pull req
 
 # `.foreman` as a whole path component: the state directory outside Hermes (~/.foreman), never `.foreman.json`.
 _STATE_DIR = re.compile(r"(?:^|[\s\"'=:/\\~])\.foreman(?=$|[/\\\s\"'])")
+_LATER_WORDS = re.compile(r"(?i)\bforeman\W{1,3}later\b")
 _ALLOW_WORDS = re.compile(r"(?i)\bforeman\W{1,3}allow\b")
 _WRITE_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:%s)\b" % "|".join(BOARD_WRITES))
 _EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W{1,3}reviewer\W{1,3}every-turn\b")
@@ -594,6 +595,8 @@ def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
             return {"action": BLOCK, "message": _OFF}
     except Exception:
         logger.warning("foreman: the host's switch-off check failed", exc_info=True)
+    if _person_only(host, command, _LATER_WORDS):
+        return {"action": BLOCK, "message": "Foreman blocked this command: putting a pull request off or back is the user's decision."}
     if _person_only(host, command):
         return {"action": BLOCK, "message": _PERSON_ONLY % host.person("allow <id>")}
     if (host.writes_elsewhere or any(name in host.board for name in BOARD_WRITES)) and _person_only(host, command, _WRITE_WORDS):
@@ -1291,6 +1294,7 @@ def person_subcommands(host: Host) -> dict:
     if host.board:
         from . import standin  # late: it loads the board
         out.update({name: standin.DOCS[name] for name in standin.DOCS if name in host.board})
+        out["later"] = "<pr> [--undo]  put off a ready pull request until it changes, or put it back (you only)"
     out.update({name: doc for name, doc in PERSON_SUBCOMMANDS.items()
                 if host.fresh_session is not None or name not in REVIEW_SUBCOMMANDS})
     if host.notices:
@@ -1345,6 +1349,12 @@ def _hermes_subcommands() -> set:
 def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
                 answer: Optional[dict] = None) -> str:
     from foreman import commands  # late: it loads the board, the review and the notifications
+    if name == "later":
+        if not host.attended():
+            return "Foreman: that is the user's decision, and nobody is attending this session."
+        if host.board:
+            from . import panel
+            return panel.later(host, rest, cwd, session)
     if name in host.board or (name == "status" and not rest and host.board):
         from . import standin  # the board as it is, on a stand-in for Hermes's context; `status` for the pinned one
         return standin.run(host, name, rest, cwd, session, answer)

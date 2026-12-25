@@ -84,6 +84,10 @@ in `-s workspace-write`:
   (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who
   typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's notes; a rejection,
   the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
+- **The status line** counts decisions across repositories from local files, including ready open pull requests even
+  with failing CI. Confirm `foreman later <pr>` in the dialog for **Not now** until the pull request changes, or
+  `foreman later <pr> --undo` to put it back. Neither changes the gate. The badge never asks GitHub. Opening the board
+  asks GitHub through your own `gh`.
 - **A notice on this computer** when a turn leaves something new waiting for you, off until `foreman notify on` (`off` stops it).
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 

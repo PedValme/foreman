@@ -867,6 +867,7 @@ class Target:
     head: Optional[str] = None                           # the reviewed commit (the PR's head, or HEAD)
     det_verdict: str = ""                                # CLEAN | BLOCKED | INCOMPLETE | NEEDS YOUR OK
     det_errors: list = field(default_factory=list)       # what the detector could not inspect
+    fork: bool = False                                   # a pull request from a fork
 
 
 def slug_of(repo: Repo) -> str:
@@ -997,7 +998,7 @@ def pr_target(root: str, number: str, view: Optional[dict] = None) -> Target:
     note = ("checked from GitHub's diff: secrets in earlier commits of the branch were not checked"
             if v.get("how") == "remote" else "")
     return Target("pr", str(v["number"]), title, root, slug, diff, v.get("base"), det, blocked, note,
-                  head=v.get("head_oid") or None, det_verdict=word, det_errors=errors)
+                  head=v.get("head_oid") or None, det_verdict=word, det_errors=errors, fork=bool(v.get("fork")))
 
 
 # ─── Store ───────────────────────────────────────────────────────────────────
@@ -1180,7 +1181,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
                str((stored.get("target") or {}).get("ref")))
         # the same diff may have been reviewed under another target (a branch, then its pull request)
         stored.update(repo=root, slug=target.slug, head=target.head or stored.get("head"),
-                      target={"kind": target.kind, "ref": target.ref, "title": target.title, "base": target.base})
+                      target=_target_of(target))
         _one_line_each(stored)  # a record stored by a version that kept a finding's line breaks
         if moved:
             _save_both(dict(stored, cached=False), key)
@@ -1190,7 +1191,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         _finish(ctx, stored)
         return stored
     record = {"schema": SCHEMA_VERSION, "repo": root, "slug": target.slug,
-              "target": {"kind": target.kind, "ref": target.ref, "title": target.title, "base": target.base},
+              "target": _target_of(target),
               "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(CLOCK())),
               "head": target.head, "diff_sha": diff_sha(target.diff), "cache_key": key,
               "deterministic": deterministic,
@@ -1243,6 +1244,11 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     _finish(ctx, record)
     record["saved"] = _save_both(record, key)
     return record
+
+
+def _target_of(target: Target) -> dict:
+    said = {"kind": target.kind, "ref": target.ref, "title": target.title, "base": target.base}
+    return dict(said, fork=True) if target.fork else said
 
 
 def _finish(ctx: Any, record: dict) -> None:
@@ -1418,7 +1424,7 @@ def _pipeline_ref(r: dict):
     t = r["target"]
     if t["kind"] == "pr":
         return pipeline.Ref(r["slug"], r["repo"], "pr", int(t["ref"]), head=r.get("head"),
-                            branch=_pr_branch(t.get("title") or ""))
+                            branch=_pr_branch(t.get("title") or ""), fork=t.get("fork") is True)
     return pipeline.Ref(r["slug"], r["repo"], "branch", branch=t["ref"], head=r.get("head"))
 
 
@@ -1427,7 +1433,7 @@ def record_in_pipeline(r: dict, then: str = "ready", bounce: bool = False) -> Op
     try:
         from . import pipeline
         ref = _pipeline_ref(r)
-        if ref is None:
+        if ref is None or (ref.fork and pipeline.find(ref) is None):  # a fork's change is not followed here
             return None
         return pipeline.record_review(ref, r, then=then, bounce=bounce)
     except Exception:

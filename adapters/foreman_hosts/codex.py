@@ -435,6 +435,7 @@ _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
     r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
+    r"|later[ \t]+#?\d+(?:[ \t]+--undo)?"
     r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help|notify(?:[ \t]+(?:on|off))?"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|choose|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
@@ -462,7 +463,7 @@ def no_set_reviewer() -> str:
                 os.path.join(grants.store_dir(), "config.json"), "|".join(EFFORTS)))
 
 
-_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|merge|reject|reviewer|notify)\b[ \t]*(.*)")
+_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|later|merge|reject|reviewer|notify)\b[ \t]*(.*)")
 _YES_NO = [("no", "No"), ("yes", "Yes")]
 MAX_QUESTIONS = 3  # as neutral.py: a question can change between two runs, when what it is about did
 NOT_CONFIRMED = "Foreman: you did not confirm it, so nothing was done."
@@ -552,8 +553,11 @@ def _choose_reviewer(h: core.Host, cwd: str, session: str) -> str:
 
 
 def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
-    """``allow <id>``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
+    """``allow <id>``, ``later``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
     h = _deciding_host(h)
+    if name == "later":
+        from . import panel
+        return typed_words(panel.later(h, rest, cwd, session, lambda q: codex_dialog.ask(session, q, _YES_NO) == "yes"))
     if name == "merge":  # its own question names the commit, the CI and the review's notes
         return _asked(h, "merge " + rest, cwd, session)
     if name == "reject":
@@ -595,7 +599,7 @@ def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Opti
             return reply + ("\n`foreman reviewer choose` picks one from Codex's models." if name == "reviewer" else "")
         except codex_dialog.Nobody:
             return NO_WRITES % h.person(name or "use")
-    if name in core.BOARD_WRITES:
+    if name in core.BOARD_WRITES or name == "later":
         return NO_WRITES % h.person(name)
     if _ALLOW_ID.fullmatch(prompt):
         return NO_ALLOW
@@ -616,10 +620,10 @@ def _tell_computer(h: core.Host, session: str) -> None:
     """The turn left more waiting for the person than it found."""
     try:
         before = core.noted(h, session, "waiting") if notice.is_on(h) else ""
-        now = codex_dialog.waiting() if before else 0
-        if before and now > int(before):
-            notice.arrived(h, now)
-            core.note(h, session, "waiting", str(now))
+        now = codex_dialog.news() if before else None
+        if now is not None and now[0] > int(before):
+            notice.arrived(h, now[1])
+            core.note(h, session, "waiting", str(now[0]))
     except Exception:  # never in the way of the turn's own answer
         core.logger.warning("foreman: the computer's notice failed", exc_info=True)
 
@@ -637,7 +641,8 @@ def answer(data: dict, env=None) -> Optional[dict]:
             return {"decision": "block", "reason": reply}
         core.turn_start(h, cwd, session, turn)
         if notice.is_on(h):
-            core.note(h, session, "waiting", str(codex_dialog.waiting()))
+            found = codex_dialog.news()
+            core.note(h, session, "waiting", "" if found is None else str(found[0]))
         return None
     if event == "Stop":
         decision = core.end_of_turn(h, cwd, session, turn)

@@ -76,6 +76,9 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   it says whether it is the same as the session's. It takes as long as that model takes, up to a few
   minutes: in the terminal the footer counts them.
 
+- **The inbox** counts decisions across repositories, including ready pull requests even with failing CI. Press `l`
+  and confirm **Not now** to leave one out until it changes, or **Put back** to restore it. The inbox asks GitHub on
+  opening, refresh and turn end with the panel open. With it closed, startup and turn end read local files only.
 - **The panel**, `/foreman` alone in pi's terminal interface: it opens over the prompt, `esc` closes it, and while something
   waits for you a few lines stay above the prompt and one in the footer. What it has and what was seen is in
   [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui). pi has no place beside the chat for an extension,

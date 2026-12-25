@@ -54,6 +54,10 @@ class PanelApiCase(unittest.TestCase):
         self.write({"version": 1, "items": list(items)})
         return panel_api.read_snapshot()
 
+    def without_inbox(self):
+        """What the file itself reads as; ``test_inbox_answers`` has what is counted from it."""
+        return {k: v for k, v in panel_api.read_snapshot().items() if k != "inbox"}
+
     # ─── missing, corrupt, huge ──────────────────────────────────────────────
 
 
@@ -81,7 +85,7 @@ class PanelApiCase(unittest.TestCase):
         self.assertNotIn("asks", panel_api.read_snapshot())
 
     def test_missing_file_is_no_items(self):
-        self.assertEqual(panel_api.read_snapshot(), {"version": 1, "items": [], "problem": "missing"})
+        self.assertEqual(self.without_inbox(), {"version": 1, "items": [], "problem": "missing"})
 
     def test_corrupt_json_is_no_items(self):
         for bad in ("{", "not json", "", "[]", "null", '{"version": 1}', '{"version": 1, "items": {}}',
@@ -106,7 +110,7 @@ class PanelApiCase(unittest.TestCase):
             fh.write('{"version": 1, "items": [], "pad": "')
             fh.write("x" * (panel_api.MAX_BYTES + 10))
             fh.write('"}')
-        self.assertEqual(panel_api.read_snapshot(), {"version": 1, "items": [], "problem": "too_large"})
+        self.assertEqual(self.without_inbox(), {"version": 1, "items": [], "problem": "too_large"})
 
     def test_a_directory_in_its_place_is_no_items(self):
         os.makedirs(self.path)
@@ -114,7 +118,7 @@ class PanelApiCase(unittest.TestCase):
 
     def test_unknown_version_is_not_guessed(self):
         self.write({"version": 2, "items": [item()]})
-        self.assertEqual(panel_api.read_snapshot(), {"version": 1, "items": [], "problem": "unsupported"})
+        self.assertEqual(self.without_inbox(), {"version": 1, "items": [], "problem": "unsupported"})
 
     def test_item_count_is_capped(self):
         snap = self.snapshot(*[item(id="r#pr:%d" % n) for n in range(panel_api.MAX_ITEMS + 50)])
@@ -126,7 +130,7 @@ class PanelApiCase(unittest.TestCase):
         original = item()
         snap = self.snapshot(original)
         self.assertIsNone(snap["problem"])
-        self.assertEqual(snap["items"], [original])
+        self.assertEqual(snap["items"], [dict(original, view="moving", why="not_inspected", later=False, ci=None, baseline=False)])
 
     def test_every_documented_stage_is_kept(self):
         for stage in ("gate", "review", "bounced", "ready", "awaiting_owner", "merged", "rejected"):

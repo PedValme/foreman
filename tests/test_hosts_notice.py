@@ -65,11 +65,12 @@ class Notices(GitRepoCase):
         self.assertIn("needs your confirmation in a dialog", self.hook("UserPromptSubmit", prompt="foreman notify on")["reason"])
         self.assertIsNone(self.hook("UserPromptSubmit", prompt="foreman notify me when done"))  # for the model
         notice._save(codex.host({}), True)
-        for before, after, says in ((1, 1, []), (1, 3, ["3 waiting for you"]), (3, 2, [])):
+        for before, after, says in (((1, 1), (1, 1), []), ((1, 1), (3, 3), ["3 waiting for you"]), ((3, 3), (2, 2), []),
+                                    ((0, 0), (0, 3), []), ((0, 3), (1, 4), ["4 waiting for you"]), (None, (2, 2), [])):
             self.sent.clear()
-            with mock.patch.object(codex_dialog, "waiting", return_value=before):
+            with mock.patch.object(codex_dialog, "news", return_value=before):
                 self.hook("UserPromptSubmit", prompt="do it")
-            with mock.patch.object(codex_dialog, "waiting", return_value=after):
+            with mock.patch.object(codex_dialog, "news", return_value=after):
                 self.hook("Stop")
                 self.hook("Stop")
             self.assertEqual(self.sent, says)
