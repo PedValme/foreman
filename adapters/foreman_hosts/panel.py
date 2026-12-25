@@ -2,11 +2,11 @@
 buttons do, one request and one answer per run of this program.
 
 - ``{"event": "view", "what": ...}``: what the Hermes pane reads (``plugin/foreman/read.py``), by the same functions. It
-  reads git and the person's ``gh``, never a model, and records nothing.
+  reads git and the person's ``gh``, never a model. Only an open inbox asks GitHub for updates.
 - ``{"event": "check", "path": ...}``: what the agent's one tool reads (``foreman_check``): the change of the branch it works
   on. The person's pinned repository is not the agent's, and a folder that is not there, or is in no repository, is
   refused: a verdict of somewhere else must not pass for the one it asked about.
-- ``{"event": "act", "action": "allow" | "deny" | "reject", ...}``: what the pane's forms do (``plugin/foreman/act.py``),
+- ``{"event": "act", "action": "allow" | "deny" | "later" | "now" | "reject", ...}``: what the pane's forms do (``plugin/foreman/act.py``),
   by the same functions: a rejection is held to the commit and the comment the form showed, an allow to one finding of
   one repository. Only for a press or a command of the person's (``attended``); the agent cannot run this program
   (``core._guard_command``).
@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import contextvars
 import os
+import re
 
 from foreman import act, board, read, where
 
 from . import core, neutral, standin
 
-ACTIONS = {"allow": act._decide, "deny": act._decide, "reject": act._reject}
+ACTIONS = {"allow": act._decide, "deny": act._decide, "reject": act._reject, "later": act._later, "now": act._later}
 AS_POSTED = "rejection"  # this view is the comment itself: shown word for word, or its digest would not hold
 
 
@@ -50,12 +51,13 @@ def _view(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
     elif what == AS_POSTED:
         change = str(act._number(request))
     board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
-    return _look(host, what, repo, change, keys, request.get("fresh") is True)
+    return _look(host, what, repo, change, keys, request.get("fresh") is True, request.get("look") is True)
 
 
-def _look(host: core.Host, what: str, repo, change, keys: tuple, fresh: bool) -> dict:
+def _look(host: core.Host, what: str, repo, change, keys: tuple, fresh: bool, look: bool = False) -> dict:
     try:
-        out = dict({"what": what, "problem": None}, **read.WHAT[what](repo, change, keys, fresh))
+        more = {"look": look} if what == "waiting" else {}
+        out = dict({"what": what, "problem": None}, **read.WHAT[what](repo, change, keys, fresh, **more))
     except read.Unanswered as e:
         out = {"what": what, "problem": str(e)}
     return out if what == AS_POSTED and not out["problem"] else _words(host, out)
@@ -84,6 +86,30 @@ def _act(host: core.Host, request: dict, cwd: str, keys: tuple) -> dict:
         raise act.Refused("Foreman: that is the user's decision, and nobody is attending this session.")
     work, _typed = prepare(request, keys)
     return {"reply": core.reword(host, act._in_chat(cwd, keys, work)())}
+
+
+def later(host: core.Host, rest: str, cwd: str, session: str, confirm=None) -> str:
+    """A typed decision uses the same row as a button. Never re-read the head after asking."""
+    match = re.fullmatch(r"#?([0-9]{1,10})(\s+--undo)?", rest)
+    if not match:
+        return "Usage: " + host.person("later <pr> [--undo]")
+    number, undo = int(match[1]), bool(match[2])
+    context = {"cwd": cwd, "session": session}
+    seen = answer(host, dict(context, event="view", what="waiting"))
+    rows = [c for c in seen.get("put_off" if undo else "changes", []) if c.get("current") and c.get("number") == number]
+    if len(rows) != 1 or rows[0].get("why") != "ready" or not re.fullmatch(r"[a-fA-F0-9]{40}", rows[0].get("head") or ""):
+        return seen.get("problem") or seen.get("refused") or "Foreman: no such ready pull request on that list in this repository."
+    row = rows[0]
+    repo = row.get("path") or row.get("slug")
+    if not repo:
+        return "Foreman: the pull request has no repository."
+    if confirm:
+        which = "%s #%d (%s)" % (repo, number, row["head"])
+        question = "Put %s back on your list?" % which if undo else "Put off %s until the pull request changes?" % which
+        if not confirm(question):
+            return "Foreman: you did not confirm it, so nothing was done."
+    done = answer(host, dict(context, event="act", action="now" if undo else "later", number=number, repo=repo, head=row["head"]))
+    return done.get("reply") or done.get("refused") or "Foreman gave no reply."
 
 
 DO = {"view": _view, "act": _act, "check": _check}

@@ -11,7 +11,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import { CHECK, CHECK_MS, checkAnswer } from '../../shared/check'
-import type { Change, Job, Question, Reason, Rejection, Repository, Said, Screen, Station, Waiting } from '../types'
+import type { Change, Job, Question, Reason, Rejection, Repository, Said, Screen, Station } from '../types'
+import type { Inbox as Waiting, Row } from './inbox'
 
 const PANE = 'foreman'
 const HOME: Screen = { at: 'home' }
@@ -59,8 +60,14 @@ async function tell($: EngineInterface, text: string, isBad = false) {
   await update($, said, (): Said => ({ text, isBad }))
 }
 
+const latest: Record<string, number> = {} // the last look at each view: an older one that lands later is dropped
+
 async function look($: EngineInterface, request: { what: string } & Record<string, unknown>): Promise<Answer | undefined> {
+  const turn = (latest[request.what] = (latest[request.what] ?? 0) + 1)
   const answer = await ask($, { event: 'view', ...request }, VIEW_MS)
+  if (latest[request.what] !== turn) {
+    return undefined
+  }
   // an answer to something else has none of the lists a screen draws
   const isMine = (answer as { what?: unknown }).what === request.what
   const problem = problemOf(answer) ?? (isMine ? undefined : 'Foreman gave no answer.')
@@ -74,19 +81,31 @@ async function isStill($: EngineInterface, asked: Screen): Promise<boolean> {
 }
 
 function count(w: Waiting | null): number {
-  return w === null ? 0 : w.changes.length + w.allows.length
+  return w === null ? 0 : w.total ?? w.inbox?.total ?? (w.changes?.length ?? 0) + (w.allows?.length ?? 0)
 }
 
-/** What waits for the person: small local files, no network. */
-async function lookWaiting($: EngineInterface) {
-  const answer = await look($, { what: 'waiting' })
+const news = (w: Waiting) => w.news ?? w.inbox?.news ?? count(w)
+
+/** Closed panels only read local files. Answers how many wait when there is news since the last answer. `fresh`: the
+ * person asked, so an earlier failure of GitHub's does not make it wait longer. */
+async function lookWaiting($: EngineInterface, open = false, fresh = false) {
+  const answer = await look($, { what: 'waiting', ...(open ? { look: true, ...(fresh ? { fresh } : {}) } : {}) })
   if (answer === undefined) {
+    if ((await read($, trouble)).waiting) {
+      $.ui.status('Inbox unavailable') // and not for one that was only dropped
+    }
     return
   }
   const now = answer as unknown as Waiting
-  await update($, waiting, () => now)
   const n = count(now)
-  $.ui.status(n === 0 ? undefined : `${n} waiting for you`)
+  let increased = false
+  await update($, waiting, (before: Waiting | null) => {
+    increased = before !== null && !before.problem && !before.inbox?.problem && news(now) > news(before)
+    return now
+  })
+  const failed = now.problem || now.inbox?.problem
+  $.ui.status(failed ? 'Inbox unavailable' : n ? `${n} waiting for you` : now.inbox?.certain === false ? 'Inbox incomplete' : undefined)
+  return increased && !failed ? n : undefined
 }
 
 /** The repository: the branch's verdict, and what `gh` says of its pull requests. Only while the panel is open. */
@@ -98,7 +117,8 @@ async function lookRepository($: EngineInterface, fresh = false) {
 }
 
 async function refresh($: EngineInterface, fresh = false) {
-  await Promise.all([lookWaiting($), lookRepository($, fresh)])
+  if (!(await read($, isOpen))) return lookWaiting($)
+  return (await Promise.all([lookWaiting($, true, fresh), lookRepository($, fresh)]))[0]
 }
 
 async function openChange($: EngineInterface, to: { number?: number; branch?: string; repo: string }) {
@@ -229,7 +249,7 @@ export const register: Register = (hook, options) => {
     await $.command.register({
       name: 'foreman',
       description: 'Foreman: the panel, and what waits for you',
-      argumentHint: '[status|verdict|review|merge|reject|allow|pipeline|use|help]',
+      argumentHint: '[status|verdict|review|merge|reject|allow|later|pipeline|use|help]',
       immediate: true,
     })
     try {
@@ -237,11 +257,9 @@ export const register: Register = (hook, options) => {
     } catch {} // a Claude Code that takes no tool from a mod: the panel starts all the same
     const started = await next(e)
     if (e.isInteractive) {
-      void lookWaiting($) // what waits in any repository, wherever this session is
-    }
-    if (e.isInteractive && (await $.session.repo()) !== null) {
-      if ((await $.store.get('closed')) !== true) {
-        void showPane($).then(() => lookRepository($))
+      const local = lookWaiting($) // what is known here is said at once, and GitHub is asked after
+      if ((await $.session.repo()) !== null && (await $.store.get('closed')) !== true) {
+        void showPane($).then(() => local).then(() => refresh($)).catch(() => {}) // no pane: the line above the prompt has it
       }
     }
     return started
@@ -299,14 +317,9 @@ export const register: Register = (hook, options) => {
     if (e.agentId !== undefined || !isPersonHere) {
       return done // a subagent's turn, or a session with nobody to show it to
     }
-    const before = count(await read($, waiting))
     void (async () => {
-      await lookWaiting($)
-      if (await read($, isOpen)) {
-        await lookRepository($)
-      }
-      const now = count(await read($, waiting))
-      if (now > before && options.notify === true) {
+      const now = await refresh($)
+      if (now !== undefined && options.notify === true) {
         await $.ui.notify(`${now} waiting for you`, { title: 'Foreman' })
       }
     })()
@@ -314,27 +327,23 @@ export const register: Register = (hook, options) => {
   })
 
   hook('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const w = await read($, waiting)
+    const w: Waiting | null = await read($, waiting)
     if (e.props.hasSurvey || w === null || count(w) === 0 || (await read($, isOpen))) {
       return next(e)
     }
     const { Box, Button, Text } = $.ui.resolve(e)
-    const first = w.changes.find(c => c.number !== null)
-    const words = [
-      w.changes.length > 0 ? `${w.changes.length} to decide` : '',
-      w.allows.length > 0 ? `${w.allows.length} to allow or not` : '',
-    ].filter(s => s !== '')
+    const first = w.changes?.find(c => c.number !== null)
     return (
       <Box flexDirection="column">
         <Text wrap="truncate-end">
           <Text bold color="suggestion">
             Foreman
           </Text>{' '}
-          {words.join(' · ')}
+          {w.sentence ?? w.inbox?.sentence ?? `${count(w)} waiting for you`}
           {first === undefined ? '' : ` · #${first.number} ${first.title}`}
         </Text>
         <Box gap={2}>
-          <Button key="open" label="open the panel" variant="primary" onPress={() => showPane($).then(() => refresh($))} />
+          <Button key="open" label="open the panel" variant="primary" onPress={async () => { await showPane($); await refresh($) }} />
         </Box>
       </Box>
     )
@@ -355,7 +364,10 @@ export const register: Register = (hook, options) => {
           {title}
         </Text>
         {isHome ? (
-          <Button key="reviewer" label="reviewer" onPress={() => openReviewer($)} />
+          <Box gap={2}>
+            <Button key="refresh" label="refresh" onPress={async () => { await refresh($, true) }} />
+            <Button key="reviewer" label="reviewer" onPress={() => openReviewer($)} />
+          </Box>
         ) : (
           <Button key="back" label="back" onPress={() => update($, screen, () => HOME)} />
         )}
@@ -587,12 +599,28 @@ export const register: Register = (hook, options) => {
       )
     }
 
-    const w = await read($, waiting)
+    const w: Waiting | null = await read($, waiting)
     const repo = await read($, repository)
-    const mine = new Set((w?.changes ?? []).map(c => `${c.path}#${c.number}`))
+    const shown = Math.min(SHOWN, w?.changes?.length ?? 0) + Math.min(SHOWN, w?.allows?.length ?? 0)
+    const later = w?.put_off ?? []
+    const timeButton = (c: Row, back: boolean) => {
+      const { number, head } = c
+      const repo = c.path || c.slug
+      if (isBusy || number === null || !repo || !head || c.why !== 'ready') return null
+      const action = back ? 'now' : 'later'
+      const label = back ? 'Put back' : 'Not now'
+      return <Button key={`${action}:${repo}#${number}`} label={label} onPress={() => act($, `${label} #${number}`, { action, number, repo, head })} />
+    }
+    const facts = (c: Row) => (
+      <Text color={c.ci && /fail/i.test(c.ci) ? 'warning' : undefined}>{[c.why, c.ci, c.head?.slice(0, 8)].filter(Boolean).join(' · ')}</Text>
+    )
+    const mine = new Set([...(w?.changes ?? []), ...later].map(c => `${c.path}#${c.number}`))
     const others = (repo?.prs ?? []).filter(p => !mine.has(`${repo?.path}#${p.number}`))
     return page(
-      heading('Foreman', true),
+      <Box flexDirection="column">
+        {w === null || failed.waiting ? unread('waiting', 'Reading…') : <Text bold>{w.problem || w.sentence || w.inbox?.sentence || w.inbox?.problem || (count(w) ? `${count(w)} waiting for you` : 'Nothing waits for you.')}</Text>}
+        {heading('Foreman', true)}
+      </Box>,
       repo === null || repo.problem !== null ? (
         repo?.problem ? <Text dimColor>{repo.problem}</Text> : unread('repository', 'Reading the repository…')
       ) : (
@@ -605,12 +633,10 @@ export const register: Register = (hook, options) => {
           </Text>
           <Box gap={2} flexWrap="wrap">
             <Button key="branch" label="this branch" onPress={() => openChange($, { repo: repo.path })} />
-            <Button key="refresh" label="refresh" onPress={() => refresh($, true)} />
           </Box>
         </Box>
       ),
       section('WAITING FOR YOU', w === null ? undefined : count(w)),
-      w === null || failed.waiting ? unread('waiting', 'Reading…') : count(w) === 0 ? <Text dimColor>Nothing waits for you.</Text> : null,
       ...(w?.changes ?? []).slice(0, SHOWN).map((c, i) => (
         <Box flexDirection="column" borderStyle="round" borderColor={i === 0 ? 'suggestion' : 'promptBorder'} paddingX={1}>
           <Text>
@@ -620,6 +646,7 @@ export const register: Register = (hook, options) => {
             {c.current ? '' : `${c.repository} · `}
             {c.line}
           </Text>
+          {facts(c)}
           <Box gap={2} flexWrap="wrap">
             {!isBusy && c.number !== null && (
               <Button
@@ -638,6 +665,7 @@ export const register: Register = (hook, options) => {
                 onPress={() => openReject($, c.number ?? 0, c.path)}
               />
             )}
+            {timeButton(c, false)}
             <Button
               key={`open:${c.path}#${c.number ?? c.branch}`}
               label="open"
@@ -669,7 +697,16 @@ export const register: Register = (hook, options) => {
           )}
         </Box>
       )),
-      more(Math.max(w?.changes.length ?? 0, w?.allows.length ?? 0)),
+      count(w) > shown ? <Text dimColor>and {count(w) - shown} more</Text> : null,
+      later.length ? section('PUT OFF') : null,
+      ...later.slice(0, SHOWN).map(c => (
+        <Box flexDirection="column">
+          <Text>{c.repository} #{c.number} {c.title}</Text>
+          {facts(c)}
+          {timeButton(c, true)}
+        </Box>
+      )),
+      later.length > SHOWN ? <Text dimColor>and {later.length - SHOWN} more put off</Text> : null,
       others.length === 0 ? null : section('OTHER PULL REQUESTS', others.length),
       ...others.slice(0, SHOWN).map(p => (
         <Box flexDirection="column">

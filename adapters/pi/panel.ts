@@ -144,6 +144,7 @@ export function mount(first: ExtensionContext, ask: Asked, where: (ctx: Extensio
 		}),
 		write: (title, value) => covered(() => ctx.ui.editor(title, value)),
 		pickModel: () => covered(() => pickModel(ctx)),
+		isOpen: () => close !== undefined,
 		isFront: () => close !== undefined && covers === 0,
 		close: () => close?.(),
 		notice: (text, isBad) => ctx.ui.notify(text, isBad ? "error" : "info"),

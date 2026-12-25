@@ -13,7 +13,7 @@ import re
 import time
 from typing import Callable, Optional
 
-from . import detector, gate, grants, review, where
+from . import detector, gate, grants, panel_api, review, where
 from .detector import MARKER, GitError, Repo
 from .gate import HOW, NO_REPOSITORY_HERE, RECORDED, cwd_candidates, locate, no_repository_message
 from .verdicts import CLEAN, INCOMPLETE, NEEDS_OK, verdict_of
@@ -312,6 +312,104 @@ def _covers(rule: str) -> str:
     return "It covers that exact line only: any change to it is checked again."
 
 
+# ─── What waits, on the board and on the pipeline ────────────────────────────
+
+_WHY = {"ready": "ready for your decision", "question": "its merge waits for your answer", "stuck": "the agent is stuck: it needs you",
+        "gate": "blocked by the gate", "review": "blocked by the review", "conflicts": "blocked: it conflicts with its base",
+        "rejected": "you rejected it", "draft": "a draft", "waits": "waits for an exception, or could not be inspected",
+        "not_inspected": "its present commit was not inspected", "not_checked": "not checked on GitHub yet",
+        "branch": "in progress, no pull request", "fork": "a fork's: it does not count as yours", "merged": "merged", "closed": "closed", "gone": "its branch is gone"}
+
+
+def inbox_lines(slug: str, root: str, limit: int = 6, finished: bool = False, without: Optional[str] = None) -> tuple:
+    """(the first line of every view: how many things wait for the person, in every repository; the changes of this one
+    under way, the ones that wait first, and how many finished, or those too with ``finished``). ``without``: a change
+    shown apart."""
+    from . import pipeline
+    box = panel_api.count_up(where.seen())
+    rows, mine = box["rows"], [i for i in pipeline.items_for(slug, root) if i["id"] in box["rows"] and i["id"] != without]
+    active = sorted((i for i in mine if rows[i["id"]]["view"] != "history"),
+                    key=lambda i: rows[i["id"]]["view"] != "yours" or rows[i["id"]]["later"])
+    done = [i for i in mine if rows[i["id"]]["view"] == "history"]
+    out = []
+    if active:
+        out.append("%s under way (%d):" % ("Changes" if without is None else "Other changes", len(active)))
+        for item in active[:limit]:
+            row = rows[item["id"]]
+            out += _change_lines(item, "put off until it changes" if row["later"] else _WHY.get(row["why"], row["why"]))
+        if len(active) > limit:
+            out.append("  ... and %d more (`/foreman pipeline`)" % (len(active) - limit))
+    if done and finished:
+        out.append("Finished (%d):" % len(done))
+        for item in done[:200]:
+            out += _change_lines(item, _WHY.get(rows[item["id"]]["why"], ""))[:1]
+    elif done:
+        out.append("Finished: %d (`/foreman pipeline all` shows them)." % len(done))
+    return _board.wrap(panel_api.inbox_module().sentence(box, time.time())), out
+
+
+def _change_lines(item: dict, why: str) -> list:
+    from . import pipeline
+    t = item["target"]
+    name = "#%s" % t.get("number") if t.get("kind") == "pr" else _one(t.get("branch") or "?", 40)
+    return ["  " + _one("%s · %s" % (name, why), _board.WIDTH - 2), "    " + _one(pipeline.line(item), _board.WIDTH - 4)]
+
+
+LATER_USAGE = "Usage: /foreman later <pr> [--undo] [--repo <owner/name or path>]. Nothing was changed."
+
+
+def cmd_later(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
+    """"Not now": a pull request that waits for the person stops counting until it changes. It is the person's own list
+    that changes, never the pull request nor what Foreman says of it."""
+    words, root, problem = _board.root_for(args, keys, platform)
+    if problem:
+        return problem
+    head, undo, rest = "", False, []
+    while words:
+        word = words.pop(0)
+        if word == "--head" and words:
+            head = words.pop(0).lower()
+        elif word == "--undo":
+            undo = True
+        else:
+            rest.append(word)
+    number = _board._pr_number(rest[0]) if len(rest) == 1 else None
+    if number is None or (head and not _board._HEAD.fullmatch(head)):
+        return LATER_USAGE
+    return put_off(root, number, head, undo)
+
+
+def put_off(root: str, number: int, head: str = "", undo: bool = False) -> str:
+    from . import inbox, pipeline
+    name = "PR #%d" % number
+    ids = [i["id"] for i in pipeline.items_for(review.slug_of(Repo(root, budget=5)), root) if i["target"].get("number") == number]
+    if not ids:
+        return "Foreman: %s is not among the changes Foreman follows here, so there is nothing to put off." % name
+    asked = where.seen()["questions"]
+
+    def apply(data, meta):
+        now = pipeline.CLOCK()
+        item = next((i for i in data["items"] if i["id"] == ids[0]), None)
+        if item is None:
+            return "Foreman: %s is no longer among the changes Foreman follows." % name
+        if undo:
+            if item.pop("later", None) is None:
+                return "Foreman: %s was not put off." % name
+            return "Foreman: %s is back among what waits for you, if it still does." % name
+        at = inbox.head_of(item)
+        if head and not at.startswith(head):
+            return "Foreman: %s has another commit now (%s, not %s), so it was not put off. Look at it again." % (
+                name, at[:7] or "not known", head[:7])
+        view, why = inbox.place(item, now, any(n == number and r.lower() == str(item.get("repo") or "").lower() for r, n in asked))
+        if (view, why) != (inbox.YOURS, "ready"):
+            return "Foreman: %s is not one that waits for your decision (%s), so there is nothing to put off." % (name, _WHY.get(why, why))
+        github = item["github"]
+        item["later"] = {"head": at, "base": github["base"] if isinstance(github.get("base"), str) else "", "at": now}
+        return ("Foreman: not now. %s no longer counts among what waits for you; it is back on the list when the pull request "
+                "changes, or with `/foreman later %d --undo`. Nothing was done to the pull request." % (name, number))
+    return pipeline._mutate(apply) or "Foreman: it could not be saved, so nothing was changed."
+
+
 def cmd_help(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
     lines = ["Foreman: a green check the agent did not rig.", "", "Usage: /foreman <subcommand>"]
     lines += ["  %-14s %s" % (name, doc) for name, (_fn, doc) in SUBCOMMANDS.items()]
@@ -330,6 +428,7 @@ def cmd_help(args: str = "", keys: tuple = (), platform: Optional[str] = None) -
 SUBCOMMANDS: dict = {
     "status": (cmd_status, "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)"),
     "allow": (cmd_allow, "[[--deny] <id>]  list findings the agent marked, allow one, or say no to it (you only)"),
+    "later": (cmd_later, "<pr> [--undo]  not now: it stops counting as waiting for you until it changes (you only)"),
     **review.SUBCOMMANDS,
     "help": (cmd_help, "this help"),
 }
@@ -370,7 +469,7 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
 # A phone's keyboard writes two dashes as one long one: `\u2014close` would be posted as the words of a public comment, and
 # `\u2014repo x` would leave the command on the chat's own repository. Whole options only, and only where options go (before
 # the words of a note, or closing the command): inside a note, a dash is the person's own.
-_LONG_OPTION = re.compile("[\u2013\u2014](repo|close|yes|head|fresh|squash|merge|rebase|confirm|cancel|deny|pin|for)(?:=.*)?")
+_LONG_OPTION = re.compile("[\u2013\u2014](repo|close|yes|head|fresh|squash|merge|rebase|confirm|cancel|deny|undo|pin|for)(?:=.*)?")
 _TAKES_A_VALUE = ("--repo", "--head", "--confirm", "--cancel", "--for")
 
 

@@ -1059,8 +1059,283 @@ async function comesForwardOnce() {
   reset()
 }
 
+// What Foreman answers when it says itself whose turn each change is (foreman/inbox.py). `place`: [view, why, later].
+const placedAs = (it, view, why, later) => Object.assign({}, it, { view, why, later: later === true })
+function boxed(items, more) {
+  const o = more || {}
+  const counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0 }
+  for (const i of items) counts[i.later ? 'later' : i.view] += 1
+  Object.assign(counts, o.counts)
+  const unchecked = o.unchecked || []
+  const total = 'total' in o ? o.total : counts.yours
+  return Object.assign(snap(items), { inbox: { total, sentence: o.sentence || `SENTENCE ${total}`, counts, asks: 0, not_inspected: 0, checked_age: 5, unchecked,
+    certain: o.certain !== false && !unchecked.length, problem: o.problem || null } }, o.top)
+}
+const OK = [station('gate', 'pass'), station('review', 'pass')]
+const inApp = extra => Object.assign({ here: { path: '/w/app', name: 'app', repository: '/w/app' }, target: { path: '/w/app', name: 'app', branch: 'x', why: 'w', pinned: false }, differs: false, ids: [], allow: 0 }, extra)
+
+// Foreman says whose turn it is: no stage, and no count of the panel's own, says otherwise anywhere.
+async function drawsWhatForemanDecides() {
+  reset()
+  const evil = '<img src=x onerror=boom>'
+  S.preview.where = () => inApp({ ids: ['acme/app#pr:1', 'acme/app#pr:2'] })
+  S.preview.read = p => (p.what === 'repositories' ? { what: p.what, problem: null, repositories: [{ path: '/w/shop', name: 'shop', why: 'w', current: false, waiting: 3 }] }
+    : { what: p.what, problem: null, allows: [], changes: [{ number: 1, slug: 'acme/app', head: 'e'.repeat(40) }], put_off: [{ number: 4, slug: 'acme/app', head: 'e'.repeat(40) }] }) // of a moment before: not the rows that are drawn
+  const card = { number: 3, repo: 'ACME/app', title: 't', head: 'd'.repeat(40), base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: [], unreviewed: '' }
+  const question = { id: 'abcdef012366', command: '/foreman merge 3', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 1, headline: '', read: false, card }
+  const items = [
+    placedAs(item(1, { head: 'b'.repeat(40), ci: 'CI failing (1 of 2)' + evil }), 'yours', 'ready'), // its stage says blocked at the gate, by an earlier scan of a part
+    placedAs(item(2, { stage: 'ready', stages: OK }), 'moving', 'not_inspected'),
+    placedAs(item(3, { stage: 'awaiting_owner', stages: OK, ci: 'CI passing' }), 'yours', 'question'),
+    placedAs(item(4, { head: 'c'.repeat(40), stage: 'ready', stages: OK }), 'yours', 'ready', true),
+    placedAs(item(5, { repo: 'acme/shop', id: 'acme/shop#pr:5', stage: 'bounced', bounces: 3, stages: OK }), 'yours', 'stuck'),
+    placedAs(item(6, { stage: 'ready', stages: OK }), 'history', 'closed')
+  ]
+  let snapshot = boxed(items, { top: { commands: [question] }, sentence: '3 things need your decision ' + evil })
+  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(snapshot))))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(150) }
+  await again() // where this chat is was asked for by the sequence before
+  const sub = () => m.paneEl.querySelector('.fm-sub').textContent
+  const tab = () => (m.paneEl.querySelector('.fm-tab-n') || {}).textContent
+  check('inbox: the sentence is the first line, as text', m.paneEl.querySelector('.fm-first-line').textContent === '3 things need your decision ' + evil && m.paneEl.querySelectorAll('img').length === 0, m.text().slice(0, 200))
+  check('inbox: one number everywhere, and an open question counts once', m.chipEl.textContent === 'Foreman· 3 waiting for you' && /^3 waiting for you/.test(sub()) && tab() === '3', `${m.chipEl.textContent}|${sub()}|${tab()}`)
+  const cards = () => [...m.paneEl.querySelectorAll('.fm-card')].map(c => c.textContent)
+  const cardOf = n => [...m.paneEl.querySelectorAll('.fm-card')].find(c => c.textContent.includes(`Change ${n}`))
+  const list = m.text().split('Waiting for you')[1] || ''
+  check('inbox: what waits, from every repository, and nothing else', cards().length === 4 && [1, 3, 5].every(n => list.split('On the line')[0].includes(`Change ${n}`)) && list.split('On the line')[1].includes('Change 2'), m.text())
+  check('inbox: why, with CI that fails in a warning tone and does not hold it', cardOf(1).textContent.includes('Ready for you') && cardOf(1).textContent.includes('clean at its present commit') &&
+    cardOf(1).querySelector('.fm-confirm-warn').textContent === 'CI failing (1 of 2)' + evil && cardOf(1).querySelector('button.pv-btn-default').textContent === 'Merge #1', cardOf(1).textContent)
+  check('inbox: CI that passes is no warning', cardOf(3).textContent.includes('CI passing') && !cardOf(3).querySelector('.fm-confirm-warn'))
+  check('inbox: its line does not contradict it', cardOf(1).textContent.includes('Gatepassed') && cardOf(1).querySelector('.fm-token').style.getPropertyValue('--fm-pos') === '3', cardOf(1).textContent)
+  check('inbox: a stage that says ready is not the person\'s turn', cardOf(2).textContent.includes('Not inspected yet') && !cardOf(2).textContent.includes('Merge #'), cardOf(2).textContent)
+  check('inbox: only what is ready can be put off', m.buttons('Not now').length === 1, String(m.buttons('Not now').length))
+  check('inbox: the count of this repository says so', m.text().includes('1 waits for you here'), m.text().slice(0, 500))
+  const Row = m.env.contributions.find(c => c.area === 'sessionRow.trailing').data.render
+  const badge = w.document.createElement('div')
+  const strip = w.document.createElement('div')
+  w.document.body.append(badge, strip)
+  const roots = [createRoot(badge), createRoot(strip)]
+  roots[0].render(M.react.createElement(Row, { sessionId: 'chat-1' }))
+  roots[1].render(m.env.contributions.find(c => c.area === 'composer.top').render())
+  await sleep(100)
+  check('inbox: the strip counts only here, and says so', strip.textContent.includes('1 waits for you here'), strip.textContent)
+  check('inbox: the chat list counts a question and its change once', badge.textContent === '3', badge.textContent) // 1 and 3 by their folder, 5 too: every fixture has the same root
+  ;[...strip.querySelectorAll('button')].find(b => b.textContent === 'Cancel') || check('inbox: the strip asks too', false, strip.textContent)
+  check('inbox: the question is in the pane', m.buttons('Confirm merge #3').length === 1)
+
+  m.buttons('Not now')[0].click()
+  await sleep(50)
+  const put = JSON.parse(kinds('did')[0] || '{}')
+  check('later: held to the commit of the row that is drawn', put.action === 'later' && put.number === 1 && put.repo === 'acme/app' && put.head === 'b'.repeat(40), JSON.stringify(put))
+  const off = (list, headline) => boxed(list, { top: { commands: [{ id: 'abcdefabcdef', command: '/foreman later 1', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: false }] } })
+  snapshot = off(items, 'Foreman: the pull request changed.')
+  await again()
+  check('later: one that did not go is news', m.text().includes('the pull request changed') && m.buttons('Not now').length === 1, m.text())
+  await sleep(1600)
+  S.preview.act = () => ({ id: 'abcdefabcde1' })
+  m.buttons('Not now')[0].click()
+  await sleep(50)
+  delete S.preview.act
+  snapshot = off([placedAs(items[0], 'yours', 'ready', true)].concat(items.slice(1)), 'whatever it says')
+  snapshot.commands[0].id = 'abcdefabcde1'
+  await again()
+  check('later: out of the number, and said once where it was pressed', m.chipEl.textContent.includes('2 waiting for you') && toasts().includes('#1 is put off') && !m.text().includes('whatever it says'), m.chipEl.textContent + toasts())
+  check('later: folded in one line', m.buttons('Put off (2)').length === 1 && !cardOf(1) && !cardOf(4), m.text())
+  m.buttons('Put off (2)')[0].click()
+  await sleep(50)
+  check('later: opened, each with its way back and no merge', m.buttons('Put back').length === 2 && !m.text().includes('Merge #4') && cardOf(4).textContent.includes('Put off'), m.text())
+  ;[...cardOf(4).querySelectorAll('button')].find(b => b.textContent === 'Put back').click()
+  await sleep(50)
+  const back = JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  check('later: put back, by its commit', back.action === 'now' && back.number === 4 && back.repo === 'acme/app' && back.head === 'c'.repeat(40), JSON.stringify(back))
+  check('later: the fold is remembered', m.env.ctx.storage.get('laterOpen', false) === true)
+  m.buttons('Another repository')[0].click()
+  await sleep(100)
+  check('inbox: the menu says what Foreman counts', m.text().includes('shop3 waiting'), m.text().slice(0, 600))
+  for (const view of [['history', 'merged'], ['history', 'closed']]) {
+    snapshot = boxed([placedAs(item(3, { stage: 'awaiting_owner', stages: OK }), ...view)], { top: { commands: [question] } })
+    await again()
+    check('badge: a question about a change that is over counts nowhere', badge.textContent === '' && m.chipEl.textContent === 'Foreman' && !m.paneEl.querySelector('.fm-tab-n'), `${badge.textContent}|${m.chipEl.textContent}`)
+  }
+  snapshot = boxed([], { total: 1, top: { commands: [question] } })
+  await again()
+  check('badge: one about a change with no card still does', badge.textContent === '1', badge.textContent)
+  roots.forEach(r => r.unmount())
+  badge.remove(); strip.remove()
+  delete S.preview.where
+  delete S.preview.read
+  m.unmount()
+}
+
+// With nothing to decide it says so at once, however much is finished; and a zero that is not known is not a plain zero.
+async function saysThatNothingWaits() {
+  reset()
+  const done = Array.from({ length: 100 }, (_, i) => placedAs(item(i + 1, { stage: 'merged', stages: OK }), 'history', 'merged'))
+  let snapshot = boxed(done, { counts: { history: 200 }, sentence: 'Nothing needs you · checked just now' })
+  const m = mount(() => Promise.resolve(snapshot))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
+  await sleep(150)
+  check('zero: plainly, before anything else', m.paneEl.querySelector('.fm-first-line').textContent === 'Nothing needs you · checked just now' && m.paneEl.querySelectorAll('.fm-card').length === 0, m.text().slice(0, 300))
+  check('zero: finished changes are one folded line, also those of a moment ago', m.buttons('History (200)').length === 1 && m.buttons('History (200)')[0].getAttribute('aria-expanded') === 'false' && !m.text().includes('Just finished'), m.text())
+  check('zero: no number anywhere', m.chipEl.textContent === 'Foreman' && !m.paneEl.querySelector('.fm-tab-n') && m.chipEl.querySelector('button').getAttribute('aria-label').includes('Nothing needs you'), m.chipEl.innerHTML)
+  m.buttons('History (200)')[0].click()
+  await sleep(100)
+  check('history: opened, remembered, and it says what it does not list', m.paneEl.querySelectorAll('.fm-card').length === 100 && m.text().includes('and 100 more') && m.env.ctx.storage.get('historyOpen', false) === true)
+  m.buttons('History (200)')[0].click()
+  snapshot = boxed([], { sentence: 'Nothing needs you as far as Foreman knows · 4 repositories not checked on GitHub',
+    unchecked: ['a/a', 'b/b', 'c/c', 'd/d'].map(repo => ({ repo, why: repo === 'a/a' ? '<b>404</b>' : '' })) })
+  await again()
+  check('not known: what, as text, with a way to ask again', m.text().includes('Not known: a/a (<b>404</b>), b/b, c/c and 1 more') && m.buttons('Refresh').length === 1, m.text())
+  snapshot = Object.assign(boxed([], { problem: 'unreadable', certain: false, sentence: 'Foreman cannot read its own state' }), { problem: 'unreadable' })
+  await again()
+  check('not known: an unreadable state is not an empty line', !m.text().includes('No changes on the line yet') && m.text().includes('could not be read'), m.text())
+  for (const odd of [null, 5, { total: '2', sentence: 'x' }, { total: 1 }, { total: 0, sentence: 'x', counts: 7, unchecked: [null, 'a', {}] }]) {
+    snapshot = Object.assign(snap([Object.assign(item(6), { view: 'constructor', why: 3, later: 'yes', ci: {} })]), { inbox: odd })
+    await again()
+    check('odd inbox: drawn by its stages', m.text().includes('Change 6') && m.text().includes('Blocked at the gate'), JSON.stringify(odd) + m.text().slice(0, 200))
+  }
+  m.unmount()
+}
+
+// GitHub is asked when the pane comes on screen, at Refresh and when a turn ends with it on screen; never by a poll.
+async function asksGitHubOnlyWhenLookedAt() {
+  reset()
+  S.preview.where = () => inApp()
+  S.preview.paneVisible.set(false)
+  let asked = []
+  let answer = null
+  S.preview.read = p => { asked.push(p); return answer || { what: p.what, problem: null, allows: [], changes: [], put_off: [] } }
+  const m = mount(() => Promise.resolve(boxed([])))
+  const looked = () => asked.filter(p => p.look === true).length
+  const turn = async () => { m.env.emit('message.complete'); await sleep(150) }
+  await sleep(150)
+  await turn()
+  check('look: a hidden pane asks nothing', asked.length === 0, JSON.stringify(asked))
+  S.preview.paneVisible.set(true)
+  await sleep(150)
+  check('look: once when it is shown', looked() === 1 && asked.every(p => p.what === 'waiting'), JSON.stringify(asked))
+  asked = []
+  for (let i = 0; i < 3; i++) { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
+  check('look: a change of Foreman\'s own is read without GitHub', asked.length > 0 && looked() === 0, JSON.stringify(asked))
+  asked = []
+  await turn()
+  check('look: again when a turn ends', looked() === 1, JSON.stringify(asked))
+  asked = []
+  answer = { pending: true }
+  m.buttons('Refresh')[0].click()
+  await sleep(100)
+  check('look: Refresh', looked() === 1 && m.text().includes('Asking GitHub'), JSON.stringify(asked) + m.text().slice(0, 200))
+  m.buttons('Refresh')[0].click()
+  answer = null
+  await sleep(3300) // it asks how that went by itself, of what Foreman keeps
+  check('look: and one Refresh is one question', looked() === 1 && asked.length >= 2 && !m.text().includes('Asking GitHub'), JSON.stringify(asked))
+  S.preview.paneVisible.set(false)
+  await sleep(50)
+  asked = []
+  await turn()
+  check('look: hidden again, nothing', asked.length === 0, JSON.stringify(asked))
+  S.preview.read = () => { throw new Error('gone') }
+  S.preview.paneVisible.set(true)
+  await sleep(150)
+  check('look: no answer is said beside what is known', m.text().includes('SENTENCE 0') && m.text().includes('did not answer: this is what it knew'), m.text().slice(0, 300))
+  delete S.preview.where
+  delete S.preview.read
+  m.unmount()
+}
+
+// A notice is for something new: never for what the first list has, whether the plugin, or Foreman, has just started.
+async function noticesOnlyWhatIsNew() {
+  reset()
+  S.preview.noticed.length = 0
+  const ready = (n, later) => placedAs(item(n, { stage: 'ready', stages: OK }), 'yours', 'ready', later)
+  let snapshot = snap([item(1)]) // a Foreman from before
+  const env = S.createContext(() => Promise.resolve(JSON.parse(JSON.stringify(snapshot))))
+  env.ctx.storage.set('notices', true)
+  env.ctx.storage.set('shown', true)
+  plugin.register(env.ctx)
+  const next = async (snapshot_, name, count) => {
+    snapshot = snapshot_
+    S.preview.noticed.length = 0
+    env.emit('plugin.foreman.pipeline.updated')
+    await sleep(80)
+    check(`notices: ${name}`, count ? S.preview.noticed.length === 1 && S.preview.noticed[0].body.startsWith(count === 1 ? 'Something' : `${count} things`) : S.preview.noticed.length === 0, JSON.stringify(S.preview.noticed))
+  }
+  await sleep(80)
+  check('notices: none for the first list', S.preview.noticed.length === 0)
+  const unasked = { unchecked: [{ repo: 'acme/app', why: 'not asked yet' }] }
+  await next(boxed([ready(1), ready(2)], unasked), 'none for the first list of an updated Foreman', 0)
+  await next(boxed([ready(1), ready(2), ready(3)]), 'none for what was open when GitHub is first asked', 0)
+  await next(boxed([ready(1), ready(2), ready(3), ready(4)]), 'one for a new one', 1)
+  await next(Object.assign(boxed([], { problem: 'unreadable' }), { problem: 'unreadable' }), 'none while the state cannot be read', 0)
+  await next(boxed([ready(1), ready(2), ready(3), ready(4)]), 'nor when it can again', 0)
+  await next(boxed([ready(1, true), ready(2), ready(3), ready(4)]), 'none for one put off', 0)
+  const card = { number: 7, repo: 'acme/app', title: 't', head: 'd'.repeat(40), base: 'main', method: 'squash', ci: '', closes: [], notes: [], unreviewed: '' }
+  const asks = { commands: [{ id: 'abcdef012355', command: '/foreman merge 7', sessions: [], state: 'confirm', elapsed: 1, headline: '', read: false, card }] }
+  await next(boxed([ready(2), ready(3), ready(4), placedAs(item(7), 'yours', 'question')], { top: asks }), 'a question and its change are one thing', 1)
+  const at = (n, head, later) => Object.assign(ready(n, later), { head: head.repeat(40) })
+  await next(boxed([ready(1), ready(2), at(8, 'b')]), 'none for one put back, one for the new one', 1)
+  await next(boxed([ready(1), ready(2), at(8, 'b', true)]), 'none when the new one is put off', 0)
+  await next(boxed([ready(1), ready(2), at(8, 'b')]), 'nor when it is put back', 0)
+  await next(boxed([ready(1), ready(2), at(8, 'b', true)]), 'put off again', 0)
+  await next(boxed([ready(1), ready(2), at(8, 'c')]), 'one when it comes back with another commit', 1)
+  await next(boxed([ready(1), ready(2), at(8, 'c'), at(9, 'a', true)]), 'none for one first seen already put off', 0)
+  await next(boxed([ready(1), ready(2), at(8, 'c'), at(9, 'a')]), 'nor when that one is put back', 0)
+  const over = { commands: [Object.assign({}, asks.commands[0], { id: 'abcdef012356', card: Object.assign({}, card, { number: 10 }) })] }
+  await next(boxed([ready(1), ready(2), at(8, 'c'), placedAs(item(10), 'history', 'merged')], { top: over }), 'none for a question about a merged change', 0)
+  env.dispose()
+}
+
+// Foreman's own answers, made by its Python in this same run (answers.json): the panel reads them as they are.
+async function readsForemansOwnAnswers() {
+  reset()
+  S.preview.noticed.length = 0
+  const steps = JSON.parse(fs.readFileSync(path.join(outDir, 'answers.json'), 'utf8'))
+  let step = steps[0]
+  const chat = 'local-abc'
+  host.state.focusedSessionId.set(chat)
+  S.preview.where = () => step.where
+  S.preview.read = p => { if (!step[p.what]) throw new Error('not in this answer'); return step[p.what] }
+  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(step.pipeline))))
+  m.env.ctx.storage.set('notices', true)
+  const strip = w.document.createElement('div')
+  const badge = w.document.createElement('div')
+  w.document.body.append(strip, badge)
+  const roots = [createRoot(strip), createRoot(badge)]
+  roots[0].render(M.react.createElement(S.ComposerSession.Provider, { value: { sessionId: chat, storedSessionId: chat } }, m.env.contributions.find(c => c.area === 'composer.top').render()))
+  roots[1].render(M.react.createElement(m.env.contributions.find(c => c.area === 'sessionRow.trailing').data.render, { sessionId: chat }))
+  const go = async n => { step = steps[n]; S.preview.noticed.length = 0; m.env.emit('plugin.foreman.pipeline.updated'); await sleep(200) }
+  await go(0)
+  const box = () => step.pipeline.inbox
+  const same = name => check(`answers: one number, ${name}`, m.paneEl.querySelector('.fm-first-line').textContent === box().sentence && m.chipEl.textContent.includes(`${box().total} waiting for you`) &&
+    (m.paneEl.querySelector('.fm-tab-n') || {}).textContent === String(box().total) && step.waiting.total === box().total, `${box().total}|${m.chipEl.textContent}|${m.text().slice(0, 200)}`)
+  same('at first')
+  check('answers: the first list', box().total === 3 && m.buttons('Not now').length === 2 && m.buttons('Allow for').length === 1 && m.buttons('Put off (1)').length === 1 && m.buttons('History (1)').length === 1 &&
+    m.buttons('Other repositories · 1').length === 1 && m.text().includes('CI passing'), m.text())
+  check('answers: the chat list says what its repository has, and nothing of a merge that is over', badge.textContent === String(step.where.waiting) && step.where.waiting === 2, `${badge.textContent}|${step.where.waiting}`)
+  const card = [...m.paneEl.querySelectorAll('.fm-card')].find(c => c.textContent.includes('Change 7'))
+  ;[...card.querySelectorAll('button')].find(b => b.textContent === 'Not now').click()
+  await sleep(50)
+  const did = JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  check('answers: not now, of its row', did.action === 'later' && did.number === 7 && did.head === step.pipeline.items.find(i => i.target.number === 7).head, JSON.stringify(did))
+  await go(1)
+  same('put off')
+  check('answers: put off', box().total === 2 && m.buttons('Put off (2)').length === 1 && S.preview.noticed.length === 0, m.text())
+  await go(2)
+  same('put back')
+  check('answers: put back is not news', box().total === 3 && S.preview.noticed.length === 0, JSON.stringify(S.preview.noticed))
+  await go(3)
+  same('with another commit')
+  check('answers: another commit is', S.preview.noticed.length === 1, JSON.stringify(S.preview.noticed))
+  roots.forEach(r => r.unmount())
+  strip.remove(); badge.remove()
+  host.state.focusedSessionId.set('chat-1')
+  delete S.preview.where
+  delete S.preview.read
+  m.unmount()
+}
+
 ;(async () => {
-  for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk,navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
+  for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk, drawsWhatForemanDecides, saysThatNothingWaits, asksGitHubOnlyWhenLookedAt, noticesOnlyWhatIsNew, readsForemansOwnAnswers, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
     chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()

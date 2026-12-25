@@ -108,13 +108,24 @@ def _tools() -> list:
     ]
 
 
-def waiting() -> int:
-    """How many changes and marked findings wait for the person: two small local files."""
-    from foreman import grants, pipeline, read
-    return sum(1 for i in pipeline.snapshot()["items"] if i.get("stage") in read.WAITS) + len(grants.pending())
+def _inbox() -> dict:
+    """Local files only, counted as every other view of Foreman counts them."""
+    from foreman import panel_api, where
+    return panel_api.count_up(where.seen())
 
 
-def status_line(state: dict, count: int) -> dict:
+def waiting() -> Optional[int]:
+    box = _inbox()
+    return None if box["problem"] else box["total"]
+
+
+def news() -> Optional[tuple]:
+    """(what a notice compares, how many wait in all), or None when that is not known."""
+    box = _inbox()
+    return None if box["problem"] else (box["news"], box["total"])
+
+
+def status_line(state: dict, count: int, certain: bool = True, problem: Optional[str] = None) -> dict:
     """Codex's footer: a provider replaces the whole line, so the model and the folder stay in it."""
     def text(value, color=None):
         return {"type": "text", "props": {"color": color} if color else {}, "children": [value]}
@@ -124,8 +135,9 @@ def status_line(state: dict, count: int) -> dict:
     parts = [text(str(model.get("display_name") or "Codex"), "status-model")]
     if isinstance(cwd, str) and cwd:
         parts.append(text(os.path.basename(cwd.rstrip("/\\")) or cwd))
-    if count:
-        parts.append({"type": "badge", "props": {"color": "warning"}, "children": ["Foreman: %d waiting for you" % count]})
+    if problem or count or not certain:
+        label = "inbox unavailable" if problem else "%d waiting for you" % count if count else "inbox incomplete"
+        parts.append({"type": "badge", "props": {"color": "warning"}, "children": ["Foreman: " + label]})
     return {"type": "row", "props": {"gap": 2, "rowGap": 0, "wrap": "wrap"}, "children": parts}
 
 
@@ -268,7 +280,8 @@ class Server:
             return {"resourceTemplates": []}
         if method == "resources/read" and params.get("uri") == STATUS_URI:
             state = (params.get("_meta") or {}).get("com.openai/codex-statusline-state")
-            tree = status_line(state if isinstance(state, dict) else {}, waiting())
+            box = _inbox()
+            tree = status_line(state if isinstance(state, dict) else {}, box["total"], box["certain"], box["problem"])
             return {"contents": [{"uri": STATUS_URI, "mimeType": "application/json", "text": json.dumps(tree)}]}
         raise KeyError(method)
 

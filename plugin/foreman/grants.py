@@ -43,27 +43,36 @@ LOCK_SECONDS = 2.0
 
 
 @contextmanager
+def held(path: str, what: str, seconds: Optional[float] = None) -> Iterator[bool]:
+    """The file ``path`` locked among the processes, for one that reads a store, changes it and writes it whole. Gives
+    False when another one kept it for ``seconds`` (``LOCK_SECONDS``): the caller says whether it goes on without it.
+    Where a file cannot be locked at all, waiting would never end that: it goes on."""
+    fh, mine = None, True
+    try:
+        fh = open(path, "a+b")
+        limit = time.monotonic() + (LOCK_SECONDS if seconds is None else seconds)
+        while not _try_lock(fh):
+            if time.monotonic() >= limit:
+                logger.warning("foreman: the lock of %s did not come", what)
+                mine = False
+                break
+            time.sleep(0.01)
+    except OSError:
+        logger.warning("foreman: cannot lock %s; going on without it", what, exc_info=True)
+    try:
+        yield mine
+    finally:
+        if fh is not None:
+            fh.close()  # and with it, the lock
+
+
+@contextmanager
 def _writing() -> Iterator[None]:
     """One writer at a time, in this process and among the others (each adapter's hook is its own): the store is read,
-    changed and written whole, so another's write in between would undo a person's no. Where a file cannot be locked,
-    or its lock does not come, it goes on without it: a person's answer is not lost for that."""
-    with _lock:
-        held = None
-        try:
-            held = open(store_path() + ".lock", "a+b")
-            limit = time.monotonic() + LOCK_SECONDS
-            while not _try_lock(held):
-                if time.monotonic() > limit:
-                    logger.warning("foreman: the approvals' lock did not come; going on without it")
-                    break
-                time.sleep(0.01)
-        except OSError:
-            logger.warning("foreman: cannot lock the approvals' file; going on without it", exc_info=True)
-        try:
-            yield
-        finally:
-            if held is not None:
-                held.close()  # and with it, the lock
+    changed and written whole, so another's write in between would undo a person's no. When the lock does not come it
+    goes on without it: a person's answer is not lost for that."""
+    with _lock, held(store_path() + ".lock", "the approvals"):
+        yield
 
 
 def _try_lock(fh) -> bool:
@@ -187,6 +196,32 @@ def is_granted(fingerprint: str, repo: str) -> bool:
     with _lock:
         grant = _load()["granted"].get(_key(fingerprint, repo))
     return bool(grant and grant.get("expires", 0) > time.time())
+
+
+def judged(findings: Iterable, repo: str) -> tuple:
+    """(what blocks, what waits for the person, when the first exception the rest leans on ends or None), all from one
+    reading of the store: between two of them the person may withdraw an exception."""
+    findings = list(findings)
+    keys = {f.fingerprint: _key(f.fingerprint, repo) for f in findings if f.allowed and f.fingerprint}
+    with _lock:
+        data = _load()
+    ends = {f: data["granted"][k]["expires"] for f, k in keys.items()
+            if k not in data["denied"] and data["granted"].get(k, {}).get("expires", 0) > time.time()}
+    blocking = [f for f in findings if not f.allowed or keys.get(f.fingerprint) in data["denied"]]
+    waiting = [f for f in findings if f.allowed and keys.get(f.fingerprint) not in data["denied"] and f.fingerprint not in ends]
+    return blocking, waiting, min(ends.values(), default=None)
+
+
+def first_end(fingerprints: Iterable, repo: str) -> tuple:
+    """(True, when the first of the exceptions of these findings ends, None without findings); (False, None) when one of
+    them is not allowed any more, so its end is not known."""
+    keys = [_key(f or "", repo) for f in fingerprints]
+    with _lock:
+        granted = _load()["granted"]
+    ends = [granted.get(k, {}).get("expires", 0) for k in keys]
+    if any(end <= time.time() for end in ends):
+        return False, None
+    return True, min(ends, default=None)
 
 
 def with_denials(findings: Iterable, repo: str) -> list:

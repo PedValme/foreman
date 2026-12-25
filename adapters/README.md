@@ -112,12 +112,23 @@ command prints the list and what to type. Seen on pi 1.5.0 in real sessions: wit
 requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight open pull requests) in a dialog, and
 `use` in its select dialog. Claude Code has it as a panel (below). In Codex it is a prompt, `foreman`.
 
+## What waits for you
+
+The number counts your decisions across repositories, even beyond the rows shown. It includes exceptions and ready open
+pull requests even when nobody asked you to merge. The first line says what Foreman could not check. Failing CI is a
+warning. It changes neither the count nor the gate. **Not now** takes a ready pull request out of the number until its
+commit or base changes. **Put back** restores it. Neither changes the pull request, the review or the gate.
+
+Opening or refreshing the panel and finishing a turn with it open ask GitHub through your own `gh`. With it closed,
+session start and the end of a turn read local files only. A pull request that was already ready when GitHub first
+answered for its repository counts, and no notice tells it as new.
+
 ## The panel, on pi and in OpenCode's TUI
 
 `/foreman` opens it: what waits for you in any repository, this branch's verdict, the open pull requests, and each change with
 its reasons, its review and what is missing before it can merge. The arrows choose, `enter` opens, and one letter does the rest
-(`m` merge, `r` reject, `a` allow, `n` do not allow, `v` review, `s` who reviews); the keys of the moment are always on it, and in
-OpenCode they can be clicked. No letter merges, posts or allows by itself: a merge, a rejection, an allow and a "no" are each asked
+(`m` merge, `r` reject, `l` Not now or Put back, `a` allow, `n` do not allow, `v` review, `s` who reviews); the keys of the moment are always on it, and in
+OpenCode they can be clicked. No letter merges, posts or allows by itself: these actions and `l` are each asked
 first in the harness's own dialog, which starts on "Cancel". On the reviewer's page `c` lists your own models (pi's: those
 it has a login for, or your short list; OpenCode's: those it offers you) to pick who reviews, with its effort or variant, and the
 other letters save the setting they name. A model that only an extension, a plugin or a project's settings bring is listed too, and
@@ -127,7 +138,7 @@ a merge's question comes after you went on to something else, a notice says so a
 
 The two share one panel (`shared/panel.ts`) and each draws it (`pi/panel.ts`, `opencode/panel.tsx`); every answer and every action
 is `foreman_hosts/panel.py`, as in Claude Code ([why](../docs/decisions/0016.md)). It reads your repository with git, and GitHub
-with your own `gh`, when a session starts, when the agent ends a turn and while you use it. If it cannot load, the commands
+with your own `gh` [while the panel is open](#what-waits-for-you). If it cannot load, the commands
 work as before.
 
 Seen on pi 1.11.0 and OpenCode 2.6.7 (and, opened only, OpenCode 2.3.2), in a terminal on macOS: with the demo repository's real
@@ -299,7 +310,7 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
 this branch's verdict, the open pull requests, and each change with its reasons, its review and what is missing before it
 can merge. Its buttons do what the typed commands do, by the same code: **merge** checks and reviews, then asks on a card;
 **reject** shows the comment it will post and takes your note; **allow** and **do not allow** decide one exception the
-agent asked for. In a git repository it opens by itself; close it and it stays closed until you type `/foreman`, with one
+agent asked for. **Not now** and **Put back** change [what waits for you](#what-waits-for-you). In a git repository it opens by itself; close it and it stays closed until you type `/foreman`, with one
 line above the prompt when something waits. `Notify me on this computer`, off by default, is in `/config`.
 
 It is a Claude Code mod (2.1.287 or later). Where mods are off there is no panel and no `/foreman`, and the gate and the

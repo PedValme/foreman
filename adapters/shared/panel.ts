@@ -9,7 +9,8 @@
  *
  * No import beyond types, so that every runtime loads it as it is (pi's, OpenCode's, and node's in the tests).
  */
-import type { Change, Question, Reason, Rejection, Repository, Station, Waiting } from "../claude-code/types/index.d.ts"
+import type { Change, Question, Reason, Rejection, Repository, Station } from "../claude-code/types/index.d.ts"
+import type { Inbox as Waiting, Row } from "../claude-code/panel/inbox.ts"
 
 export type Tone = "accent" | "dim" | "ok" | "warn" | "bad"
 export type Span = { text: string; tone?: Tone; bold?: boolean }
@@ -30,6 +31,7 @@ export type Host = {
   /** One of the person's own models, picked in the harness's dialog, as `/foreman reviewer` takes it (with its effort, where
    * there is one). Undefined when closed without picking, "" when the harness lists none that the command takes. */
   pickModel: () => Promise<string | undefined>
+  isOpen: () => boolean
   /** The panel is on screen and has the person's keys: only then may a dialog open over what they are doing. */
   isFront: () => boolean
   close: () => void
@@ -103,7 +105,7 @@ export function createPanel(host: Host) {
   const trouble: Record<string, string> = {} // why a view could not be read, by view: never over an action's answer
   const latest: Record<string, number> = {} // the last look at each view: an older one that lands later is dropped
 
-  let waited: number | undefined // how many things waited when the person was last told; unknown until the first look
+  let waited: number | undefined // how much news waited when the person was last told; unknown until the first look
   let touches = 0 // the person's keys in the panel: whether they went on to something else
 
   /** Where the person is, or undefined once the harness has left this session (pi's context then throws). */
@@ -154,16 +156,22 @@ export function createPanel(host: Host) {
     return problem === undefined ? answer : undefined
   }
 
-  const count = () => (waiting === null ? 0 : waiting.changes.length + waiting.allows.length)
+  const count = () => (waiting === null ? 0 : waiting.total ?? waiting.inbox?.total ?? (waiting.changes?.length ?? 0) + (waiting.allows?.length ?? 0))
 
-  /** How many more wait than when the person was last told; 0 for a look that failed or was dropped. */
-  async function lookWaiting(): Promise<number> {
-    const answer = await look("waiting")
+  /** How many more wait than when the person was last told, without what was already there when GitHub first answered; 0
+   * for a look that failed or was dropped. `fresh`: an earlier failure of GitHub's does not make it wait longer. */
+  async function lookWaiting(open = false, fresh = false): Promise<number> {
+    const answer = await look("waiting", open ? { look: true, ...(fresh ? { fresh } : {}) } : {})
     host.changed()
     if (!answer) return 0
     waiting = answer as unknown as Waiting
-    const more = waited === undefined ? 0 : Math.max(0, count() - waited)
-    waited = count()
+    if (waiting.problem || waiting.inbox?.problem) {
+      host.changed()
+      return 0
+    }
+    const news = waiting.news ?? waiting.inbox?.news ?? count()
+    const more = waited === undefined ? 0 : Math.max(0, news - waited)
+    waited = news
     host.changed()
     return more
   }
@@ -174,9 +182,15 @@ export function createPanel(host: Host) {
     host.changed()
   }
 
-  /** Reads what is always on screen again. Never rejects; answers as `lookWaiting`. */
+  /** Refreshes the open panel. Never rejects; answers as `lookWaiting`. */
   async function refresh(fresh = false): Promise<number> {
-    return (await Promise.all([lookWaiting(), lookRepository(fresh)]))[0]
+    return (await Promise.all([lookWaiting(true, fresh), lookRepository(fresh)]))[0]
+  }
+
+  function sync(fresh = false): Promise<number> {
+    if (host.isOpen()) return refresh(fresh)
+    repository = null // nobody reads it again while the panel is closed: its verdict would be an old one
+    return lookWaiting()
   }
 
   function go(to: Screen) {
@@ -237,7 +251,7 @@ export function createPanel(host: Host) {
     if (screen === from) go(HOME) // not from another screen, where the person may be writing a note
     if (!host.isFront()) tell(isBad ? `${label}: ${text}` : text, isBad)
     host.changed()
-    void refresh(true)
+    void sync(true)
   }
 
   async function dialog<T>(open: () => Promise<T>): Promise<T | undefined> {
@@ -338,6 +352,21 @@ export function createPanel(host: Host) {
     })), ...more(list.length)]
   }
 
+  function decision(c: Row, back: boolean): Action[] {
+    const { number, head } = c
+    const repo = c.path || c.slug
+    if (job !== null || number === null || !repo || !head || c.why !== "ready") return []
+    const label = back ? "Put back" : "Not now"
+    const question = back ? "Put this pull request back on your list?" : "Put this off until the pull request changes?"
+    return [{ key: "l", label, run: go_(() => act(`${label} #${number}`, `${question}\n${repo} #${number} (${head})`, label,
+      { action: back ? "now" : "later", number, repo, head })) }]
+  }
+
+  const factsOf = (c: Row): Span[] => [
+    ...(c.why ? [span(` · ${c.why}`)] : []),
+    ...(c.ci ? [span(` · ${c.ci}`, /fail/i.test(c.ci) ? "warn" : "dim")] : []),
+  ]
+
   function home(): Omit<View, "selected"> {
     const isFree = job === null
     const prs = repository?.prs ?? []
@@ -349,18 +378,19 @@ export function createPanel(host: Host) {
     }
     const head: Block = { heading: { title: "WAITING FOR YOU", ...(waiting === null ? {} : { count: count() }) }, lines: [], actions: [] }
     if (waiting === null || trouble.waiting) head.lines.push(unread("waiting", "Reading…"))
-    else if (count() === 0) head.lines.push(line("Nothing waits for you.", "dim"))
+    const sentence = waiting?.problem || waiting?.sentence || waiting?.inbox?.sentence || waiting?.inbox?.problem
+    if (!sentence && waiting && !trouble.waiting && count() === 0) head.lines.push(line("Nothing waits for you.", "dim"))
     blocks.push(head)
     for (const c of (waiting?.changes ?? []).slice(0, SHOWN)) {
       const pr = c.path === repository?.path ? prs.find((p) => p.number === c.number) : undefined
       const open = { repo: c.path, ...(c.number === null ? { branch: c.branch } : { number: c.number }) }
       blocks.push({
         id: `change:${c.path}#${c.number ?? c.branch}`,
-        lines: [[span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`)],
+        lines: [[span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`), ...factsOf(c)],
           ...(pr?.line ? stations(pr.line.stages, pr.line.stale === true) : []),
           line(`${c.current ? "" : `${c.repository} · `}${c.line}`, "dim")],
         actions: [{ key: "enter", label: "open", run: go_(() => openChange(open)) },
-          ...(isFree && c.number !== null ? [mergeAction(c.number, c.path), rejectAction(c.number, c.path)] : [])],
+          ...(isFree && c.number !== null ? [mergeAction(c.number, c.path), rejectAction(c.number, c.path)] : []), ...decision(c, false)],
       })
     }
     for (const a of (waiting?.allows ?? []).slice(0, SHOWN)) {
@@ -376,8 +406,16 @@ export function createPanel(host: Host) {
           { key: "n", label: "do not allow", run: decide("deny", "Say no to this exception?", "Do not allow", `Not allow ${a.id}`) }] : [],
       })
     }
-    blocks.push(...more(Math.max(waiting?.changes.length ?? 0, waiting?.allows.length ?? 0)))
-    const mine = new Set((waiting?.changes ?? []).map((c) => `${c.path}#${c.number}`))
+    const shown = Math.min(SHOWN, waiting?.changes?.length ?? 0) + Math.min(SHOWN, waiting?.allows?.length ?? 0)
+    if (count() > shown) blocks.push({ lines: [line(`and ${count() - shown} more`, "dim")], actions: [] })
+    const later = waiting?.put_off ?? []
+    if (later.length) blocks.push({ heading: { title: "PUT OFF" }, lines: [], actions: [] })
+    for (const c of later.slice(0, SHOWN)) {
+      blocks.push({ id: `later:${c.path}#${c.number}`,
+        lines: [[span(`${c.repository} #${c.number} ${c.title}`), ...factsOf(c)]], actions: decision(c, true) })
+    }
+    blocks.push(...more(later.length))
+    const mine = new Set([...(waiting?.changes ?? []), ...later].map((c) => `${c.path}#${c.number}`))
     const path = repository?.path ?? ""
     const others = prs.filter((p) => !mine.has(`${path}#${p.number}`))
     if (others.length) blocks.push({ heading: { title: "OTHER PULL REQUESTS", count: others.length }, lines: [], actions: [] })
@@ -387,9 +425,12 @@ export function createPanel(host: Host) {
     }
     blocks.push(...more(others.length))
     if (repository?.github) blocks.push({ lines: [line(`GitHub: ${repository.github}`, "dim")], actions: [] })
+    const intro: Line[] = []
+    if (sentence && !trouble.waiting) intro.push(line(sentence, waiting?.inbox?.certain === false ? "warn" : undefined, true))
+    if (repository || trouble.repository || !sentence) intro.push(where_())
     return {
       title: "Foreman",
-      lines: [where_(), ...news()],
+      lines: [...intro, ...news()],
       blocks,
       actions: [
         ...(said !== null ? [{ key: "o", label: "ok", run: () => { said = null; host.changed() } }] : []),
@@ -403,10 +444,13 @@ export function createPanel(host: Host) {
 
   /** The repository and its branch, or why there is none. */
   function where_(): Line {
-    if (repository === null) return unread("repository", "Reading the repository…")
+    if (repository === null) return unread("repository", waiting ? (waiting.sentence ?? waiting.inbox?.sentence ?? "") : "Reading the repository…")
     if (repository.problem !== null) return line(repository.problem, "dim")
     return [span(repository.slug || repository.name, undefined, true), span(` · ${repository.branch.name} · ${repository.branch.verdict ?? repository.branch.problem ?? ""}`, "dim")]
   }
+
+  /** For what is on screen without the panel: there a verdict is never read again, so what waits is said instead. */
+  const where = (): Line => (host.isOpen() ? where_() : unread("waiting", waiting?.sentence ?? waiting?.inbox?.sentence ?? ""))
 
   const back: Action = { key: "escape", label: "back", run: () => go(HOME) }
 
@@ -536,16 +580,19 @@ export function createPanel(host: Host) {
   /** What waits, one line each, for the part of the screen that is always there. */
   function brief(most: number): Line[] {
     const all: Line[] = [
-      ...(waiting?.changes ?? []).map((c): Line => [span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`), span(` · ${c.current ? "" : `${c.repository} · `}${c.line}`, "dim")]),
+      ...(waiting?.changes ?? []).map((c): Line => [span("● ", "warn"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(` ${c.title}`), ...factsOf(c), span(` · ${c.current ? "" : `${c.repository} · `}${c.line}`, "dim")]),
       ...(waiting?.allows ?? []).map((a): Line => [span("● ", "warn"), span(place(a.file, a.line)), span(` · ${a.current ? "" : `${a.repository} · `}the agent asks for an exception`, "dim")]),
     ]
-    return all.length > most ? [...all.slice(0, most), line(`and ${all.length - most} more`, "dim")] : all
+    const shown = all.slice(0, most)
+    return count() > shown.length ? [...shown, line(`and ${count() - shown.length} more`, "dim")] : shown
   }
 
   /** The line that says what waits or what is running; "" when there is neither. */
   function status(): string {
     if (job !== null) return `Foreman: ${job.label} ${seconds()}s`
     if (pending !== null) return "Foreman: needs your answer"
+    if (trouble.waiting || waiting?.problem || waiting?.inbox?.problem) return "Foreman: inbox unavailable"
+    if (count() === 0 && waiting?.inbox?.certain === false) return "Foreman: inbox incomplete"
     return count() === 0 ? "" : `Foreman: ${count()} waiting for you`
   }
 
@@ -556,5 +603,5 @@ export function createPanel(host: Host) {
     clearInterval(tick)
   }
 
-  return { view, press, move, select, refresh, lookWaiting, during, count, arrived, brief, status, stop, where: where_, moved, home: () => go(HOME) }
+  return { view, press, move, select, refresh, sync, lookWaiting, during, count, arrived, brief, status, stop, where, moved, home: () => go(HOME) }
 }

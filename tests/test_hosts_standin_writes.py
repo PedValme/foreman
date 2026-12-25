@@ -9,7 +9,7 @@ import unittest
 
 import test_board as tb  # the board's own fixtures: a fake gh, a pull request as gh describes it
 
-from foreman import board, gate, review
+from foreman import board, gate, pipeline, review
 from foreman_hosts import core, neutral, opencode, pi, standin
 
 # Words that are Hermes's. Its "second model" is one: here the reviewer may be the model that wrote the code.
@@ -148,6 +148,8 @@ class Merge(WritesCase):
             self.assertIn("cancelled; PR #7 was not merged", done["reply"])
             self.assertEqual((len(self.sessions), len(self.gh.calls)), (started, asked))
             self.assertEqual(self.ask("pipeline 7")["reply"].count("You cancelled the merge"), 1 if value else 2)
+            card = next(i for i in pipeline.snapshot()["items"] if i["target"].get("number") == 7)
+            self.assertNotEqual(card["stage"], "awaiting_owner")  # a question that was answered waits for nobody
         self.assertEqual(self.gh.writes(), [])
 
     def test_an_answer_to_the_question_about_another_commit_is_asked_again(self):

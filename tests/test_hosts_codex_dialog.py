@@ -72,6 +72,47 @@ def picks(value):
     return lambda form: {"action": "accept", "content": {codex_dialog.FIELD: value}}
 
 
+class Inbox(GitRepoCase):
+    def test_later_is_confirmed_for_the_head_shown_or_refused(self):
+        h = codex.host({})
+        row = {"number": 6, "current": True, "path": self.root, "head": "a" * 40, "why": "ready"}
+        for args, key, action in (("6", "changes", "later"), ("#6 --undo", "put_off", "now")):
+            prompt = "foreman later " + args
+            with mock.patch.object(codex_dialog, "is_there", return_value=False):
+                self.assertIn("needs your confirmation", codex.person_reply(h, prompt, self.root, SESSION))
+            self.assertIn("user's decision", core.pre_shell(h, 'codex "' + prompt + '"', self.root)["message"])
+            with mock.patch.object(codex_dialog, "is_there", return_value=True), \
+                    mock.patch.object(codex_dialog, "ask", side_effect=["no", "yes"]) as dialog, \
+                    mock.patch.object(panel, "answer", side_effect=[{key: [row]}, {key: [row]}, {"reply": "done"}]) as ask:
+                self.assertEqual(codex.person_reply(h, prompt, self.root, SESSION), codex.NOT_CONFIRMED)
+                self.assertIn(row["head"], dialog.call_args.args[1])
+                self.assertEqual(ask.call_count, 1)
+                self.assertEqual(codex.person_reply(h, prompt, self.root, SESSION), "done")
+                self.assertEqual(ask.call_args.args[1], dict(event="act", action=action, cwd=self.root, session=SESSION,
+                                                            number=6, repo=self.root, head=row["head"]))
+
+    def test_an_unreadable_store_cannot_start_a_notice_or_look_empty(self):
+        from foreman import pipeline
+        with open(pipeline._path(pipeline.PIPELINE_FILE), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        self.assertIsNone(codex_dialog.waiting())
+        box = codex_dialog._inbox()
+        self.assertIn("inbox incomplete", str(codex_dialog.status_line({}, box["total"], box["certain"])))
+        self.assertIsNone(codex_dialog.news())
+        with mock.patch.object(codex_dialog, "_inbox", return_value=dict(box, total=2)):  # approvals that can be read
+            server = codex_dialog.Server(None, None)
+            self.addCleanup(server.listening.close)
+            [shown] = server.respond("resources/read", {"uri": codex_dialog.STATUS_URI})["contents"]
+        self.assertIn("inbox unavailable", shown["text"])
+        self.assertNotIn("2 waiting", shown["text"])
+
+    def test_waiting_uses_whole_change_evidence_and_ignores_history_and_put_off(self):
+        from test_inbox import ready, card, A
+        items = [ready(1), ready(2), ready(3, later={"head": A}), card(4, stage="ready"), card(5, stage="merged")]
+        with mock.patch("foreman.pipeline.state", return_value=({"items": items}, None)):
+            self.assertEqual(codex_dialog.waiting(), 2)
+
+
 class Dialog(GitRepoCase):
     def setUp(self):
         super().setUp()

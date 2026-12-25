@@ -38,6 +38,32 @@ class SharedPanel(tui.Writes):
         self.assertTrue(out["attended"])
         return out
 
+    def test_the_inbox_counts_past_the_cut_and_only_an_open_panel_looks(self):
+        out = self.panel("inbox", real=False)
+        self.assertEqual((out["baseline"], out["increase"]), (0, 1))
+        self.assertEqual([(r["what"], r.get("look")) for r in out["local"]], [("waiting", None)])
+        self.assertEqual([(r["what"], r.get("look")) for r in out["open"]], [("waiting", True), ("repository", None)])
+        self.assertEqual(out["home"]["lines"][0], "Decisions: 18")
+        self.assertEqual(out["home"]["blocks"][0]["heading"]["count"], 18)
+        self.assertEqual(out["status"], "Foreman: 18 waiting for you")
+        self.assertEqual(out["brief"][-1], "and 17 more")
+        row = out["home"]["blocks"][1]
+        self.assertIn("ready · CI failing", row["lines"][0])
+        self.assertIn("m", row["keys"])
+        self.assertEqual(out["cancelled"], 0)
+        self.assertEqual([d[1] for d in out["dialogs"]], [["cancel", "yes"]] * 3)
+        self.assertEqual([(r["action"], r["number"], r["repo"], r["head"]) for r in out["actions"]],
+                         [(a, 3, "/r", "a" * 40) for a in ("later", "now")])
+        self.assertEqual(out["uncertain"], ["Not checked", "Foreman: inbox incomplete"])
+
+    def test_what_was_already_there_is_no_news_and_a_closed_panel_shows_no_verdict(self):
+        out = self.panel("news", real=False)
+        self.assertEqual(out["told"], [0, 0, 1, 5])
+        self.assertEqual(out["status"], "Foreman: 3 waiting for you")
+        self.assertEqual(out["fresh"], [[True, None], [True, True]])
+        self.assertIn("CLEAN", out["inside"][0])
+        self.assertEqual(out["outside"], ["6 things"] * 2)
+
     def test_a_merge_is_confirmed_in_the_dialog_and_merges_the_commit_reviewed(self):
         out = self.panel("merge", FAKE_PR="clean")
         self.assertIn("OTHER PULL REQUESTS", [b["heading"]["title"] for b in out["home"]["blocks"] if b.get("heading")])
@@ -87,7 +113,8 @@ class SharedPanel(tui.Writes):
         self.assertEqual(out["stillWaits"], 1)
         self.assertEqual([d[1] for d in out["dialogs"]], [["cancel", "yes"]] * 2)
         self.assertIn("tests/test_cart.py", out["dialogs"][0][0])
-        self.assertIn("Nothing waits for you.", out["after"]["blocks"][0]["lines"])
+        self.assertEqual(out["after"]["blocks"][0]["heading"]["count"], 0)
+        self.assertRegex(" ".join(out["after"]["lines"] + out["after"]["blocks"][0]["lines"]), r"Nothing (needs you|waits for you\.)")
 
     def test_answers_that_cross_and_keys_pressed_twice(self):
         out = self.panel("races", real=False)
@@ -161,6 +188,16 @@ class Route(base.OpenCodeCase):
             for attended in ({}, {"attended": "true"}, {"attended": 1}):
                 self.assertIn("nobody is attending", self.answer(dialect, event="act", action="allow", id="abcd1234", path=self.root, **attended)["refused"])
             self.assertIn("refused", self.answer(dialect, event="act", action="merge", attended=True))
+
+    def test_only_the_person_can_put_off_or_restore_a_pull_request(self):
+        for dialect in (pi, opencode):
+            for action in ("later", "now"):
+                self.assertIn("nobody is attending", self.answer(dialect, event="act", action=action, attended=False)["refused"])
+            for args in ("later 3", "later 3 --undo"):
+                self.assertIn("nobody is attending", self.answer(dialect, event="command", args=args)["reply"])
+                command = '%s "/foreman %s"' % (dialect.host({}).cli[0], args)
+                for event in ("shell", "scheduled"):
+                    self.assertEqual(self.answer(dialect, event=event, command=command)["action"], "block")
 
     def test_the_agents_check_is_of_the_folder_it_names_or_of_none(self):
         self.write("tests/test_cart.py", base.SKIPPED)

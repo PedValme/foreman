@@ -48,8 +48,12 @@ That block also holds under `--yolo`: the gate is a plugin hook, not an approval
 write -> gate -> second-model review -> bounce back to the agent -> you approve -> merge
 ```
 
-`/foreman` shows one line per change; `/foreman pipeline <pr|branch>` shows its stages and last events. From a real
-session:
+`/foreman` starts with how many things wait for you, in all your repositories, and what it could not check; then the changes under way
+here, one line each. What is merged, closed or gone is counted in one line, and `/foreman pipeline all` lists it. An open pull
+request counts as waiting for you once Foreman has read its whole change at its present commit and nothing stops it, whichever
+tool opened it and whether or not anyone asked: its branch has to be in your clone, and it may not come from a fork. Failing CI
+is shown and does not take it off the list. `/foreman later <pr>` does, until the pull request changes.
+`/foreman pipeline <pr|branch>` shows one change's stages and last events. From a real session:
 
 ```
 gate ok > review FAIL (2 blocking) > owner - > merge refused
@@ -199,12 +203,13 @@ which only you can type.
 
 | Command | What it does |
 |---|---|
-| `/foreman` | the board: branch against base, open pull requests and the issues they close, issues no PR closes, one pipeline line per change |
+| `/foreman` | the board: how many things wait for you, branch against base, open pull requests and the issues they close, issues no PR closes, one line per change under way |
 | `/foreman use [path\|n]` | pin the repository for this session (no argument: pick from recent and nearby ones) |
 | `/foreman prs`, `/foreman issues` | focused views of open pull requests or issues |
 | `/foreman status [path]` | the verdict for the current repository, each reason as `[rule] file:line` with its fix |
 | `/foreman verdict [pr\|branch]` | the verdict for a pull request or branch, and whether GitHub can merge it now |
-| `/foreman pipeline [pr\|branch]` | a change's stages: gate, review, bounces, owner, merge |
+| `/foreman pipeline [pr\|branch\|all]` | the changes under way, or one change's stages: gate, review, bounces, owner, merge; `all` lists the finished ones too |
+| `/foreman later <pr> [--undo]` | not now: the pull request stops counting as waiting for you until it changes; it touches neither the pull request nor the gate |
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
 | `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
@@ -213,7 +218,7 @@ which only you can type.
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
 
-`verdict`, `review`, `pipeline`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
+`verdict`, `review`, `pipeline`, `later`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
 repositories you already used with Foreman (or, by its whole path, one with a change on its pipeline). The agent gets the same verdict as JSON from the `foreman_check` tool.
 
 | Verdict | Meaning | Merge |
@@ -562,7 +567,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
+  finding summaries, what GitHub last said of it and which ones you put off; when each repository last answered; at most
+  200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
   as typed, with their output; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
@@ -572,7 +578,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, or the repository or
   change the pane is showing** (read again about once a minute while it is on screen), with its own login, in the repository's
   directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
-  `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). Foreman never reads
+  `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). And when you type
+  `/foreman` or `/foreman pipeline`, or the pane shows what waits for you, `gh api graphql`: one read-only request per
+  repository, at most ten at once and once a minute for each (less often after a failure), for the state, the commit, the base, the
+  title and the checks of its open pull requests and of the changes Foreman follows. The repositories are those of the changes
+  on the line, the ones you used last and the ones inside the chat's folder. Never from a hook and never on a timer. Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed
   `--yes`; `--delete-branch` also deletes the pull request's branch on GitHub; your local branches and worktrees stay as
@@ -593,18 +603,19 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
-  Neither of these calls the network. `plugin.foreman.read`, read-only too, answers what the pane asks about: your
+  Neither of these calls the network. `plugin.foreman.read` answers what the pane asks about: your
   repositories, one repository, one change, the comment a rejection would post, what waits for you, and Foreman's
   settings as they count now (with who would review, and the destination and the last notice as `/foreman notify` shows
   them). For a repository,
   a change or a rejection it runs your own `gh` (its open pull requests and issues, or one pull request), about once a
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
-  and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
-  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
+  and keeps its answers in memory only. It writes one thing: when the pane asks what waits for you, what GitHub said of your
+  changes, and what Foreman found reading their commits in your clone, are saved in `pipeline.json`. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
+  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, "not now" and back for the commit that was shown, choose a
   repository) exactly as its command does. The settings page uses it for three settings and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **Keeps in Desktop's own storage for the plugin** (`ctx.storage`, on that computer): the view you left open, whether
-  "Done" is unfolded, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
+  "History" and "Put off" are open, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
   that the pane came forward once, and for up to 200 chats which repository Foreman acts on there (its path and name, and
   the ids of its changes, which carry the repository's name and the pull request's number or the branch), for the number in the chat list.
 - **Posts in the chat a command was sent from** (`ctx.post_message`): in Hermes Mobile, that a command is working, and
@@ -612,7 +623,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Threads inside Hermes, and no process of its own that stays**: `git`, `gh` and `hermes send` end with the call that
   ran them. One thread per command sent from Desktop, until it ends, with another that writes in its record every 5
   seconds that it is alive; at most 12 at a time for what the pane reads; one each time the interface asks which
-  repository a chat is on; three for the board's `gh` reads; a 3-second timer for a command in Hermes Mobile; and one per
+  repository a chat is on; three for the board's `gh` reads, and up to ten for the moment that GitHub is asked how your
+  changes stand; a 3-second timer for a command in Hermes Mobile; and one per
   remembered folder that asks whether it answers, left behind when a network share does not. None runs on a schedule:
   what repeats is the panel's polling, while it is on.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
@@ -831,6 +843,10 @@ The detail, version by version:
 
 ## What changed since 0.2.3
 
+- **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
+  was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
+  whichever tool opened them; the panel, the chat list and `/foreman` say the same number, and what could not be checked is
+  said beside it. What is finished is folded away. `/foreman later <pr>` takes one off the list until it changes.
 - **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
   `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file
   that was not read makes the verdict `INCOMPLETE`. A large binary file is left out, as before.

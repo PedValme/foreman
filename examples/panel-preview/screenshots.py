@@ -32,7 +32,7 @@ SHOTS = [
     ("03-story-3-fixed-review-light", "s=3&step=3&theme=light&w=400", 1000, 700),
     ("03-story-4-waiting-owner-light", "s=3&step=4&theme=light&w=400", 1000, 700),
     ("03-story-4-waiting-owner-dark", "s=3&step=4&theme=dark&w=400", 1000, 700),
-    ("03-story-5-merged-light", "s=3&step=5&theme=light&w=400", 1000, 700),
+    ("03-story-5-merged-light", "s=3&step=5&theme=light&w=400&open=1", 1000, 700),
     ("04-several-light", "s=4&theme=light&w=400", 1000, 1150),
     ("04-several-dark", "s=4&theme=dark&w=400&open=1", 1000, 1350),
     ("04-several-360-dark", "s=4&theme=dark&w=360", 900, 1150),
@@ -62,11 +62,13 @@ SHOTS = [
     ("14-full-width-light", "s=11&theme=light&w=full&click=Full%20width|Repository|Clean%20up", 1280, 900),
     ("13-settings-light", "s=11&theme=light&w=900&click=Settings", 1000, 800),
     ("13-first-use-light", "s=1&theme=light&w=380", 1000, 700),
+    ("15-nothing-waits-light", "s=12&step=0&theme=light&w=380", 1000, 500),
+    ("15-not-known-dark", "s=12&step=1&theme=dark&w=380", 1000, 900),
     ("12-menu-light", "s=11&theme=light&w=380&click=Another", 1000, 700),
     # Mid-animation: the snapshot changes at 1.5 s and the shot is taken about 0.3 s later.
     ("06-motion-bounce-midway-light", "s=3&step=1&go=2&delay=1500&theme=light&w=400", 1000, 700, 1850),
     ("06-motion-to-owner-midway-dark", "s=3&step=3&go=4&delay=1500&theme=dark&w=400", 1000, 700, 1800),
-    ("06-motion-merged-midway-light", "s=3&step=4&go=5&delay=1500&theme=light&w=400", 1000, 700, 1800),
+    ("06-motion-merged-midway-light", "s=3&step=4&go=5&delay=1500&theme=light&w=400&open=1", 1000, 700, 1800),
     ("06-motion-bounce-reduced-light", "s=3&step=1&go=2&delay=1500&theme=light&w=400&motion=reduce", 1000, 700, 1850),
 ]
 

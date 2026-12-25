@@ -22,6 +22,7 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
   const panel = createPanel({
     ...hosted,
     // a dialog of OpenCode's takes the keys without taking the panel's focus: it changes the mode
+    isOpen: () => isOpen(),
     isFront: () => isFront && ctx.keymap.mode.current() === "base",
     close: () => leave?.(),
     notice: (message, isBad) => ctx.ui.toast.show({ title: "Foreman", message, variant: isBad ? "error" : "info" }),
@@ -120,7 +121,7 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
     const route = ctx.ui.router.current()
     return route?.type === "session" ? route.sessionID : undefined
   }
-  const isOpen = () => ctx.ui.panel.current()?.name === NAME
+  const isOpen = () => leave !== undefined || ctx.ui.panel.current()?.name === NAME
   function open() {
     panel.home()
     void panel.refresh(true)
@@ -171,7 +172,7 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
   })
 
   const look = () => {
-    void panel.refresh().then((more) => {
+    void panel.sync().then((more) => {
       if (more > 0) panel.arrived()
       if (more > 0 && !isOpen()) {
         ctx.ui.toast.show({ title: "Foreman", message: `${panel.count()} waiting for you. Open its panel with /foreman.`, variant: "info" })
@@ -187,5 +188,5 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
     panel.stop()
     for (const off of offs) off()
   }
-  return { open, during: panel.during, refresh: () => void panel.refresh(true), stop }
+  return { open, during: panel.during, refresh: () => void panel.sync(true), stop }
 }

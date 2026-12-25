@@ -115,11 +115,11 @@ def _schedules_a_decision(prompt) -> Optional[dict]:
     m = core._PERSON_COMMAND.match(prompt) if isinstance(prompt, str) else None
     words = (m.group(1) or "").split() if m else []
     name = words[0].lower() if words else ""
-    if name not in core.BOARD_WRITES and (len(words) < 2 or name not in ("allow", "reviewer")):
+    if name not in core.BOARD_WRITES and (len(words) < 2 or name not in ("allow", "reviewer", "later")):
         return None
     return {"action": core.BLOCK, "message": "Foreman blocked this call: `%s` is the user's decision, typed by them and "
                                              "never scheduled. Ask them instead."
-                                             % (("/foreman " if name in core.BOARD_WRITES else "/foreman:") + name)}
+                                             % (("/foreman " if name in core.BOARD_WRITES or name == "later" else "/foreman:") + name)}
 
 
 # A mod the agent writes for the session, which Claude Code loads when the turn ends, in auto mode without asking. One that

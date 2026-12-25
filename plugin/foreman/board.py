@@ -51,7 +51,7 @@ USE_HINT = "Pick a repository with `/foreman use` (or `/foreman use <path>`)."
 PR_FIELDS = "number,title,headRefName,isDraft,author,url,closingIssuesReferences,statusCheckRollup,mergeable,updatedAt,headRefOid"
 ISSUE_FIELDS = "number,title,url,labels,updatedAt"
 VIEW_FIELDS = ("number,title,url,state,isDraft,headRefName,headRefOid,baseRefName,baseRefOid,closingIssuesReferences,"
-               "statusCheckRollup,mergeable,commits,files")
+               "statusCheckRollup,mergeable,commits,files,isCrossRepository")
 
 # ─── Hermes context (bound in register) ──────────────────────────────────────
 
@@ -95,12 +95,13 @@ REPLIES: contextvars.ContextVar = contextvars.ContextVar("foreman_gh_replies", d
 
 class GhError(Exception):
     """``gh`` could not answer. ``missing`` is True when GitHub is not usable here at all (no gh, no login, no
-    GitHub remote), False for a failure of one call (a timeout, an unknown pull request)."""
+    GitHub remote), False for a failure of one call (a timeout, an unknown pull request). ``out`` is what gh printed
+    before it failed: a GraphQL answer with errors still has the part that GitHub could give (``reconcile``)."""
 
-    def __init__(self, reason: str, missing: bool = False):
+    def __init__(self, reason: str, missing: bool = False, out: str = ""):
         reason = detector.one_line(reason)  # gh's own words, quoted in Foreman's lines
         super().__init__(reason)
-        self.reason, self.missing = reason, missing
+        self.reason, self.missing, self.out = reason, missing, out
 
 
 def _default_runner(args: list, cwd: str, timeout: float) -> tuple:
@@ -152,7 +153,9 @@ def _ask_gh(args: list, cwd: str, timeout: float) -> str:
     except OSError as e:
         raise GhError("cannot run gh: %s" % e, missing=True)
     if rc != 0:
-        raise _classify(err or out, list(args))
+        failed = _classify(err or out, list(args))
+        failed.out = out
+        raise failed
     return out
 
 
@@ -885,6 +888,37 @@ def _base_rev(repo: Repo, base_name: str) -> tuple:
     return None, None
 
 
+def pr_base(repo: Repo, v: dict, base_oid: str) -> tuple:
+    """(revision, label) of the base of the pull request in ``v``: GitHub's own commit when the clone has it, else the
+    clone's branch of that name, noted in ``v``. (None, None) without either."""
+    if _OID.fullmatch(base_oid) and repo.try_git("cat-file", "-e", base_oid + "^{commit}") is not None:
+        return base_oid, v["base"]  # GitHub's base, exactly
+    base_rev, base_label = _base_rev(repo, v["base"])
+    if base_rev:
+        v["notes"].append("GitHub's latest `%s` is not in the local clone; the check command was read from "
+                          "the local `%s`, which may be older." % (v["base"], base_label))
+    return base_rev, base_label
+
+
+def inspect_here(repo: Repo, v: dict, base_rev: str, base_label: str, record: bool = True) -> bool:
+    """The full check of the pull request in ``v`` on the clone's own commits, history included; False, and nothing in
+    ``v``, when the clone does not have them."""
+    oid, root = v["head_oid"], v["repo"]
+    if not base_rev or repo.try_git("cat-file", "-e", oid + "^{commit}") is None:
+        return False
+    merge_base = repo.try_git("merge-base", oid, base_rev)
+    if not merge_base:
+        return False
+    report = detector.scan_range(repo, merge_base, oid, scope="pull request", base_label=base_label, sarif_at_head=True)
+    v["how"], v["merge_base"] = "local", merge_base
+    v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record)
+    v["check"] = report.check
+    v["errors"] = list(dict.fromkeys(report.errors))
+    v["sarif_notes"] = [n.to_dict() for n in report.notes]
+    v["verdict"] = verdict_of(v["blockers"], v["errors"], v["marked"])
+    return True
+
+
 def pr_verdict(root: str, number: int, record: bool = True) -> dict:
     """Foreman's verdict for pull request ``number``: from the local commits when the clone has its head (the full
     check, history included), else from GitHub's diff without touching the working tree."""
@@ -901,7 +935,7 @@ def pr_verdict(root: str, number: int, record: bool = True) -> dict:
     name = _repo_of_url(view.get("url", ""))
     v.update(title=view.get("title") or "", url=view.get("url") or "", name=name, state=view.get("state") or "",
              draft=bool(view.get("isDraft")), head=view.get("headRefName") or "", base=view.get("baseRefName") or "",
-             head_oid=view.get("headRefOid") or "", closes=closing_refs(view, name),
+             head_oid=view.get("headRefOid") or "", closes=closing_refs(view, name), fork=bool(view.get("isCrossRepository")),
              mergeable=str(view.get("mergeable") or "UNKNOWN").upper(),
              conflicts=str(view.get("mergeable") or "").upper() == "CONFLICTING")
     v["ci"] = ci_summary(view.get("statusCheckRollup"), conflicting=v["conflicts"])
@@ -912,25 +946,9 @@ def pr_verdict(root: str, number: int, record: bool = True) -> dict:
         return v
     base_oid = view.get("baseRefOid") or ""
     try:
-        if _OID.fullmatch(base_oid) and repo.try_git("cat-file", "-e", base_oid + "^{commit}") is not None:
-            base_rev, base_label = base_oid, v["base"]  # GitHub's base, exactly
-        else:
-            base_rev, base_label = _base_rev(repo, v["base"])
-            if base_rev:
-                v["notes"].append("GitHub's latest `%s` is not in the local clone; the check command was read from "
-                                  "the local `%s`, which may be older." % (v["base"], base_label))
-        if base_rev and repo.try_git("cat-file", "-e", oid + "^{commit}") is not None:
-            merge_base = repo.try_git("merge-base", oid, base_rev)
-            if merge_base:
-                report = detector.scan_range(repo, merge_base, oid, scope="pull request", base_label=base_label,
-                                             sarif_at_head=True)
-                v["how"], v["merge_base"] = "local", merge_base
-                v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record)
-                v["check"] = report.check
-                v["errors"] = list(dict.fromkeys(report.errors))
-                v["sarif_notes"] = [n.to_dict() for n in report.notes]
-                v["verdict"] = verdict_of(v["blockers"], v["errors"], v["marked"])
-                return v
+        base_rev, base_label = pr_base(repo, v, base_oid)
+        if inspect_here(repo, v, base_rev, base_label, record):
+            return v
         try:
             diff = gh(["pr", "diff", str(number), "--color", "never"], root, timeout=GH_DIFF_TIMEOUT)
         except GhError as e:
@@ -1002,6 +1020,12 @@ def pr_diff(root: str, v: dict) -> str:
     raise GhError("the pull request's diff was not read")
 
 
+def _branch_rev(repo: Repo, branch: str) -> Optional[str]:
+    # A branch fetched but never checked out exists only as origin/<name>, as `/foreman review <branch>` accepts.
+    return next((r for r in ("refs/heads/" + branch, "refs/remotes/origin/" + branch, "refs/remotes/" + branch, branch)
+                 if repo.try_git("rev-parse", "--verify", "-q", r + "^{commit}")), None)
+
+
 def branch_verdict(root: str, branch: str, keys: tuple = (), record: bool = True) -> dict:
     """Foreman's verdict for a local branch (the current one includes the uncommitted changes)."""
     from . import commands
@@ -1017,9 +1041,7 @@ def branch_verdict(root: str, branch: str, keys: tuple = (), record: bool = True
     if branch.startswith("-"):
         v["error"] = "`%s` is not a branch name" % branch
         return v
-    # A branch fetched but never checked out exists only as origin/<name>, as `/foreman review <branch>` accepts.
-    rev = next((r for r in ("refs/heads/" + branch, "refs/remotes/origin/" + branch, "refs/remotes/" + branch, branch)
-                if repo.try_git("rev-parse", "--verify", "-q", r + "^{commit}")), None)
+    rev = _branch_rev(repo, branch)
     if not rev:
         v["error"] = "no branch or commit named `%s` in %s" % (branch, root)
         return v
@@ -1258,6 +1280,7 @@ def cmd_board(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
     if not root:
         return _no_repository()
     deadline = time.monotonic() + BOARD_BUDGET_SECONDS
+    tip = _tip(root)
     v = commands.verdict(root, *keys)
     reason = _local_has_github(root)
     snap = None
@@ -1299,13 +1322,16 @@ def cmd_board(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
         if free:
             next_cmds.append(("/foreman issues", "every open issue and its PR"))
     try:
-        from . import pipeline, review
+        from . import pipeline, reconcile, review
         if v.get("verdict") in (CLEAN, BLOCKED, INCOMPLETE, NEEDS_OK) and v.get("commits_ahead"):
             # the current branch's change, with the verdict just computed (the base branch itself is no change)
             status, detail = pipeline.gate_from_verdict(v)
-            pipeline.record_gate(pipeline.local_ref(root), status, detail, "Gate on the board: %s" % detail)
-        flow = pipeline.board_lines(snap["name"] if snap and snap.get("name") else
-                                    review.slug_of(Repo(root, budget=5)), root, WIDTH)
+            pipeline.record_gate(pipeline.local_ref(root), status, detail, "Gate on the board: %s" % detail,
+                                 evidence=_branch_evidence(root, v, tip))
+        reconcile.look([root])
+        first, flow = commands.inbox_lines(snap["name"] if snap and snap.get("name") else
+                                           review.slug_of(Repo(root, budget=5)), root)
+        lines.insert(0, first)
     except Exception:
         logger.warning("foreman: cannot read the pipeline", exc_info=True)
         flow = []
@@ -1414,7 +1440,9 @@ def cmd_verdict(args: str = "", keys: tuple = (), platform: Optional[str] = None
         v = pr_verdict(root, number)
         _pipeline_pr(root, v)
         return format_pr_verdict(v)
+    tip = _tip(root, target)
     v = branch_verdict(root, target, keys)
+    _pipeline_branch(root, v, tip)
     pr, note = None, ""
     branch = v.get("name_branch")
     if branch and not v.get("error") and v.get("verdict") not in ("ERROR", "NO_REPOSITORY"):
@@ -1606,10 +1634,15 @@ def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: 
     if card.held["number"] != number:
         return "Foreman: that confirmation is for another pull request, so this answer merged nothing."
     if answer == "confirm":
-        return _merge_once(card.held, True, "", keys, platform, lambda: running.take_card(card_id), closed)
+        def claim():
+            taken = running.take_card(card_id)
+            if taken is not None:  # answered: from here on nobody is being asked
+                _pipeline_call(pipeline.record_question_ended, card.held.get("ref"))
+            return taken
+        return _merge_once(card.held, True, "", keys, platform, claim, closed)
     if running.take_card(card_id) is None:
         return closed
-    _pipeline_call(pipeline.record_event, card.held.get("ref"), "You cancelled the merge")
+    _pipeline_call(pipeline.record_question_ended, card.held.get("ref"), "You cancelled the merge")
     return "Foreman: cancelled; PR #%d was not merged." % number
 
 
@@ -1715,7 +1748,7 @@ REVIEW_BLOCKS = "the review found blocking problems"
 def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
     root, number, method = held["root"], held["number"], held["method"]
     v = pr_verdict(root, number)
-    ref = _pipeline_pr(root, v)
+    ref = _pipeline_pr(root, v, merging=True)
     if v.get("error"):
         _pipeline_refused(ref, "no verdict: %s" % v["error"])
         return ("Foreman will not merge PR #%d: it cannot compute a verdict (%s)."
@@ -1805,12 +1838,19 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                                     % (number, running.CARD_ID)])
             return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
                                                       unreviewed=unreviewed, ref=ref))
-        answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
+        try:
+            answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
+        except KeyboardInterrupt:
+            _pipeline_call(pipeline.record_question_ended, ref, "Merge question not answered; nothing merged")
+            raise
+        except BaseException:  # not an error: a harness that asks with its own dialog ends this run here
+            _pipeline_call(pipeline.record_asked_elsewhere, ref)
+            raise
+        _pipeline_call(pipeline.record_question_ended, ref, "You cancelled the merge" if answer == "cancel" else
+                       "" if answer == "merge" else "Merge question not answered; nothing merged")
         if answer == "cancel":
-            _pipeline_call(pipeline.record_event, ref, "You cancelled the merge")
             return "\n".join(pre + ["Foreman: cancelled; PR #%d was not merged." % number])
         if answer != "merge":
-            _pipeline_call(pipeline.record_event, ref, "Merge question not answered; nothing merged")
             if unreviewed:  # --yes does not cover this, so never offer it as the way through
                 return "\n".join(pre + [wrap(
                     "Foreman: PR #%d was not merged: the second-model review could not run (%s). `--yes` does not "
@@ -1960,8 +2000,51 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
     return out
 
 
-def _pipeline_pr(root: str, v: dict):
-    """The pipeline Ref of a pull request verdict, recording its gate stage; None when it cannot."""
+def _tip(root: str, branch: str = "") -> str:
+    """The commit of ``branch``, or of the current one, read before a verdict: one that the agent commits meanwhile was
+    not read by it."""
+    repo = Repo(root, budget=5)
+    rev = _branch_rev(repo, branch) if branch and not branch.startswith("-") and branch != repo.branch() else "HEAD"
+    return (repo.try_git("rev-parse", "--verify", "-q", rev + "^{commit}") if rev else None) or ""
+
+
+def _branch_evidence(root: str, v: dict, tip: str) -> Optional[dict]:
+    """What ``pipeline.record_evidence`` takes, of a branch's verdict; None when it is not of the branch's commits:
+    there are none, one came meanwhile, no remote has its base, or what was found may be in uncommitted changes."""
+    from . import pipeline
+    if not tip or v.get("error") or v.get("verdict") not in (CLEAN, BLOCKED, INCOMPLETE, NEEDS_OK) or not v.get("commits_ahead") \
+            or (v["verdict"] != CLEAN and v.get("uncommitted_files")) or _tip(root, v.get("name_branch") or "") != tip:
+        return None
+    repo = Repo(root, budget=5)
+    base, label = repo.base_ref(tip, remote_only=True)
+    # The current branch's verdict reads a SARIF report from the working tree, which may not be the commit's.
+    if not base or (v.get("current", True) and detector._config_sarif_paths(detector.config_at(repo, base))):
+        return None
+    return _evidence(root, v, tip, gate.base_name(repo, label), pipeline.gate_from_verdict(v))
+
+
+def _evidence(root: str, v: dict, head: str, base: str, said: tuple) -> Optional[dict]:
+    known, until = grants.first_end((d.get("fingerprint") for d in v.get("allowed_by_user") or []), root)
+    if not known and said[0] != "fail":
+        return None  # the person withdrew an exception it leaned on, or it ended, since it was read
+    return {"head": head, "base": base, "status": said[0], "detail": said[1], "until": until}
+
+
+def _pipeline_branch(root: str, v: dict, tip: str) -> None:
+    """A branch's verdict on the card it has, or its pull request's: it makes none."""
+    try:
+        from . import pipeline, review
+        found = _branch_evidence(root, v, tip) if v.get("name_branch") else None
+        if found:
+            slug = review.slug_of(Repo(root, budget=5))
+            pipeline.record_evidence(pipeline.Ref(slug, root, "branch", branch=v["name_branch"]), **found)
+    except Exception:
+        logger.warning("foreman: cannot record the branch's verdict on the pipeline", exc_info=True)
+
+
+def _pipeline_pr(root: str, v: dict, merging: bool = False):
+    """The pipeline Ref of a pull request verdict, recording its gate stage; None when it cannot, or when there is no
+    change to follow: a finished pull request, or a fork's that nobody is merging, with no card of its own."""
     try:
         from . import pipeline
         if not isinstance(v.get("number"), int):
@@ -1969,8 +2052,13 @@ def _pipeline_pr(root: str, v: dict):
         if v.get("error") and not (v.get("title") or v.get("head_oid")):
             return None  # a pull request Foreman could not even read (no gh, no login) gets no card
         ref = pipeline.pr_ref(root, v)
-        status, detail = pipeline.gate_from_verdict(v)
-        pipeline.record_gate(ref, status, detail, "Gate on PR #%d: %s" % (v["number"], detail))
+        if (ref.over or (ref.fork and not merging)) and pipeline.find(ref) is None:
+            return None
+        if not ref.over:  # what a finished one would change is nobody's to decide any more
+            status, detail = pipeline.gate_from_verdict(v)
+            pipeline.record_gate(ref, status, detail, "Gate on PR #%d: %s" % (v["number"], detail),
+                                 evidence=None if v.get("error") or not ref.head else
+                                 _evidence(root, v, ref.head, v.get("base") or "", (status, detail)))
         if v.get("state") == "MERGED":  # in a queue, slow to show, or merged on GitHub: it waits for nobody any more
             pipeline.record_seen_merged(ref)
         return ref
@@ -2265,38 +2353,42 @@ def cmd_status(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     return commands.cmd_status(args, keys, platform)
 
 
+def _nothing_there(slug: str) -> str:
+    return wrap("Foreman: nothing on the pipeline for %s yet. It fills as the gate checks commits and pushes, "
+                "and as `/foreman verdict`, `review`, `merge` and `reject` run." % detector.one_line(slug))
+
+
 def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
-    """``/foreman pipeline [<pr>|<branch>]``: one change's stages and its last events; without an argument, the
-    current branch's change (or its pull request), else every change of the repository."""
-    from . import pipeline, review
+    """``/foreman pipeline [<pr>|<branch>|all]``: one change's stages and its last events; without an argument, what
+    waits for the person, the current branch's change and the others under way; ``all`` lists the finished ones too."""
+    from . import commands, pipeline, reconcile, review
     words, root, problem = root_for(args, keys, platform)
     if problem:
         return problem
     repo = Repo(root, budget=10)
     slug = review.slug_of(repo)
-    items = pipeline.items_for(slug, root)
     arg = words[0] if words else ""
+    if arg in ("", "all"):
+        reconcile.look([root])
+        current = next((i for i in pipeline.items_for(slug, root) if not arg and i["target"].get("branch") == repo.branch()), None)
+        first, flow = commands.inbox_lines(slug, root, limit=20, finished=bool(arg), without=current and current["id"])
+        return "\n".join([first] + ([pipeline.format_item(current, WIDTH)] if current else [])
+                         + (flow or ([] if current else [_nothing_there(slug)])))
+    items = pipeline.items_for(slug, root)
     number = _pr_number(arg) if arg else None
-    if arg:
-        found = [i for i in items if (number is not None and i["target"].get("number") == number)
-                 or (number is None and i["target"].get("branch") == arg)]
-    else:
-        branch = repo.branch()
-        found = [i for i in items if i["target"].get("branch") == branch]
+    found = [i for i in items if (number is not None and i["target"].get("number") == number)
+             or (number is None and arg and i["target"].get("branch") == arg)]
     if found:
         return pipeline.format_item(found[0], WIDTH)
     if not items:
-        return wrap("Foreman: nothing on the pipeline for %s yet. It fills as the gate checks commits and pushes, "
-                    "and as `/foreman verdict`, `review`, `merge` and `reject` run." % detector.one_line(slug))
-    lines = ["Foreman: %s is not on the pipeline. Changes in %s:" % (("`%s`" % trim(arg, 60)) if arg else "this branch",
-                                                                    detector.one_line(slug))]
-    lines += pipeline.board_lines(slug, root, WIDTH, limit=20)[1:]
-    return "\n".join(lines)
+        return _nothing_there(slug)
+    return "\n".join(["Foreman: `%s` is not on the pipeline of %s." % (trim(arg, 60), detector.one_line(slug))]
+                     + commands.inbox_lines(slug, root, limit=20)[1])
 
 
 SUBCOMMANDS: dict = {
     "board": (cmd_board, "branch, open PRs, issues they close (the default)"),
-    "pipeline": (cmd_pipeline, "[pr|branch] [--repo r]  a change's stages: gate, review, bounces, owner, merge"),
+    "pipeline": (cmd_pipeline, "[pr|branch|all] [--repo r]  the changes under way, or one's stages: gate, review, owner, merge"),
     "use": (cmd_use, "[path|n]  pin the repository for this session"),
     "prs": (cmd_prs, "open PRs: head, CI, the issues each one closes"),
     "issues": (cmd_issues, "open issues and the PR that closes each"),

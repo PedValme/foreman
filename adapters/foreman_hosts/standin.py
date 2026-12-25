@@ -194,7 +194,7 @@ def _said_no(name: str, rest: str, session: str) -> Optional[str]:
     try:
         ref = pipeline.Ref(review.slug_of(Repo(root, budget=5)), root, "pr", number)
         if pipeline.find(ref):  # only on a change that is on the line already
-            board._pipeline_call(pipeline.record_event, ref, "You cancelled the merge")
+            board._pipeline_call(pipeline.record_question_ended, ref, "You cancelled the merge")
     except GitError:
         pass
     return "Foreman: cancelled; PR #%d was not merged." % number

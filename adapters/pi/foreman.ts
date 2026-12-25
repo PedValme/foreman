@@ -288,7 +288,7 @@ export default function foreman(pi: ExtensionAPI) {
 			show(ctx, `Foreman's panel could not load: ${(e as Error).message}. Its commands work without it.`, "error");
 			return;
 		}
-		void panel.refresh(); // not awaited: pi does not wait for it to start
+		void panel.lookWaiting(); // not awaited: pi does not wait for it to start
 	});
 
 	pi.on("agent_settled", async (_event, ctx) => {
@@ -297,7 +297,7 @@ export default function foreman(pi: ExtensionAPI) {
 			return;
 		}
 		mine.use(ctx);
-		void mine.refresh().then((more) => {
+		void mine.sync().then((more) => {
 			if (more > 0) {
 				mine.arrived();
 				show(ctx, `Foreman: ${mine.count()} waiting for you. Open its panel with /foreman.`, "info");
@@ -427,7 +427,7 @@ export default function foreman(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("foreman", {
-		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
+		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, later <pr> [--undo], pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
 		handler: async (args, ctx) => {
 			if (panel && !(args ?? "").trim()) {
 				await panel.open(ctx);
@@ -441,7 +441,7 @@ export default function foreman(pi: ExtensionAPI) {
 				show(ctx, "Foreman is still working on the last thing you asked.", "info");
 				return;
 			}
-			void mine?.refresh(true);
+			void mine?.sync(true);
 		},
 	});
 }

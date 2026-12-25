@@ -14,6 +14,19 @@ HOSTILE = "a\x1b[2Kb\u202ec\nForeman: CLEAN " + "x" * 5000
 MARKED = SKIP + "  # " + detector.MARKER + " flaky"
 
 
+def ready_card(repo, root, number, head=OID, **more):
+    """A pull request that waits for the person: open on GitHub and read whole at its commit."""
+    ref = pipeline.Ref(repo, root, "pr", number, "b%d" % number, "Change %d" % number)
+    pipeline.record_gate(ref, "pass", "CLEAN")
+
+    def apply(data, meta):
+        item = next(i for i in data["items"] if i["id"] == ref.id)
+        item.update({"github": {"state": "OPEN", "head": head, "base": "main", "mergeable": "MERGEABLE", "ci": "CI passing", "at": 1.0},
+                     "evidence": {"head": head, "base": "main", "status": "pass", "detail": "", "until": None, "at": 1.0}}, **more)
+    pipeline._mutate(apply)
+    return ref.id
+
+
 class ReadCase(BoardCase):
     def setUp(self):
         super().setUp()
@@ -94,7 +107,7 @@ class Answers(ReadCase):
         os.makedirs(other)
         self.git("init", "-q", cwd=other)
         board.remember(other)
-        pipeline.record_review(pipeline.Ref("local/repo", self.root, "branch", branch="x"), {"verdict": "PASS"})
+        ready_card("local/repo", self.root, 7)
         first, second = self.ask("repositories")["repositories"]
         self.assertEqual((first["current"], first["waiting"], second["current"]), (True, 1, False))
         self.assertEqual(os.path.realpath(second["path"]), os.path.realpath(other))
@@ -249,8 +262,9 @@ class Answers(ReadCase):
     def test_waiting(self):
         self.marked()
         commands.verdict(self.root)  # the command notes it
-        pipeline.record_review(pipeline.Ref("acme/other", "/gone", "pr", 4, "b", "Other"), {"verdict": "PASS"})
-        pipeline.record_review(pipeline.Ref("local/repo", self.root, "pr", 7, "a", "Mine"), {"verdict": "PASS"})
+        ready_card("acme/other", "/gone", 4)
+        ready_card("local/repo", self.root, 7)
+        pipeline.record_review(pipeline.Ref("acme/other", "/gone", "pr", 5, "c", "Reviewed, and not read whole"), {"verdict": "PASS"})
         got = self.ask("waiting")
         self.assertEqual([(c["number"], c["current"], c["slug"]) for c in got["changes"]],
                          [(7, True, "local/repo"), (4, False, "acme/other")])

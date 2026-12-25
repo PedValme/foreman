@@ -1591,6 +1591,8 @@ class Outcome:
     state: list = field(default_factory=list)  # what an approval covers besides the message (the commits pushed)
     # the errors do not pass with time (a directory that is not on this host): "always" may cover them
     lasting: bool = False
+    # what was read of a whole change, from where it leaves its base to the commit it publishes (``_whole_change``)
+    whole: list = field(default_factory=list)
 
 
 _MAX_MESSAGE_BYTES = 64 * 1024
@@ -1676,6 +1678,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
     _remember_gated_repo(root)
     repo = Repo(root, deadline=deadline)
     try:
+        tips = _branch_tips(repo) if act.kind in ("push", "pr-create") else {}
         if act.kind == "commit":
             message = _commit_message(act, out.errors)
             # After `git add` in the same line, the commit records what the index already holds plus what the add
@@ -1707,6 +1710,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             out.sarif_notes += report.notes
         if act.kind in ("push", "repo-create"):  # last: an annotation that cannot be read keeps what the range showed
             _tag_annotation_findings(repo, act, out.findings)
+        if report is not None and not (out.errors or out.notes or out.reasons):
+            out.whole += _whole_change(repo, act, report, tips)
     except GitError as e:
         out.errors.append(_short(e, 0))
     if repo.timed_out and not out.errors:  # a probe that ran out of time reads as "there is none": not a clean pass
@@ -2306,6 +2311,50 @@ def _follows_the_base_report(repo: Repo, args: list, positional: list, head: str
     return detector.scan_range(repo, fork, head, scope="push", base_label=label)
 
 
+def base_name(repo: Repo, label: Optional[str]) -> str:
+    """The branch a base's label names, without its remote: ``origin/main`` -> ``main``."""
+    label = label or ""
+    remotes = sorted((repo.try_git("remote") or "").split(), key=len, reverse=True)
+    return next((label[len(r) + 1:] for r in remotes if label.startswith(r + "/")), label)
+
+
+def _branch_tips(repo: Repo) -> dict:
+    listed = repo.try_git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/") or ""
+    return {name[len("refs/heads/"):]: sha for sha, _, name in (line.partition(" ") for line in listed.splitlines())}
+
+
+def _whole_change(repo: Repo, act: Action, report, tips: dict) -> list:
+    """[{"root", "branch", "head", "base", "findings"}] when ``report`` read all that a branch changes: from where its
+    head leaves a base branch that a remote has, to that head. [] when it read a part (a push from what the remote
+    already had), from another place, or when it cannot be told whose change it is. ``tips``: the branches before it was
+    read: a commit made meanwhile may not have been."""
+    head, src = report.head, "HEAD"
+    if not head or not report.base or report.base == head:
+        return []
+    fork, label = repo.base_ref(head, remote_only=True)
+    base = base_name(repo, label)
+    if act.kind == "push":
+        positional = _push_parse(act.args)[0]
+        src = _src(positional[1]) if len(positional) >= 2 else src
+    elif act.kind == "pr-create":
+        named, into = _option_values(act.args, "-H", "--head"), _option_values(act.args, "-B", "--base")
+        if _option_values(act.args, "-R", "--repo") or (named and ":" in named[-1]):
+            return []  # of another repository, or from a fork
+        if named and not _CURRENT_BRANCH.match(named[-1]):
+            src = named[-1]
+        if into:
+            base = into[0]
+            fork = repo.nearest_base(head, ["refs/remotes/%s/%s" % (r, base) for r in ("origin", repo.parent_remote()) if r])[0]
+    else:
+        return []
+    branch = _local_branch(repo, src)
+    if detector._config_sarif_paths(detector.config_at(repo, report.base)):
+        return []  # a report is read from the working tree, which may not be the commit's
+    if not branch or tips.get(branch) != head or not base or report.base != fork or repo.timed_out:
+        return []
+    return [{"root": repo.root, "branch": branch, "head": head, "base": base, "findings": list(report.findings)}]
+
+
 def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str, goes_to: str):
     """What a push of ``head`` changes, for a branch the remote already has at ``tip`` (its upstream).
 
@@ -2370,6 +2419,7 @@ def _pr_create_report(repo: Repo, act: Action):
         seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
         report.findings += [f for f in part.findings if (f.rule, f.file, f.line, f.message) not in seen]
         report.errors += [e for e in part.errors if e not in report.errors]
+        report.head = None  # of several commits: it speaks for none of them alone
     return report
 
 
@@ -2866,6 +2916,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.sarif_notes += o.sarif_notes
         total.state += o.state
         total.repos += o.repos
+        total.whole += o.whole
         total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
     total.lasting = not passing
     if not (total.errors and total.lasting):
@@ -2978,9 +3029,27 @@ def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline
         else:
             status, detail, event = "pass", "CLEAN", "Gate passed %s" % what
         for root in dict.fromkeys(outcome.repos):
-            pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), status, detail, event)
+            ref = pipeline.local_ref(root, deadline=deadline)
+            scans = [(w["branch"], _evidence_of(w)) for w in outcome.whole if w["root"] == root]
+            mine = [e for branch, e in scans if branch == ref.branch and e["head"] == ref.head]
+            pipeline.record_gate(ref, status, detail, event, evidence=mine[-1] if mine else None)
+            for branch, e in scans:
+                if e not in mine:  # another branch than the current one was pushed
+                    pipeline.record_evidence(pipeline.Ref(ref.slug, root, "branch", branch=branch), **e)
     except Exception:
         logger.warning("foreman: cannot record the gate on the pipeline", exc_info=True)
+
+
+def _evidence_of(whole: dict) -> dict:
+    """What ``pipeline.record_evidence`` takes, of a scan of the whole change (``_whole_change``)."""
+    blocking, waiting, until = grants.judged(_dedupe(whole["findings"]), whole["root"])
+    if blocking:
+        status, detail = "fail", "%d blocker(s): %s" % (len(blocking), ", ".join(dict.fromkeys(f.rule for f in blocking)))
+    elif waiting:
+        status, detail = "pending", "NEEDS YOUR OK: %d marked finding(s)" % len(waiting)
+    else:
+        status, detail = "pass", "CLEAN"
+    return {"head": whole["head"], "base": whole["base"], "status": status, "detail": detail, "until": until}
 
 
 def _one(text: str, limit: int = 160) -> str:

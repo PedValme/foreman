@@ -139,6 +139,20 @@ def _reject(params: dict, keys: tuple) -> tuple:
     return do, "reject %d%s%s%s" % (number, repo, " --close" if close else "", " · " + note if note else "")
 
 
+def _later(params: dict, keys: tuple) -> tuple:
+    """"Not now", held to the commit the view showed, and taking it back, which needs none."""
+    number, repo = _number(params), _repo(params)
+    if params["action"] == "now":
+        typed = "later %d --undo%s" % (number, repo)
+    else:
+        head = params.get("head")
+        if not isinstance(head, str) or not _HEAD.fullmatch(head):
+            raise Refused("Foreman: that button does not say which commit it showed. Nothing was changed.")
+        typed = "later %d --head %s%s" % (number, head, repo)
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    return _typed(typed, keys), typed
+
+
 def _decide(params: dict, keys: tuple) -> tuple:
     """The person's yes or no to one marked finding, in the repository its card is about."""
     from . import commands
@@ -251,6 +265,9 @@ def act(params: Any, sid: str) -> dict:
         work, typed = _choose(params, keys)
     elif action == "reject":
         do, typed = _reject(params, keys)
+        work = _in_chat(cwd, keys, do)
+    elif action in ("later", "now"):
+        do, typed = _later(params, keys)
         work = _in_chat(cwd, keys, do)
     elif action in ("allow", "deny"):
         work, typed = _decide(params, keys)
