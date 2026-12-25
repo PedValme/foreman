@@ -171,6 +171,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   finds, and at most three times in all where the review at the end of every turn is on.
 - pi runs each `bash` call in the session's directory: a `cd` does not carry to the next call, and Foreman inspects
   the session's directory.
-- Not seen: Windows (`powershell`, `python3` may be missing there: set `FOREMAN_PYTHON`), an installation from npm
+- Seen on Windows with `-p` only ([what was seen](../README.md)); `python3` may be missing there: set `FOREMAN_PYTHON`. Not
+  seen: pi's `powershell` tool, an installation from npm
   (`pi install npm:foreman-gate`: not published), and the dialog for an `ask` in a real session (it is exercised by
   the tests).

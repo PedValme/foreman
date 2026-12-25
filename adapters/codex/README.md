@@ -209,5 +209,6 @@ Limits in Codex:
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Codex reports it and goes on without the gate (`|| exit 1` keeps it from being read
   as a refusal of every call; Codex's `onFailure: "block"` has no condition, so it would stop every command, not only git's
-  and gh's). When the hook runs and cannot inspect a commit, push or pull request, the call is
+  and gh's). On Windows this is what happens when `python3` is only the store's shortcut (seen): check `python3 --version`
+  first. When the hook runs and cannot inspect a commit, push or pull request, the call is
   refused.

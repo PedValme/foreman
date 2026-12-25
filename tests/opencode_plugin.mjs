@@ -138,7 +138,8 @@ if (scenario === "gate") {
   // a session resumed after a `cd` this plugin did not see: its messages say where it is
   const told = (cwd, machine) => ({ type: "system", text: "The environment you are running in is now:\n<env>\n  Working directory: "
                                     + cwd + (machine ? "\n  Machine: " + machine : "") + "\n  Platform: x\n</env>" })
-  history = [told("/elsewhere"), told(other), { type: "system", text: "Instructions from AGENTS.md:\n  Working directory: backend\n" }, { type: "assistant", content: [{ type: "text", text: "  Working directory: " + repo }] }]
+  const from = (source, message) => ({ ...message, metadata: { instructionSources: [source] } })
+  history = [told("/elsewhere"), from("core/environment", told(other)), from("AGENTS.md", told(repo)), { type: "system", text: "Instructions from AGENTS.md:\n  Working directory: backend\n" }, { type: "assistant", content: [{ type: "text", text: "  Working directory: " + repo }] }]
   const [first, second] = await Promise.all([run(commit, "s3"), run(commit, "s3")]) // together: both wait to know where
   out.resumed = first
   out.resumedToo = second
@@ -146,6 +147,18 @@ if (scenario === "gate") {
   out.resumedMachine = await run(commit, "s4")
   history.push(told(repo))
   out.resumedReset = await run(commit, "s5")
+  // the same after a compaction: no message says it, only the instructions of the next request
+  const request = (sessionID, cwd, more = []) => hooks["session.context"]({ sessionID, messages: [], system: [{ type: "text", text: "x" },
+    { type: "text", text: "y", metadata: { experimental: { instructions: [...more, { key: "core/environment", text: told(cwd).text }] } } }] })
+  history = []
+  await request("s6", other, [{ key: "AGENTS.md", text: told(repo).text }])
+  out.compacted = await run(commit, "s6")
+  await request("s7", repo)
+  history = [told(other)] // a `cd` after the compaction
+  out.compactedMoved = await run(commit, "s7")
+  history = []
+  await hooks["session.context"]({ sessionID: "s8" }) // an OpenCode that sends no such part
+  out.compactedUntold = await run(commit, "s8")
 } else if (scenario === "automation") {
   const later = (command, name = "automation_create") => tool(name, { name: "n", trigger: {}, action: { type: "shell", command } })
   out.commit = await later("git add -A && git commit -m x")

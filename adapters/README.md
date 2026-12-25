@@ -33,6 +33,13 @@ is code sends `neutral.py`'s requests from the thinnest extension the harness al
 Needs Python 3.9 or newer as `python3`, and git. No other dependency. Outside Hermes, Foreman keeps its state
 (what you allowed, each session's turn) in `~/.foreman`.
 
+**On Windows** check that `python3 --version` answers: an installation of Python may bring `python` and `py` only, and the
+`python3` Windows itself puts on the PATH is a shortcut to its store that runs nothing. Seen on Windows 11 with Claude Code
+2.1.358, Codex 0.180.0, pi 1.11.0 and OpenCode 2.6.7 (one session each without a terminal, with a stand-in for the model):
+with a working `python3`, a commit that deleted a test was refused and the agent was sent back at the end of its turn, in the
+four; with the shortcut alone, Claude Code, pi and OpenCode held the commit and said why, and **Codex went on without the
+gate**, its hooks marked as failed. Not seen there: the panels, the questions to a person, the reviewer.
+
 ## The four harnesses side by side
 
 None is published yet. Each was seen in real sessions on macOS (Claude Code 2.1.331, Codex CLI 0.171.0, pi 1.5.0,
@@ -134,7 +141,9 @@ A notice of the computer's own when something new waits for you is off until you
 for you" and nothing of the repository. macOS and Linux with `notify-send`; not on Windows yet. Turning it on shows one, so you
 see whether your system lets it.
 Seen on macOS: turned on from pi's panel and in Codex's dialog, and sent when a turn in pi (with a stand-in for the model) left an
-exception to decide; in OpenCode and at the end of a Codex turn, tested and not seen.
+exception to decide, and the same in OpenCode, at the end of a Codex turn and in Claude Code 2.1.358. Claude Code sends its own
+through the terminal: by itself in Ghostty; in Apple's Terminal nothing until Claude Code's notification channel is the
+terminal bell, which is then a bell and no text.
 
 The reviewer picked from the list, with its thinking level in pi and its variant in OpenCode, was seen with made-up models.
 

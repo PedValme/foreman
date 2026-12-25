@@ -80,9 +80,9 @@ tiny project with one bug and one failing test.
 *Foreman's panel in Hermes 1.0.8, with real data: a pull request of the demo repository `PedValme/foreman-demo` that skips a test, blocked, with the line and the fix.*
 
 Outside Hermes the package is called `foreman-gate` and needs Python 3.9 or newer as `python3`, and git; without
-that Python the agent goes on with no gate and shows the error. What each one does, what was seen in a real
-session and its limits are in [`adapters/README.md`](adapters/README.md). Each was tried on macOS, none on Windows
-yet.
+that Python git and gh commands are held with the error, except in Codex, where the agent goes on with no gate. What each one does, what was seen in a real
+session and its limits are in [`adapters/README.md`](adapters/README.md). Each was tried on macOS, and its gate on
+Windows.
 
 ## In CI, for any agent
 
