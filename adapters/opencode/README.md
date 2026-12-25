@@ -294,10 +294,9 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   and the plugin judges each call in the directory OpenCode runs it in (the `workdir` argument against the session's
   directory). OpenCode's experimental `machines` setting adds a `cd` tool that does move the session: the plugin follows
   it (seen on 2.6.7: a commit of a skipped test in the repository entered was refused, also in the
-  session resumed later). After a `cd`, a git or gh command with no `workdir` is given the directory Foreman read, also in
+  session resumed later, and in one compacted before it was resumed). After a `cd`, a git or gh command with no `workdir` is given the directory Foreman read, also in
   the same step, where OpenCode's other calls still use the directory before it. A git or gh command on another machine
-  goes to you. In a resumed session the directory is read from what OpenCode told the agent, which was not tried after a
-  compaction. Not followed: a subagent left in the background while its parent moves.
+  goes to you. In a resumed session the directory is read from what OpenCode told the agent. Not followed: a subagent left in the background while its parent moves.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
@@ -316,5 +315,5 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   removing another project's `.opencode` (`rm -rf examples/app/.opencode`), and a command that deletes a `"-*"`
   entry from `opencode.json` (the line still holds the entry): edit the file with the agent's edit tool instead, or
   do it yourself.
-- Not seen yet: Windows; OpenCode's background service (all runs above used `--standalone`); OpenCode's desktop and
+- Not seen yet: the TUI on Windows (`opencode run` was); OpenCode's background service (all runs above used `--standalone`); OpenCode's desktop and
   web apps.

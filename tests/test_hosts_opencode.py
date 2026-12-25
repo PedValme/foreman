@@ -272,7 +272,7 @@ class Plugin(OpenCodeCase):
 
     def test_block_reaches_the_model_as_the_tools_error(self):
         out = self.drive("gate", "def test_total():", SKIP + "\ndef test_total():", SKIPPED)
-        self.assertEqual(out["registered"], ["permission.evaluate", "session.experimental.idle", "session.prompt",
+        self.assertEqual(out["registered"], ["permission.evaluate", "session.context", "session.experimental.idle", "session.prompt",
                                              "tool.execute.after", "tool.execute.before"])
         self.assertFalse(out["merge"]["ok"])
         self.assertIn("Merging is the user's decision", out["merge"]["error"])
@@ -320,9 +320,11 @@ class Plugin(OpenCodeCase):
         with open(os.path.join(other, "tests", "test_cart.py"), "w", encoding="utf-8") as fh:
             fh.write(SKIPPED)
         out = self.drive("cd", other, SKIPPED)
-        for case in ("before", "failed", "explicit", "named", "other", "machineLocal", "reset", "resumedReset"):
+        for case in ("before", "failed", "explicit", "named", "other", "machineLocal", "reset", "resumedReset",
+                     "compactedUntold"):
             self.assertTrue(out[case]["ok"], (case, out[case]))
-        for case in ("moved", "child", "resumed", "resumedToo"):  # a subagent starts where its parent is
+        for case in ("moved", "child", "resumed", "resumedToo", "compacted", "compactedMoved"):
+            # a subagent starts where its parent is; what AGENTS.md says of a directory counts for nothing
             self.assertIn("test-skipped", out[case]["error"], case)
             self.assertEqual(out[case]["workdir"], other, case)  # it would run where it was read
         for case in ("before", "reset", "plain"):  # nothing moved it, or not a command the gate reads: left as it came

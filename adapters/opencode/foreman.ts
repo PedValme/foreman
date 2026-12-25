@@ -99,14 +99,35 @@ export function shellCwd(base: string, workdir: unknown): string {
   return isAbsolute(dir) ? dir : resolve(base, dir)
 }
 
-/** The directory OpenCode last told the model the session is in, from its own system messages, in the shape of the `cd`
- * tool's result: for a session resumed after a `cd` this plugin did not see. Undefined when none says. */
+/** The directory OpenCode's own `<env>` block names, in the shape of the `cd` tool's result. Undefined when none does. */
+function cwdOfBlock(text: unknown): unknown {
+  const block = /<env>\n *Working directory: (.+)\n([^<]*)<\/env>/.exec(str(text) ?? "")
+  return block ? { output: { cwd: block[1], environment: /^ *Machine: (.+)$/m.exec(block[2])?.[1] ?? "local" } } : undefined
+}
+
+/** The directory OpenCode last told the model the session is in, from its own system messages: for a session resumed
+ * after a `cd` this plugin did not see. Undefined when none says. */
 export function cwdOfMessages(messages: unknown): unknown {
   if (!Array.isArray(messages)) return undefined
   for (const m of [...messages].reverse()) {
-    // Only OpenCode's own block: the project's AGENTS.md comes in system messages too, and may hold the same words.
-    const block = m?.type === "system" ? /<env>\n *Working directory: (.+)\n([^<]*)<\/env>/.exec(str(m.text) ?? "") : null
-    if (block) return { output: { cwd: block[1], environment: /^ *Machine: (.+)$/m.exec(block[2])?.[1] ?? "local" } }
+    // Only OpenCode's own block: the project's AGENTS.md comes in system messages too, and may hold the same words. The
+    // message names its sources (2.6.7); one that names none is read by the block alone.
+    const sources = m?.metadata?.instructionSources
+    if (m?.type !== "system" || (Array.isArray(sources) && !sources.includes("core/environment"))) continue
+    const cwd = cwdOfBlock(m.text)
+    if (cwd) return cwd
+  }
+  return undefined
+}
+
+/** The same, from the instructions of a request to the model: a compaction drops the message that told of a `cd`, and
+ * OpenCode writes the directory there instead. Read by its key: no other source can speak for it. */
+export function cwdOfInstructions(system: unknown): unknown {
+  if (!Array.isArray(system)) return undefined
+  for (const part of system) {
+    const sources = part?.metadata?.experimental?.instructions
+    const own = Array.isArray(sources) ? sources.find((s) => s?.key === "core/environment") : undefined
+    if (own) return cwdOfBlock(own.text)
   }
   return undefined
 }
@@ -252,6 +273,7 @@ export default {
     const failed = new Map<string, string>()  // session -> why Foreman could not run, not yet shown to the person
     const shown = new Set<string>()           // sessions already shown that error
     const places = new Map<string, string>()  // session -> its directory, which OpenCode's `cd` tool can move
+    const told = new Map<string, unknown>()   // session -> where its latest request's instructions say it is
     const away = new Set<string>()            // directories of `places` that are on another machine
     const moved = (session: string, result: unknown): void => {
       const dir = movedTo(base, result)
@@ -267,8 +289,8 @@ export default {
       return text
     }
 
-    // The session's directory. OpenCode tells it to no plugin, so it is followed from the `cd` tool's results; a
-    // subagent starts where its parent is.
+    // The session's directory. OpenCode's record of the session does not say it, so it is followed from the `cd`
+    // tool's results, and else from what OpenCode told the model; a subagent starts where its parent is.
     const looking = new Map<string, Promise<void>>() // calls that arrive together wait for the same answer
     const placeOf = async (session: string): Promise<string> => {
       if (!places.has(session)) {
@@ -280,7 +302,8 @@ export default {
     const find = async (session: string): Promise<void> => {
       let from: unknown, parent: string | undefined
       try {
-        from = cwdOfMessages(await ctx.session.context({ sessionID: session }))
+        // A `cd` after those instructions were written is told in a later message, so the messages go first.
+        from = cwdOfMessages(await ctx.session.context({ sessionID: session })) ?? told.get(session)
         if (!from) parent = (await ctx.session.get({ sessionID: session }))?.parentID
       } catch {}
       if (places.has(session)) return // a `cd` ended meanwhile
@@ -385,6 +408,13 @@ export default {
         if (event.tool === "cd" && event.status === "completed") moved(String(event.sessionID ?? ""), event.result)
       })
     } catch {} // an OpenCode without it has no `cd` tool either
+
+    try {
+      await ctx.session.hook("context", (event: any) => { // before each request, so before the calls it answers with
+        const cwd = cwdOfInstructions(event?.system)
+        if (cwd) told.set(String(event.sessionID ?? ""), cwd)
+      })
+    } catch {} // the same
 
     // The agent's one tool of Foreman: the verdict, read before it tries to commit. An OpenCode that does not take it
     // goes on without it: an error let out of here, or of the callback, would unload the plugin, the gate with it.
