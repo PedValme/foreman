@@ -297,10 +297,56 @@ def lines_of(text: Optional[str], keepends: bool = False) -> list:
     return [p[:-1] if p.endswith("\r") else p for p in pieces]
 
 
-def pieces(line: str) -> list:
-    """One line of a file (as git counts lines) cut wherever a reader might break it (``str.splitlines``: a lone
-    "\\r", "\\x0c", "\\x85"…), so a rule anchored at a line's start or a comment that runs to its end judges each
-    piece. The line itself when there is nothing to cut."""
+_ASCII_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def _js_pieces(line: str) -> list:
+    """Split a JS/TS line at CR/LF always, and at U+2028/U+2029 only outside string literals."""
+    out = []
+    start = 0
+    quote = ""
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+            elif ch in ("\r", "\n"):
+                out.append(line[start:i])
+                if ch == "\r" and i + 1 < n and line[i + 1] == "\n":
+                    i += 1
+                start = i + 1
+                if quote != "`":
+                    quote = ""
+        else:
+            if ch in ("'", '"', "`"):
+                quote = ch
+            elif ch in ("\r", "\n", "\u2028", "\u2029"):
+                out.append(line[start:i])
+                if ch == "\r" and i + 1 < n and line[i + 1] == "\n":
+                    i += 1
+                start = i + 1
+        i += 1
+    out.append(line[start:])
+    return out or [line]
+
+
+def pieces(line: str, path: Optional[str] = None) -> list:
+    """One line of a file (as git counts lines) cut wherever a reader for ``path`` might break it, so a rule
+    anchored at a line's start or a comment that runs to its end judges each piece. Python breaks only at ``\\n``,
+    ``\\r\\n`` and a lone ``\\r``; JavaScript and TypeScript also break at U+2028 and U+2029 outside strings.
+    The line itself when there is nothing to cut."""
+    if path and PY_FILE.search(path):
+        parts = _ASCII_LINE_BREAK.split(line)
+        return parts or [line]
+    if path and JS_TEST_FILE.search(path):
+        return _js_pieces(line)
     return line.splitlines() or [line]
 
 
@@ -503,7 +549,7 @@ def _marker_in(text: str, path: Optional[str]) -> Optional[str]:
 
 
 def any_skip_marker(text: str, path: Optional[str]) -> bool:
-    return any(skip_marker_at(line, path) for line in (text or "").splitlines())
+    return any(skip_marker_at(piece, path) for raw in lines_of(text) for piece in pieces(raw, path))
 
 
 def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), after: Iterable[str] = (),
@@ -1433,7 +1479,7 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
             continue
         # a search for something wrong: the whole line, then its pieces (``_line_finding``); what is still
         # defined (``still_*`` above) stays whole lines
-        old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:])) if o), None)
+        old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:], path)) if o), None)
         if old:
             after = [r[2][1:] for r in rows[i + 1:i + 3] if r[0] == path]
             found.append(finding("test-skipped", path, line, "renamed from `%s`, so the runner no longer collects it"
@@ -1512,7 +1558,8 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
-    for candidate in [text] + [text[:1] + p for p in (pieces(text[1:]) if len(pieces(text[1:])) > 1 else [])]:
+    split = pieces(text[1:], path)
+    for candidate in [text] + [text[:1] + p for p in (split if len(split) > 1 else [])]:
         f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above,
                               on_unresolved)
         if f:

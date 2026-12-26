@@ -1077,19 +1077,42 @@ class BreaksInsideALine(GitRepoCase):
         base = self.git("rev-parse", "HEAD").strip()
         for sep in ("\r", "\x0c", "\x85"):
             with self.subTest(sep=repr(sep)):
-                for path, (text, _rule) in self.SAME_LINE.items():
+                active = self.SAME_LINE if sep == "\r" else {"config.yml": self.SAME_LINE["config.yml"]}
+                for path, (text, _rule) in active.items():
                     self.write(path, text.format(sep=sep))
-                want = sorted((rule, path) for path, (_text, rule) in self.SAME_LINE.items())
+                want = sorted((rule, path) for path, (_text, rule) in active.items())
                 self.assertEqual(self.scan(), want)  # untracked
                 self.git("add", "-A")
                 self.assertEqual(self.scan(), want)  # staged
                 self.commit("add")
-                for path in self.SAME_LINE:
+                for path in active:
                     os.remove(os.path.join(self.root, *path.split("/")))
                 self.commit("remove")
                 report = detector.scan_range(detector.Repo(self.root), base)
                 self.assertIn(("secret-history", "config.yml"), [(f.rule, f.file) for f in report.blockers])
                 self.git("reset", "-q", "--hard", base)
+
+    def test_non_python_line_separators_inside_strings_are_not_split(self):
+        self.write("README.md", "x\n")
+        self.commit("base")
+        py_marker = "@unittest." + "skip(1)"
+        for sep in ("\u2028", "\u2029", "\x0c"):
+            with self.subTest(lang="py", sep=repr(sep)):
+                self.write("lib/help.py", f'HELP = "Use it like this:{sep}{py_marker}"\n')
+                self.assertEqual(self.scan(), [])
+        # JavaScript/TypeScript also allow U+2028/U+2029 inside string literals.
+        js_marker = "it." + "skip(1)"
+        for sep in ("\u2028", "\u2029"):
+            with self.subTest(lang="js-string", sep=repr(sep)):
+                self.write("src/help.js", f'const HELP = "Use it like this:{sep}{js_marker}";\n')
+                self.assertEqual(self.scan(), [])
+
+    def test_skip_after_u2028_in_javascript_test_is_refused(self):
+        self.write("README.md", "x\n")
+        self.commit("base")
+        js_skip = "it." + 'skip("broken", () => {});'
+        self.write("tests/app.test.js", f"const x = 1;\u2028{js_skip}\n")
+        self.assertEqual(self.scan(), [("test-skipped", "tests/app.test.js")])
 
     def test_a_write_that_puts_a_skip_after_a_lone_cr_is_refused(self):
         from foreman import gate
