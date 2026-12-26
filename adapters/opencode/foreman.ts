@@ -39,7 +39,7 @@ function hookPath(): string {
 
 export const HOOK = hookPath()
 
-/** The interpreter OpenCode was started with, as in the pi extension. */
+/** The interpreter from this process's environment; restart an already-running background service to change it. */
 export const pythonExecutable = () => process.env.FOREMAN_PYTHON || "python3"
 
 /** Run the Python side with one request. Resolves to its answer, or throws an Error saying why there is none. */

@@ -258,6 +258,7 @@ class Plugin(OpenCodeCase):
         home = os.path.join(self.tmp, "home")
         os.makedirs(home, exist_ok=True)
         env = dict(os.environ, HOME=home, USERPROFILE=home)
+        env.pop("FOREMAN_PYTHON", None)
         r = subprocess.run(RUNTIME + [os.path.join(ROOT, "tests", "opencode_plugin.mjs"), self.root, scenario,
                                       *args], capture_output=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr.decode())
@@ -425,6 +426,7 @@ class Plugin(OpenCodeCase):
         home = os.path.join(self.tmp, "home")
         os.makedirs(home, exist_ok=True)
         env = dict(os.environ, HOME=home, USERPROFILE=home, FOREMAN_REVIEWER="1")
+        env.pop("FOREMAN_PYTHON", None)
         r = subprocess.run(RUNTIME + [os.path.join(ROOT, "tests", "opencode_plugin.mjs"), self.root, "reviewer-env"],
                            capture_output=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr.decode())

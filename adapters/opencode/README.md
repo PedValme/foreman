@@ -15,7 +15,8 @@ one request (`../foreman_hosts/neutral.py`) and do what the answer says. OpenCod
 
 Needs Python 3.9 or newer and git. By default the server and TUI run `python3` on the PATH OpenCode runs with.
 If the interpreter has another name (for example, `python` on Windows), set `FOREMAN_PYTHON` to the executable
-name or its full path before starting OpenCode. No npm dependency, no build step.
+name or its full path before starting OpenCode. If OpenCode's background service is already running, run
+`opencode service restart` from a shell that has the variable. No npm dependency, no build step.
 
 ## Install it
 
