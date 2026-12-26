@@ -378,6 +378,17 @@ def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None)
     value = m.group("value")
     if not plausible_secret(value, allow_spaces):
         return False
+    # Settings that merely name the secret word: a token budget is a count, a
+    # tokenizer names a model, and a locale file's password key holds its
+    # translation. A generated-looking value under any of them still counts.
+    key = _key_name(text, m).lower()
+    clean = value.strip().rstrip(',;').strip('"\'')
+    if re.fullmatch(r'(?:max|min)_tokens|token_(?:count|limit|budget)', key) and clean.isdigit():
+        return False
+    if key == 'tokenizer' and re.fullmatch(r'[a-z0-9]+(?:[-/][a-z0-9.]+)+', clean):
+        return False
+    if key == 'password' and path and re.search(r'(?:^|/)(?:locales?|i18n|translations?)/', path) and clean.isalpha():
+        return False
     if not (path and IS_YAML.search(path)):
         return True  # the Kubernetes and Helm exemption is for their manifests and values files only
     value = value.strip().rstrip(",;").strip("\"'")
@@ -436,7 +447,7 @@ def has_secret(text: str, path: Optional[str]) -> bool:
             or _url_secret(text)
             or bool(path and IS_YAML.search(path) and (_value_rule(SECRET_YAML, text, True, path)
                                                          or _value_rule(SECRET_LIST, text, True, path)))
-            or bool(path and IS_CONFIG.search(path) and _value_rule(SECRET_CONFIG, text))
+            or bool(path and IS_CONFIG.search(path) and _value_rule(SECRET_CONFIG, text, path=path))
             or bool(path and IS_SHELL.search(path) and any(_value_rule(r, text) for r in SECRET_SHELL))
             or _jwt_secret(text))
 
