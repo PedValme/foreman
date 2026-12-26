@@ -39,8 +39,11 @@ function hookPath(): string {
 
 export const HOOK = hookPath()
 
+/** The interpreter OpenCode was started with, as in the pi extension. */
+export const pythonExecutable = () => process.env.FOREMAN_PYTHON || "python3"
+
 /** Run the Python side with one request. Resolves to its answer, or throws an Error saying why there is none. */
-export function ask(request: Request, hook = HOOK, python = "python3", limit = TIMEOUT_MS): Promise<Answer> {
+export function ask(request: Request, hook = HOOK, python = pythonExecutable(), limit = TIMEOUT_MS): Promise<Answer> {
   return new Promise((done, fail) => {
     let child
     try {
@@ -425,7 +428,7 @@ export default {
       options: { codemode: false }, // in the model's own list, not behind OpenCode's Code Mode
       execute: async (input: any, context: any) => {
         const cwd = context?.sessionID ? await placeOf(String(context.sessionID)) : base
-        const said = checkAnswer(await ask({ event: "check", cwd, path: input?.path }, HOOK, "python3", CHECK_MS))
+        const said = checkAnswer(await ask({ event: "check", cwd, path: input?.path }, HOOK, pythonExecutable(), CHECK_MS))
         if (said instanceof Error) throw said
         return { content: said }
       },
@@ -485,7 +488,7 @@ export default {
         const model = await sessionModel(session)
         try {
           answer = await ask({ event: "turn_end", cwd: base, session, turn: turns.get(session) ?? "",
-                               ...(model ? { model } : {}) }, HOOK, "python3", COMMAND_MS)
+                               ...(model ? { model } : {}) }, HOOK, pythonExecutable(), COMMAND_MS)
         } catch (e) {
           fault(session, e as Error)
         }
@@ -540,7 +543,7 @@ export default {
             // dialog of several options, and `attended` stays false for every command but `allow`, so a command
             // that would ask (which repository) answers with the list and what to type instead.
             answer = await ask({ event: "command", args, cwd: base, session: String(input.sessionID ?? ""), attended,
-                                 ...(model ? { model } : {}) }, HOOK, "python3", COMMAND_MS)
+                                 ...(model ? { model } : {}) }, HOOK, pythonExecutable(), COMMAND_MS)
           } catch (e) {
             throw new Error(`Foreman could not run (${(e as Error).message}).`)
           }

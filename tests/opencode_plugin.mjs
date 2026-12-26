@@ -95,6 +95,12 @@ if (scenario === "gate") {
   const event = { action: "foreman", effect: "allow", metadata: { message: "why" } }
   await hooks["permission.evaluate"](event)
   out.evaluated = event
+} else if (scenario === "python-selection") {
+  await prompt()
+  out.shell = await tool("shell", { command: "ls" })
+  out.check = await outcome(tools.foreman_check.execute({}, {}))
+  out.idle = await idle()
+  out.command = await command("help")
 } else if (scenario === "requests") {
   out.relative = toolRequests("shell", { command: "ls", workdir: "sub/dir" }, repo, "s1", "t1")[0].cwd
   out.home = toolRequests("shell", { command: "ls", workdir: "~/work" }, repo, "s1", "t1")[0].cwd

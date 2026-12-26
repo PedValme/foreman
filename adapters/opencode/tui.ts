@@ -19,7 +19,7 @@
 // panel (`panel.tsx`, which `/foreman` alone opens) needs OpenCode's own drawing library, so it is loaded apart, and
 // without it every command still answers in a dialog.
 
-import { HOOK, ask, decision, modelOf, needsPerson, questionOf } from "./foreman.ts"
+import { HOOK, ask, decision, modelOf, needsPerson, pythonExecutable, questionOf } from "./foreman.ts"
 import type { Answer, Option, Request } from "./foreman.ts"
 
 type Mounted = import("./panel.tsx").Mounted // types only: the file itself is loaded in `panelOf`
@@ -109,7 +109,7 @@ async function panelOf(ctx: any): Promise<Mounted | undefined> {
       const model = modelIn(ctx, session)
       return { cwd: directory(ctx), session, ...(model ? { model } : {}) }
     },
-    ask: (request, limitMs) => ask(request, HOOK, "python3", limitMs),
+    ask: (request, limitMs) => ask(request, HOOK, pythonExecutable(), limitMs),
     choose: async (title, options) => {
       const choice = ctx.ui.dialog.select({ title, options: selectOptions(options) })
       widen(ctx)
@@ -125,7 +125,7 @@ async function panelOf(ctx: any): Promise<Mounted | undefined> {
 const LONG = /^(review|merge|reject)\b/
 
 /** One `/foreman` the person typed. Exported for the tests. */
-export async function run(ctx: any, input: string | undefined, hook = HOOK, python = "python3"): Promise<void> {
+export async function run(ctx: any, input: string | undefined, hook = HOOK, python = pythonExecutable()): Promise<void> {
   const args = (input ?? "").trim()
   const session = sessionOf(ctx)
   if (needsPerson(args)) {

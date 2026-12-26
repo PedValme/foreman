@@ -13,7 +13,9 @@ Both are thin: for each thing OpenCode tells them, they run `python3 -I <this cl
 one request (`../foreman_hosts/neutral.py`) and do what the answer says. OpenCode's own words for Foreman live in
 `../foreman_hosts/opencode.py`.
 
-Needs Python 3.9 or newer as `python3` on the PATH OpenCode runs with, and git. No npm dependency, no build step.
+Needs Python 3.9 or newer and git. By default the server and TUI run `python3` on the PATH OpenCode runs with.
+If the interpreter has another name (for example, `python` on Windows), set `FOREMAN_PYTHON` to the executable
+name or its full path before starting OpenCode. No npm dependency, no build step.
 
 ## Install it
 
@@ -284,7 +286,7 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   the agent's `opencode run '/foreman merge 7'` is refused anyway.
 - **Two `/foreman` in the TUI's list.** With the folder install, typing `/foreman` lists the server command and the
   TUI part's command under one name (seen); whichever you pick, the TUI part runs.
-- **When the plugin cannot run Python** (no `python3`, an error, no answer within 30 seconds), the agent keeps
+- **When the plugin cannot run Python** (no configured interpreter, an error, no answer within 30 seconds), the agent keeps
   working: a shell command that names git or gh with commit, push, pr or config goes to you as an ask (refused with
   nobody there), every other call runs, and the error is shown once per session, when the run ends, as a failed
   session hook.
