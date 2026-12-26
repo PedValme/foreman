@@ -65,6 +65,8 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
         return None
     if attempt >= pipeline.hermes_nudge_bound():
         return None  # Hermes stops calling anyway
+    if pipeline.state()[1]:
+        return None  # its bounces and its budget cannot be counted: nothing asks for a review
     repo = Repo(root, deadline=deadline)
     diff, _label, omitted = review.worktree_diff(repo)
     if not diff.strip():
@@ -193,11 +195,15 @@ def _tool(args: dict, task_id: str) -> dict:
             allow = False
             limit_note = ("The review budget for this change is used up (%d model calls): Foreman will not call the "
                           "reviewer again for it. Tell the user; they can run `/foreman review --fresh`." % calls)
+        elif not pipeline.count_model_call(ref):  # before the call: one that cannot be counted is not made
+            allow = False
+            limit_note = ("Foreman cannot count this review in its own state (it cannot be read or written now), so it "
+                          "calls no reviewer. Tell the user; they can run `/foreman review`.")
     rec = review.run_review("", keys, where=root, allow_model=allow)
+    if allow and (rec.get("cached") or rec.get("model") is None):
+        pipeline.uncount_model_call(ref)  # no model was called
     if rec.get("verdict") in ("NO_REPOSITORY", "ERROR"):
         return {"verdict": rec["verdict"], "message": rec.get("message", ""), "advisory": TOOL_ADVISORY}
-    if allow and not rec.get("cached") and rec.get("model") is not None:
-        pipeline.count_model_call(ref)  # a model call was made for this change
     last_review = None
     if rec["verdict"] == review.NOT_REVIEWED and limit_note:
         last = review.load(rec.get("slug") or ref.slug, "worktree", ref.branch, root)

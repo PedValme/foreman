@@ -10,7 +10,9 @@ const mod = await import(new URL("../adapters/pi/foreman.ts", import.meta.url).h
 
 const handlers = {};
 const commands = {};
+const tools = {};
 mod.default({
+	registerTool: (definition) => (tools[definition.name] = definition),
 	on: (name, fn) => (handlers[name] = fn),
 	registerCommand: (name, options) => (commands[name] = options),
 });
@@ -83,6 +85,8 @@ if (scenario === "gate") {
 	out.tilde_state = await tool("write", { path: "~/.foreman/grants.json", content: "{}" });
 	out.at_settings = await tool("write", { path: "@.pi/settings.json", content: '{"extensions": []}' });
 	out.at_test = await tool("write", { path: "@tests/test_new.py", content: `import pytest\n\n${SKIP}\ndef test_new():\n    pass\n` });
+	const check = (params) => tools.foreman_check.execute("c1", params, undefined, undefined, context(false)).then((r) => JSON.parse(r.content[0].text), (e) => e.message);
+	out.check = { tools: Object.keys(tools), call: (await tool("foreman_check", { path: repo })) ?? null, here: await check({}), there: await check({ path: join(repo, "tests") }), nowhere: await check({ path: join(repo, "gone") }) };
 	out.help = await command("help", false);
 	out.status = await command("status", false);
 	out.help_json = await command("help", false, "json"); // --mode json: standard output is pi's event stream
@@ -137,6 +141,21 @@ if (scenario === "gate") {
 	out.unicode_spaces = r("tests/test\u00A0a\u2003b\u3000c.py", "/repo", "linux");
 	out.bad_url = r("file://host/x", "/repo", "linux");
 	out.bad_url_request = mod.toolRequests("my_tool", { path: "file://host/x" }, { cwd: "/repo", session: "s", turn: "" });
+} else if (scenario === "as-written") {
+	// pi 1.11 writes to the path as given; an older pi, to the one without its `@` and with plain spaces
+	const base = { cwd: "/repo", session: "s", turn: "" };
+	const paths = (name, input) => mod.toolRequests(name, input, base).map((r) => r.path);
+	out.at = paths("write", { path: "@scope/tests/test_a.py", content: "x" });
+	out.wide = paths("write", { path: "tests/a\u3000b.py", content: "x" });
+	out.plain = paths("write", { path: "tests/a.py", content: "x" });
+	out.edits = paths("edit", { path: "@scope/a.py", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "d" }] });
+	// `edit` finds a file whose name has the curly apostrophe macOS writes; `write` would create another file
+	const here = { ...base, cwd: repo };
+	const name = "tests/it's.py";
+	out.curly_edit = mod.toolRequests("edit", { path: name, oldText: "a", newText: "b" }, here).map((r) => r.path);
+	out.curly_write = mod.toolRequests("write", { path: name, content: "b" }, here).map((r) => r.path);
+	const args = { path: "@scope/tests/test_cart.py", edits: [{ oldText: process.env.OLD, newText: process.env.NEW }] };
+	out.edit = await tool("edit", args, context(true));
 } else if (scenario === "quick") {
 	out.gated = JSON.parse(process.env.QUICK_COMMANDS).map((c) => mod.looksGated(c));
 } else if (scenario === "ask") {

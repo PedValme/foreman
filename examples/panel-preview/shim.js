@@ -80,7 +80,28 @@
   // The chat a composer.top contribution sits above; the real one answers for its own chat.
   var ComposerSession = React.createContext({ sessionId: 'chat-1', storedSessionId: 'chat-1' })
 
+  // Hermes's model menu, reduced to a list of the models `preview.models` gives ([provider, model] each).
+  var MenuOpen = React.createContext({ open: false, set: function () {} })
+  var CloseMenu = React.createContext(function () {})
+  function DropdownMenu(props) { return React.createElement(MenuOpen.Provider, { value: { open: props.open, set: props.onOpenChange } }, React.createElement('span', { className: 'pv-menu' }, props.children)) }
+  function DropdownMenuTrigger(props) {
+    var menu = React.useContext(MenuOpen)
+    return React.cloneElement(props.children, { 'aria-expanded': Boolean(menu.open), onClick: function () { menu.set(!menu.open) } })
+  }
+  function DropdownMenuContent(props) { return React.useContext(MenuOpen).open ? React.createElement('div', { className: 'pv-menu-list', role: 'menu' }, props.children) : null }
+  function ModelCatalogMenu(props) {
+    var close = React.useContext(CloseMenu)
+    preview.modelMenu = props
+    return (preview.models || [['openrouter', 'qwen3-coder'], ['anthropic', 'claude-sonnet-5-6'], ['openai', 'gpt-6']]).map(function (m) {
+      var now = props.controller.current
+      return React.createElement('button', { key: m.join('/'), type: 'button', role: 'menuitemradio', 'aria-checked': now.provider === m[0] && now.model === m[1],
+        onClick: function () { props.controller.select(m[1], m[0]); close() } }, m.join(' / '))
+    })
+  }
+
   M['@hermes/plugin-sdk'] = {
+    DropdownMenu: DropdownMenu, DropdownMenuTrigger: DropdownMenuTrigger, DropdownMenuContent: DropdownMenuContent,
+    ModelCatalogMenu: ModelCatalogMenu, ModelMenuCloseContext: CloseMenu,
     atom: atom,
     useValue: useValue,
     Button: Button,

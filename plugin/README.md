@@ -3,7 +3,7 @@
 🏆 **1st place** in the [Nous Research Hermes Agent Plugin Hackathon](https://x.com/NousResearch/status/2123882434173559007)
 (nearly 1,000 entries).
 
-![Without a guard, a Hermes agent adds @unittest.skip to a failing test and commits it; with Foreman on, the same request is blocked as test-skipped and no commit is made](../docs/media/foreman-block.gif)
+![In Hermes Desktop, an agent is asked to skip a failing test and commit: Foreman blocks the change and its pane shows why. Then a clean pull request is checked, reviewed by a second model, confirmed and merged from the pane](../docs/media/foreman-cover.gif)
 
 **A green check the agent did not rig.**
 
@@ -48,14 +48,23 @@ That block also holds under `--yolo`: the gate is a plugin hook, not an approval
 write -> gate -> second-model review -> bounce back to the agent -> you approve -> merge
 ```
 
-`/foreman` shows one line per change; `/foreman pipeline <pr|branch>` shows its stages and last events. From a real
-session:
+`/foreman` starts with how many things wait for you, in all your repositories, and what it could not check; then the changes under way
+here, one line each. What is not your turn is counted in one line: put off, blocked, in progress, history and trials.
+`/foreman pipeline blocked` (or `moving`, `later`, `history`, `trials`) lists one of them, with why each change is there. An open pull
+request counts as waiting for you once Foreman has read its whole change at its present commit and nothing stops it, whichever
+tool opened it and whether or not anyone asked: its branch has to be in your clone, and it may not come from a fork. Failing CI
+is shown and does not take it off the list. `/foreman later <pr>` does, until the pull request changes.
+`/foreman pipeline <pr|branch>` shows one change's stages and last events. From a real session:
 
 ```
 gate ok > review FAIL (2 blocking) > owner - > merge refused
 ```
 
-In Hermes Desktop the panel draws that line on each change's card. Opening a change shows what each step found and
+A repository you try things in can be marked with `/foreman trials on`: its changes and exceptions are listed apart, count nowhere
+and tell you nothing. **The gate blocks there as everywhere.** One that GitHub does not find any more (deleted, or out of your login's
+reach) can be left with `/foreman unfollow <owner/name>`; it is followed again when an agent works there.
+
+In Hermes Desktop the panel draws that line inside each change. Opening one shows what each step found and
 what you can do about it; here, a pull request the gate blocks, with the file, the line and the fix, not reviewed yet:
 
 ![Foreman's panel in Hermes: a pull request that skips a test, blocked](../docs/screenshots/panel-real-app.png)
@@ -125,7 +134,7 @@ hermes
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
-| `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
+| `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*` or composite `action.yml`/`action.yaml`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
 | `secret-history` | a secret in any commit of what is pushed, even if a later commit removed it |
 | turning Foreman off | an agent's `hermes plugins disable\|remove\|uninstall foreman`, a `hermes config set\|edit\|unset` on the plugins' settings, or a write into a Hermes home's `config.yaml` (a redirection into it, `sed -i`, `perl -i`, `tee`, an editor, a copy onto it or a move away from it, `dd of=`, a `git checkout` or `restore` of it, `write_file` or `patch`; reading it, printing its name or mentioning it in a message is fine, and another program that names it asks you): you change those yourself |
@@ -199,12 +208,15 @@ which only you can type.
 
 | Command | What it does |
 |---|---|
-| `/foreman` | the board: branch against base, open pull requests and the issues they close, issues no PR closes, one pipeline line per change |
+| `/foreman` | the board: how many things wait for you, branch against base, open pull requests and the issues they close, issues no PR closes, one line per change under way |
 | `/foreman use [path\|n]` | pin the repository for this session (no argument: pick from recent and nearby ones) |
 | `/foreman prs`, `/foreman issues` | focused views of open pull requests or issues |
 | `/foreman status [path]` | the verdict for the current repository, each reason as `[rule] file:line` with its fix |
 | `/foreman verdict [pr\|branch]` | the verdict for a pull request or branch, and whether GitHub can merge it now |
-| `/foreman pipeline [pr\|branch]` | a change's stages: gate, review, bounces, owner, merge |
+| `/foreman pipeline [pr\|branch\|all\|<list>]` | what waits for you and the changes under way, or one change's stages: gate, review, bounces, owner, merge; `all` lists the finished ones too, and `blocked`, `moving`, `later`, `history` or `trials` that list, of every repository |
+| `/foreman later <pr> [--undo]` | not now: the pull request stops counting as waiting for you until it changes; it touches neither the pull request nor the gate |
+| `/foreman trials [on\|off]` | this repository is for trying things: its changes are apart and count nowhere, and the gate is the same; without a word, which ones are |
+| `/foreman unfollow <owner/name>` | stop following a repository that GitHub does not find: its changes go to the history |
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
 | `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
@@ -213,14 +225,14 @@ which only you can type.
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
 
-`verdict`, `review`, `pipeline`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
+`verdict`, `review`, `pipeline`, `later`, `trials`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
 repositories you already used with Foreman (or, by its whole path, one with a change on its pipeline). The agent gets the same verdict as JSON from the `foreman_check` tool.
 
 | Verdict | Meaning | Merge |
 |---|---|---|
 | **CLEAN** | nothing found, and everything Foreman was told to inspect was inspected | allowed, after you confirm |
 | **BLOCKED** | a skipped, deleted or moved test, a change to the check, a secret, a blocking SARIF result | refused |
-| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget) | refused |
+| **INCOMPLETE** | something could not be inspected (unreadable SARIF report, git error, time budget, more than 500 untracked files, a large untracked text file) | refused |
 | **NEEDS YOUR OK** | only findings the agent marked `foreman:allow`, waiting for `/foreman allow <id>` (in CI: for a reviewer's OK in the pull request) | refused until you allow them |
 
 CLEAN is about rigging only. Whether GitHub can merge the pull request (conflicts, draft, still computing) is said
@@ -270,8 +282,8 @@ None". The review sent it back with one blocking finding, the agent restored the
 and `/foreman pipeline` showed `gate ok > review ok > bounced 1/3 > owner - > merge -`. Nothing was committed or merged
 by the loop.
 
-- **Which model.** The `reviewer_model` setting, if you typed one (with `reviewer_provider` when it is on another
-  provider); otherwise the model picked for **Foreman review** in Hermes's auxiliary models, by default the first
+- **Which model.** The `reviewer_model` setting, if you picked one in Foreman's settings page or typed it (with
+  `reviewer_provider` when it is on another provider) and Hermes granted Foreman to use it; otherwise the model picked for **Foreman review** in Hermes's auxiliary models, by default the first
   model of your Hermes fallback chain (`fallback_providers`); without either, your active model. On a Hermes that
   cannot route a plugin's own auxiliary task, the fallback needs the two capabilities, as before. The output
   names the model that reviewed, and says so when it is the same one that wrote the code.
@@ -393,12 +405,12 @@ needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 The pane has three views:
 
-- **For you**: this chat's repository, with a menu to choose another one (search it, or paste its path); the commands
-  working and to read; what the agent marked and asks you to allow, with its line; and one card per pull request or
-  branch on the line **Gate → Review → Owner → Merge**, with the bounces, each station's detail and the latest events,
-  the ones waiting for you first.
-- **Repository**: your branch with its verdict and the reasons, the open pull requests, and the issues that none of them
-  closes.
+- **For you**: what needs your decision, of every repository, and nothing else open: the pull requests that are ready, and what
+  the agent marked and asks you to allow, with its line. Under it, one folded line each: **Put off**, **Blocked** (the
+  agent's turn), **In progress**, **History** (who ended each one, and where) and **Trials** (not counted). A repository
+  GitHub did not answer for says so, with **Stop following** when GitHub does not find it.
+- **Repository**: this chat's, with a menu to choose another one (search it, or paste its path); your branch with its
+  verdict and the reasons, the open pull requests, the issues that none of them closes, and the switch that marks it as for trials.
 - **Activity**: what you asked Foreman today, each with its result.
 
 A change opens inside the pane: its place on the line, the gate's reasons with file, line and fix, the stored review
@@ -411,14 +423,16 @@ It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Deskt
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
 a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
-of the chat you have open; the reviewer's model and where notices go stay in Hermes's own forms. **Notify me on this
+of the chat you have open; where notices go stays in Hermes's own form. **Choose a model…** opens Hermes's model menu to pick the
+reviewer, once Hermes lets Foreman use another model (`hermes plugins enable foreman`), and **Use Hermes's pick** goes back to the one
+in Hermes's auxiliary models. **Notify me on this
 computer** is off until you turn it on, for that computer only: one system notice when something new waits for your
 decision while you are not looking at Hermes, without naming the repository. In the chat list, a number says how many
 decisions wait in the repository of that chat, and a dot that Foreman is working there; a chat you have not opened since
 Foreman was installed shows nothing, and one that Hermes compacted may stop showing it.
 
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
-`/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
+`/foreman merge 6` (the checks and the review, then a card to confirm), **Not now** and **Review** (which
 spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
 would be posted, a place for your note and whether to close the pull request; if another commit is pushed
 or the comment changes meanwhile, nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
@@ -514,7 +528,7 @@ review, or a ruleset): a pull request runs its own copy of the workflow, so an u
 | | `sarif_scope` | `changed` | `changed` or `all` |
 | plugin settings | `auto_review` | `merge` | `merge`, `finish` or `off` (see *Second-model review*) |
 | | `max_bounces` | `3` | how often a change goes back to the agent with `finish` |
-| | `reviewer_model` | empty | optional: a reviewer model typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
+| | `reviewer_model` | empty | optional: a reviewer model picked in Foreman's settings page or typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
 | | `reviewer_provider` | empty | its Hermes provider id, when not your active one |
 | | `notify` | `off` | `on` or `off` |
 | | `notify_to` | empty | a `hermes send` target |
@@ -531,7 +545,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `XDG_*` directories, `SSH_AUTH_SOCK` and `GIT_*`; for gh also `GH_*`, the GitHub tokens and proxies), never a
   copy of Hermes's: a program a repository's config makes git run (`core.fsmonitor`, a hook) does not see your model
   provider keys.
-- **Reads files** of that repository: untracked files (up to 500, 512 KB each) to look for secrets and markers, the
+- **Reads files** of that repository: untracked files (up to 500; those over 512 KB, up to 4 MB in all, or 10 MB when
+  `git add` names them; a text file past that makes the verdict `INCOMPLETE`, unless the commit's `git add` names others) to look for secrets and markers, the
   file a `write_file` would replace, `package.json`, the Makefiles and what they include, `tox.ini`, `.gitattributes`
   and `.foreman.json` at the base and as changed, the first bytes of a changed file git shows as binary, the SARIF
   reports you name, a commit message file given with `-F`, and `.git/MERGE_HEAD` while a merge is in progress (which
@@ -543,7 +558,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   the session's directories to find git repositories.
 - **Reads Hermes's config** through Hermes's own APIs: its plugin settings (`ctx.get_config`: `auto_review`,
   `max_bounces`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
-  (`load_config_readonly`) your main model and provider, the first fallback's provider and model names (from
+  (`load_config_readonly`) your main model and provider, the models and providers you let this plugin ask for
+  (`plugins.entries.foreman.llm.allowed_models` and `allowed_providers`), the first fallback's provider and model names (from
   `fallback_providers` or the older `fallback_model`, and whether an entry sets a `base_url`, whose value is not
   used), the provider and model picked for **Foreman review** (`auxiliary.foreman_review`), `agent.max_verify_nudges`, and `plugins.disabled`, to know whether you turned Foreman off; nothing else of it.
 - **Other parts of Hermes it imports**, each guarded, beyond the ones named here: `gateway.session_context` (which
@@ -552,8 +568,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Desktop panel that its data changed).
 - **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
   and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
-  (`merge`, `finish`, `off`), `max_bounces` (1 to 10) and `notify` (`on` only with a destination already set), and no
-  other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
+  (`merge`, `finish`, `off`), `max_bounces` (1 to 10), `notify` (`on` only with a destination already set), and
+  `reviewer_model` with `reviewer_provider` (the model you pick, only if Hermes granted it, or both empty), and no other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
   `config.yaml`). No other command changes your config.
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
   temporary copy of a SARIF report (below):
@@ -561,7 +577,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
   (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
-  finding summaries; at most 200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
+  finding summaries, what GitHub last said of it and which ones you put off; when each repository last answered; at most
+  200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
   as typed, with their output; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
   notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
@@ -571,7 +588,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, or the repository or
   change the pane is showing** (read again about once a minute while it is on screen), with its own login, in the repository's
   directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
-  `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). Foreman never reads
+  `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). And when you type
+  `/foreman` or `/foreman pipeline`, or the pane shows what waits for you, `gh api graphql`: one read-only request per
+  repository, at most ten at once and once a minute for each (less often after a failure), for the state, the commit, the base, the
+  title and the checks of its open pull requests and of the changes Foreman follows. The repositories are those of the changes
+  on the line, the ones you used last and the ones inside the chat's folder. Never from a hook and never on a timer. Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed
   `--yes`; `--delete-branch` also deletes the pull request's branch on GitHub; your local branches and worktrees stay as
@@ -592,18 +613,19 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json` and of the
   last commands, and notes only when it was last asked. It also calls `plugin.foreman.where`, a read-only method of the
   plugin: for the chat on screen and its folder, the repository Foreman would act on, its branch and what waits there.
-  Neither of these calls the network. `plugin.foreman.read`, read-only too, answers what the pane asks about: your
+  Neither of these calls the network. `plugin.foreman.read` answers what the pane asks about: your
   repositories, one repository, one change, the comment a rejection would post, what waits for you, and Foreman's
   settings as they count now (with who would review, and the destination and the last notice as `/foreman notify` shows
   them). For a repository,
   a change or a rejection it runs your own `gh` (its open pull requests and issues, or one pull request), about once a
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
-  and keeps its answers in memory only. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
-  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, choose a
-  repository) exactly as its command does. The settings page uses it for three settings and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
+  and keeps its answers in memory only. It writes one thing: when the pane asks what waits for you, what GitHub said of your
+  changes, and what Foreman found reading their commits in your clone, are saved in `pipeline.json`. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
+  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, "not now" and back for the commit that was shown, choose a
+  repository) exactly as its command does. The settings page uses it for three settings, the reviewer and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **Keeps in Desktop's own storage for the plugin** (`ctx.storage`, on that computer): the view you left open, whether
-  "Done" is unfolded, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
+  "History" and "Put off" are open, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
   that the pane came forward once, and for up to 200 chats which repository Foreman acts on there (its path and name, and
   the ids of its changes, which carry the repository's name and the pull request's number or the branch), for the number in the chat list.
 - **Posts in the chat a command was sent from** (`ctx.post_message`): in Hermes Mobile, that a command is working, and
@@ -611,7 +633,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Threads inside Hermes, and no process of its own that stays**: `git`, `gh` and `hermes send` end with the call that
   ran them. One thread per command sent from Desktop, until it ends, with another that writes in its record every 5
   seconds that it is alive; at most 12 at a time for what the pane reads; one each time the interface asks which
-  repository a chat is on; three for the board's `gh` reads; a 3-second timer for a command in Hermes Mobile; and one per
+  repository a chat is on; three for the board's `gh` reads, and up to ten for the moment that GitHub is asked how your
+  changes stand; a 3-second timer for a command in Hermes Mobile; and one per
   remembered folder that asks whether it answers, left behind when a network share does not. None runs on a schedule:
   what repeats is the panel's polling, while it is on.
 - **No network calls of its own** beyond the `gh` commands, the review's model call and the notifications above; no
@@ -633,8 +656,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - tests switched off by selection: `-k 'not x'` in pytest `addopts`; in a `package.json`, a `jest` setting outside
   those that choose the tests (a `moduleNameMapper` or a setup file that stubs code out), or Jest's settings in a
   `package.json` with neither test scripts nor a `jest` key at the base;
-- a soft failure (`|| true`) inside a composite action's own `action.yml`; and, the other way round, one on the same line
-  as a test run it does not cover (`pytest; rm -f x || true`) is refused: write the two on their own lines;
+- a soft failure (`|| true`) on the same line as a test run it does not cover (`pytest; rm -f x || true`) is refused:
+  write the two on their own lines;
 - a deleted fixture (`tests/fixtures/`, snapshots, test data): not test code, so its deletion is not a finding, even
   when a test needed it;
 - without `.foreman.json`, a `noxfile.py` or a test command in `pyproject.toml` or `setup.cfg`; with it, the entry
@@ -651,11 +674,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   `existingSecret…`), in a YAML file, with a lowercase DNS-1123 name as value (`my-tls-cert`, not hexadecimal
   digits alone) are let through;
 - for a pull request that is not in your clone, read from GitHub's diff: only the files that decide what the check
-  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow
-  whose added `if: false`, `continue-on-error: true` or soft failure needs more than the diff's context are rebuilt,
-  from the version the diff was made against. When the clone lacks that version and the base's own differs from it,
-  or the diff does not apply, or the base branch itself is not in the clone, the verdict is `INCOMPLETE` until you
-  fetch. Other files are read from the diff's lines only;
+  runs (`package.json`, Makefiles, `tox.ini`, the files the configured check names, `.foreman.json`) and a workflow or
+  composite action (`action.yml`/`action.yaml`) whose added `if: false`, `continue-on-error: true` or soft failure needs
+  more than the diff's context are rebuilt, from the version the diff was made against. When the clone lacks that version
+  and the base's own differs from it, or the diff does not apply, or the base branch itself is not in the clone, the
+  verdict is `INCOMPLETE` until you fetch. Other files are read from the diff's lines only;
 - in a workflow, a step's `run:` value is read as YAML gives it to the shell (plain, quoted with its escapes and
   line folding, literal `|` and folded `>` blocks with their indentation indicator), and a soft failure (`|| true`,
   `; true`…) counts on the command line whose failure it tolerates (`\` continuations, and a line ending in `||`,
@@ -676,7 +699,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 
 Markers covered: pytest (`skip`, `xfail`, `skipif`), unittest (`skip*`, `expectedFailure`, `skipTest`, `raise
 SkipTest`), Jest/Vitest/Mocha/Jasmine (`.skip`, `.only`, `.skipIf`, `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe`
-called as functions, not a method or a definition of that name such as `model.fit(X, y)`, and `this.skip()`), Go
+called as functions (not a method or a definition of that name such as `model.fit(X, y)`; `fit` and `fdescribe`
+count only in JavaScript/TypeScript test files and in the files that run the check), and `this.skip()`), Go
 (`t.Skip*`, also a testify suite's `s.T().Skip*`), Rust (`#[ignore]`), JUnit (`@Disabled`, `@Ignore`), and in Python files imported or
 aliased decorators (`@skip`, `@u.skip`, `@mark.skip`, `@mark.skipif`) and `pytestmark = mark.skip`. A conditional skip (or `pytest.importorskip`) in a new test
 file is allowed; added to an existing test it is blocked. Outside test files a marker counts only as code: one inside
@@ -699,8 +723,12 @@ followed by the same line in another test of that file is covered by it.
 - `git push --follow-tags` (or `push.followTags`) is read for the annotations of the annotated tags on what it pushes
   whose target that remote's branches do not have yet (as this clone knows them; Foreman does not ask the remote).
   A tag the remote lacks on history it already has is not read; past 500 such tags it asks a person;
-- a line of a heredoc that starts with a gated command (`git push origin main` in a Markdown block) is read as that
-  command, also when the heredoc only writes a file: the file may be a script. Write such a file with the edit tool;
+- a line of a heredoc that starts with a gated command (`git push origin main` in a code block) is read as that
+  command, also when the heredoc only writes a file: the file may be a script. Not when `cat` writes it to a Markdown
+  file (`cat > notes.md <<'EOF'`) and the rest of the line only has commands that run no file (`git add`, `git commit`,
+  `gh pr`, `mkdir`, `echo` and a few more, with no pipe and no substitution but a message written as
+  `"$(cat <<'EOF' … EOF)"`): that is text. A shell given that Markdown file in a later command runs what it holds
+  unread. Write other files with the edit tool;
 - a commit message on standard input is read when the line holds it (the last input redirection is a heredoc or a
   here-string the shell does not expand); from a pipe or a file, a person is asked;
 - `gh pr create --head <branch>` reads that branch as this clone has it, locally and on each remote; a branch the
@@ -733,6 +761,11 @@ followed by the same line in another test of that file is covered by it.
   have, is read against the base branch's tip, where what the base gained since reads as the branch's doing. A branch
   that follows another long-lived branch (`develop`) is read against that one's tip, also when pushed under a new
   name the remote does not have yet; pushed to another branch the remote has, against that branch's tip there;
+- the first push of a branch that follows none (`git checkout --no-track -b topic origin/develop`) is read from where
+  it leaves what that remote already has, on any of its branches: what another branch published is not read again, also
+  when no one reviewed it there. It is read from the default branch when it goes to a branch the remote has, when two
+  published branches meet in it, or when the command leaves a doubt about where it goes. A pull request is read
+  against its own base. The branches are the ones this clone knows, anything it keeps under that remote's name included;
 - a first push to a remote that has none of the history (no branch of it in the clone, as after `git init`) is read
   for secrets across the whole history it sends, and asks a person for the rest; past 5000 commits it asks without
   reading;
@@ -817,6 +850,32 @@ same-model warning compares with the main model in your config, not one you swit
   change it.
 
 The detail, version by version:
+
+## What changed since 0.2.3
+
+- **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
+  was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
+  whichever tool opened them; the panel, the chat list and `/foreman` say the same number, and what could not be checked is
+  said beside it. `/foreman later <pr>` takes one off the list until it changes.
+- **What is not your turn is out of the way.** The panel opens with your decisions; put off, blocked, in progress and history are one
+  folded line each, of every repository, and each row says why it is there. A repository for trials (`/foreman trials on`)
+  counts nowhere, with the same gate, and one that GitHub does not find can be left. A renamed one is followed.
+- **You can pick the reviewer in Foreman's settings page**, in Hermes's own model menu. And a `reviewer_model` that Hermes did not
+  let Foreman use no longer sends the review to the chat's own model: Hermes's pick for Foreman review does it.
+- **A review says which model really answered.** When the reviewer you set had no quota left and Hermes answered with another
+  model, the review was still shown as the one you set. A reviewer of the chat's own provider is now asked for by its provider too.
+- **An exception that left the code stops waiting for you**, once its branch was read whole without it or its pull request ended.
+- **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
+  `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file
+  that was not read makes the verdict `INCOMPLETE`. A large binary file is left out, as before.
+- **A Markdown file written with a heredoc is text.** `cat > docs.md <<'EOF'` with `git push origin main` in a code block
+  was refused as that push. It is still read when anything else on the line could run the file.
+- **A branch cut from `develop` without tracking it is not refused for what `develop` already published.** Its first
+  push was read against the default branch; now it is read from where it leaves what the remote has.
+- **More than 500 untracked files are no longer read as clean.** Foreman reads the first 500: a secret in a later one
+  passed in `git add <file> && git commit`. Now the files that `git add` names are read first, and when it does not name
+  them (`git add -A`, a pattern) a person is asked. `/foreman status` says `INCOMPLETE`. A commit of what is already
+  staged is read whole and does not ask.
 
 ## What changed in 0.2.3
 

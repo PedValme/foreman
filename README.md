@@ -3,7 +3,7 @@
 🏆 **1st place** in the [Nous Research Hermes Agent Plugin Hackathon](https://x.com/NousResearch/status/2123882434173559007)
 (nearly 1,000 entries).
 
-![Without a guard, a Hermes agent adds @unittest.skip to a failing test and commits it; with Foreman on, the same request is blocked as test-skipped and no commit is made](docs/media/foreman-block.gif)
+![In Hermes Desktop, an agent is asked to skip a failing test and commit: Foreman blocks the change and its pane shows why. Then a clean pull request is checked, reviewed by a second model, confirmed and merged from the pane](docs/media/foreman-cover.gif)
 
 **Stop your coding agent from rigging its own green check.** When an agent cannot make a test pass, it can skip
 it, delete it, or change what the check runs, and still hand you a green build. Foreman reads the actual diff
@@ -51,10 +51,10 @@ Use both. The hook corrects the agent while it works. The check in CI is the one
 | In | Install | What you get |
 |---|---|---|
 | Hermes Agent, 0.23.4 or later | `hermes plugins install foreman --enable`, from Hermes's plugin catalog; or, at a commit you reviewed, `hermes plugins install PedValme/foreman/plugin --ref <commit SHA> --enable` | everything: the gate, the review, `/foreman`, notices to your phone and a panel in Hermes Desktop |
-| Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, `/foreman:status` and `/foreman:allow` |
-| Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate` | the gate, the review and `foreman status` |
-| pi | `pi install git:github.com/PedValme/foreman` | the gate, the review and `/foreman` |
-| OpenCode | `opencode plugin add git+https://github.com/PedValme/foreman.git` | the gate, the review and `/foreman` in its terminal interface |
+| Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` | the gate, the review, and `/foreman`: a panel beside the chat to decide, merge and reject |
+| Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate`, then trust its hooks with `/hooks`: until then nothing is checked, and `codex exec` does not say so | the gate, the review, and `foreman` as a prompt: the board, and what only you decide, confirmed in Codex's dialog |
+| pi | `pi install git:github.com/PedValme/foreman` | the gate, the review, and `/foreman`: a panel over the prompt to decide, merge and reject |
+| OpenCode 2 (`@opencode/cli`); on 1.x it does not load and nothing is checked | `opencode plugin add git+https://github.com/PedValme/foreman.git` | the gate, the review, and `/foreman` in its terminal interface: a panel beside the chat to decide, merge and reject |
 
 The words in that table, once:
 
@@ -80,9 +80,9 @@ tiny project with one bug and one failing test.
 *Foreman's panel in Hermes 1.0.8, with real data: a pull request of the demo repository `PedValme/foreman-demo` that skips a test, blocked, with the line and the fix.*
 
 Outside Hermes the package is called `foreman-gate` and needs Python 3.9 or newer as `python3`, and git; without
-that Python the agent goes on with no gate and shows the error. What each one does, what was seen in a real
-session and its limits are in [`adapters/README.md`](adapters/README.md). Each was tried on macOS, none on Windows
-yet.
+that Python git and gh commands are held with the error, except in Codex, where the agent goes on with no gate. What each one does, what was seen in a real
+session and its limits are in [`adapters/README.md`](adapters/README.md). Each was tried on macOS, and its gate on
+Windows.
 
 ## In CI, for any agent
 
@@ -144,6 +144,17 @@ gate does not follow are listed in [`plugin/README.md`](plugin/README.md), under
 - The first pull request from outside, by [sys-dev-git](https://github.com/sys-dev-git), taught the detector that
   the marker a history scrubber leaves is not a secret
   ([#57](https://github.com/PedValme/foreman/pull/57)).
+
+## Who maintains it
+
+Foreman is maintained by Pedro Valencia ([@PedValme](https://github.com/PedValme)). He decides what it does and what
+ships. Most of the code is written by coding agents under his direction, and they commit as
+[@pedrovalme-bot](https://github.com/pedrovalme-bot), so that what an agent did is never signed as a person's. Foreman
+checks their pull requests too.
+
+Found something it refuses and should not, or lets through and should not?
+[Open an issue](https://github.com/PedValme/foreman/issues) with the command or the diff. Security reports go through
+[SECURITY.md](SECURITY.md).
 
 ---
 

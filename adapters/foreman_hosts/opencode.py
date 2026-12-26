@@ -258,7 +258,9 @@ def _fresh_session(env=None):
         base = dict(os.environ if env is None else env)
         program = core.harness_program(PROGRAM, base)
         agent = "foreman-reviewer-" + secrets.token_hex(4)
-        argv = [program, "run", "--standalone", "--archived", "--format", "json", "--agent", agent]
+        # A title of its own: without one OpenCode asks a model for it, with the whole diff in that second request.
+        argv = [program, "run", "--standalone", "--archived", "--title", "Foreman review", "--format", "json", "--agent",
+                agent]
         if model:
             argv += ["-m", model]
         # OpenCode has no flag that makes a model answer in a JSON schema: the schema goes in words, with a seal the
@@ -312,6 +314,7 @@ def host(request=None) -> core.Host:
         fresh_session=_fresh_session(), efforts=(), session=lambda: neutral.session(request),
         # Merge and reject too, for the person at the TUI; through the server command they find nobody attending.
         reviewer_caveat=CAVEAT, board=core.BOARD_READS + core.BOARD_WRITES, attended_where=ATTENDED_WHERE,
+        notices=True,  # its TUI part says when
         turn_review=True,  # the plugin gives the end of a turn a command's time (adapters/opencode/foreman.ts)
     )
 

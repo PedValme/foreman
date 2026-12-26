@@ -18,6 +18,7 @@ from foreman_hosts import core, neutral, pi
 # Built from parts, as in the other tests: Foreman reads its own test files, and a literal marker here would be
 # a finding in this repository's pull requests.
 SKIP = "@pytest.mark." + "skip"
+EVENTS = ["agent_before_settle", "agent_settled", "before_agent_start", "session_shutdown", "session_start", "tool_call"]
 SKIPPED = "import pytest\n\n\n" + SKIP + "\ndef test_total():\n    assert 1 + 1 == 2\n"
 MARKED = ("import pytest\n\n\n" + SKIP + "  # " + MARKER + " flaky upstream\ndef test_total():\n"
           "    assert 1 + 1 == 2\n")
@@ -113,6 +114,26 @@ class SwitchingOff(PiCase):
         self.assertEqual(self.ask("write", path=settings,
                                   content='{"extensions": ["/src/foreman/adapters/pi/foreman.ts"], "theme": "x"}'), {})
 
+    def test_a_package_kept_in_the_list_that_loads_nothing_is_blocked(self):
+        """pi's package filters: the entry still names Foreman, and its extension does not load."""
+        source = "git:github.com/PedValme/foreman"
+        settings = self.write(".pi/settings.json", json.dumps({"packages": [source, "npm:other"]}))
+
+        def write(entry):
+            return self.ask("write", path=settings, content=json.dumps({"packages": [entry, "npm:other"]})).get("action")
+        for extra in ({"extensions": []}, {"extensions": ["other.ts"]}, {"extensions": ["!adapters/pi/*"]},
+                      {"extensions": ["-adapters/pi/foreman.ts"]}, {"extensions": ["!*.ts"], "autoload": False}, {"extensions": ["adapters/*.ts"]}):
+            self.assertEqual(write(dict(extra, source=source)), "block", extra)
+        for extra in ({}, {"skills": []}, {"extensions": ["adapters/pi/*.ts"]}, {"extensions": ["+adapters/pi/foreman.ts"]},
+                      {"extensions": ["!other.ts"]}, {"extensions": ["!*.ts", "+adapters/pi/foreman.ts"]}):
+            self.assertIsNone(write(dict(extra, source=source)), extra)
+        other = json.dumps({"packages": [source, {"source": "npm:other", "extensions": []}]})
+        self.assertEqual(self.ask("write", path=settings, content=other), {})
+        # the project's entry replaces the person's own one: a new file can switch it off too
+        fresh = os.path.join(self.root, "sub", ".pi", "settings.json")
+        off = json.dumps({"packages": [{"source": source, "extensions": []}]})
+        self.assertEqual(self.ask("write", path=fresh, content=off).get("action"), "block")
+
     def test_what_the_person_excluded_themselves_can_still_be_edited(self):
         settings = self.write(".pi/settings.json", '{"extensions": ["!**/foreman.ts"], "theme": "a"}')
         self.assertEqual(self.ask("write", path=settings, old='"a"', new='"b"'), {})
@@ -158,7 +179,7 @@ class TheGate(PiCase):
         self.assertPiWords(help_text)
         self.assertIn("Foreman: CLEAN", self.ask("command", args="status")["reply"])
         self.assertIn("Foreman board: repo", self.ask("command", args="")["reply"])  # the board is the default
-        reply = self.ask("command", args="notify on")["reply"]  # phone notices are Hermes's
+        reply = self.ask("command", args="result")["reply"]  # the result of a command in the background is Hermes's
         self.assertIn("not available in pi yet", reply)
         self.assertIn("/foreman help", reply)
         for name in ("merge 7", "reject 7"):  # pi has them, and with nobody at its interface they do nothing
@@ -304,6 +325,21 @@ class TheExtension(PiCase):
         self.assertEqual(out["bad_url_request"], [{"cwd": "/repo", "session": "s", "turn": "", "event": "write",
                                                    "path": "file://host/x"}])
 
+    def test_a_path_is_inspected_as_written_and_as_an_older_pi_reads_it(self):
+        old = "def test_total():\n    assert 1 + 1 == 2\n"
+        self.write("@scope/tests/test_cart.py", old)
+        self.write("tests/it\u2019s.py", "a\n")
+        out = self.drive("as-written", OLD=old, NEW=SKIP + "\n" + old)
+        here = lambda path: os.path.abspath(os.path.join("/repo", path))
+        self.assertEqual(out["at"], [here("@scope/tests/test_a.py"), here("scope/tests/test_a.py")])
+        self.assertEqual(out["wide"], [here("tests/a\u3000b.py"), here("tests/a b.py")])
+        self.assertEqual(out["plain"], [here("tests/a.py")])
+        self.assertEqual(out["edits"], [here("@scope/a.py"), here("scope/a.py")] * 2)
+        self.assertEqual([os.path.basename(p) for p in out["curly_edit"]], ["it's.py", "it\u2019s.py"])
+        self.assertEqual([os.path.basename(p) for p in out["curly_write"]], ["it's.py"])
+        self.assertTrue(out["edit"]["block"])
+        self.assertIn("@scope/tests/test_cart.py", out["edit"]["reason"])
+
     @unittest.skipIf(os.name == "nt", "the stand-in interpreter is a POSIX shell script")
     def test_the_extension_stops_sending_the_agent_back_on_its_own(self):
         # Python decides how often (once for the gate; up to three where the review at the end of every turn is
@@ -325,7 +361,7 @@ class TheExtension(PiCase):
         self.write(".pi/settings.json", '{"extensions": ["/src/foreman/adapters/pi/foreman.ts"]}')
         self.git("add", "-A")
         out = self.drive("gate")
-        self.assertEqual(out["registered"], {"events": ["agent_before_settle", "before_agent_start", "tool_call"],
+        self.assertEqual(out["registered"], {"events": EVENTS,
                                              "commands": ["foreman"]})
         for key in ("commit", "merge", "powershell_merge", "edit", "legacy_edit", "write", "other_tool_on_state",
                     "two_edits", "tilde_state", "at_settings", "at_test"):
@@ -333,6 +369,11 @@ class TheExtension(PiCase):
         self.assertIn("tests/test_cart.py:4", out["commit"]["reason"])
         self.assertIn("own program and state", out["tilde_state"]["reason"])
         self.assertIn("user's decision", out["at_settings"]["reason"])
+        check = out["check"]  # the agent's own tool: it reads the directory it names, or the session's
+        self.assertEqual((check["tools"], check["call"]), (["foreman_check"], None))
+        self.assertEqual([check[k]["verdict"] for k in ("here", "there")], ["BLOCKED"] * 2)
+        self.assertNotIn("allow", check["here"])
+        self.assertIsInstance(check["nowhere"], str)  # an error the model reads, not a verdict
         for key in ("ordinary_write", "ls", "read", "one_harmless_edit"):
             self.assertIsNone(out[key], key)
         self.assertIn("In pi:", out["help"]["printed"])
@@ -346,7 +387,7 @@ class TheExtension(PiCase):
         for value in ("1", "0" * 32, ""):
             out = self.drive("stood-down", FOREMAN_REVIEWER=value)
             self.assertEqual(out["registered"]["commands"], ["foreman"], value)
-            self.assertEqual(out["registered"]["events"], ["agent_before_settle", "before_agent_start", "tool_call"])
+            self.assertEqual(out["registered"]["events"], EVENTS)
 
     def test_a_turn_is_sent_back_once_and_a_turn_that_talked_is_not(self):
         out = self.drive("turn")

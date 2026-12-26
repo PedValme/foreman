@@ -67,7 +67,7 @@
       if (found) found.click()
     }, 500 + i * 400)
   })
-  if (params.get('open') === '1') env.ctx.storage.set('doneOpen', true)
+  if (params.get('open') === '1') ['historyOpen', 'laterOpen'].forEach(function (k) { env.ctx.storage.set(k, true) })
   current = window.__PREVIEW_STEP__(state.scenario, state.step)
   window.__FOREMAN_PLUGIN__.register(env.ctx)
 

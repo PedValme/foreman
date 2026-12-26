@@ -145,13 +145,14 @@ class WhereCase(GitRepoCase):
 
     def test_what_waits_is_this_repositorys(self):
         repo = board.Repo(self.root, budget=5)
-        ref = pipeline.Ref(review.slug_of(repo), self.root, "branch", branch="main")
+        ref = pipeline.Ref(review.slug_of(repo), self.root, "branch", branch="feat/y")
         pipeline.record_gate(ref, "pass", "", "Gate passed")
         pipeline.record_gate(pipeline.Ref("local/other", self.other, "branch", branch="feat/x"), "pass", "", "Gate passed")
-        entry = {"rule": "test-skipped", "created": 1}
-        with mock.patch.object(grants, "pending", lambda: [dict(entry, repo=self.root), dict(entry, repo=self.other), entry]):
-            got = self.ask(self.root)
-        self.assertEqual((got["ids"], got["allow"]), ([ref.id], 1))
+        for n, root in enumerate((self.root, self.other)):
+            grants.record_pending([types.SimpleNamespace(fingerprint="%d" % n * 40, short_id="%d" % n * 8, rule="test-skipped",
+                                                         location="a.py:1", message="m")], root)
+        got = self.ask(self.root)
+        self.assertEqual((got["ids"], got["allow"], got["waiting"]), ([ref.id], 1, 1))  # the branch waits for nobody
 
     def test_it_changes_nothing_and_answers_only_for_a_chat(self):
         before = board._load_store()

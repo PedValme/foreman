@@ -52,7 +52,10 @@ CONFIG_FILE = ".foreman.json"
 # What Python generates (__pycache__/, .pyc) is never a test: deleting it is not deleting tests.
 TEST_PATH = re.compile(
     r"^(?!(?:.*/)?__pycache__/)(?!.*\.py[co]$).*?(?:(^|/)(tests?|__tests__|e2e|spec)/|(_test|\.test|\.spec)\.[A-Za-z]+$|"
-    r"(^|/)(test_[^/]+\.py|conftest\.py)$)")
+    r"(^|/)(test_[^/]+\.py|conftest\.py)$|"
+    # JavaScript only: elsewhere "-spec" and "specs/" mostly name specifications (openapi/petstore-spec.yaml).
+    r"((^|/)specs/.*|[A-Za-z0-9]Spec|[^/][-_]spec)\.[cm]?[jt]sx?$)")
+JS_TEST_FILE = re.compile(r"\.(?:[cm]?[jt]sx?)$", re.IGNORECASE)
 
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (
@@ -130,6 +133,15 @@ SKIPPED_TEST = tuple(re.compile(x) for x in (
     # A "conditional" skip whose condition is a constant is unconditional.
     r"\b(?:skipif|skipIf)\s*\(\s*(?:True|true|1)\s*[,)]", r"\bskipUnless\s*\(\s*(?:False|false|0)\s*[,)]",
 ))
+# Jasmine and Jest's focused-test globals are meaningful only in JavaScript and
+# TypeScript test files, and in files that run the check (a command there can
+# write the marker into the tests). Keep the generic SKIPPED_TEST entries for
+# callers that pass no path, and remove these two forms before path-aware
+# matching elsewhere.
+_JS_FOCUSED_TEST = (
+    re.compile(r"(?<![\w.$])(?<!def )(?<!function )(?:fit|fdescribe)\s*\("),
+    re.compile(r"\b(?:window|globalThis|global|jasmine\.getEnv\(\))\.(?:fit|fdescribe)\s*\("),
+)
 # A conditional skip in a test file that is new in this change is legitimate (a platform-only test); added to an
 # existing test it switches that test off.
 CONDITIONAL_SKIP = tuple(re.compile(x) for x in (
@@ -151,6 +163,35 @@ COLLECTED_NAME = re.compile(r"(^|/)(test_[^/]+\.py|[^/]+_test\.(py|go|rb|exs)|[^
 NOT_TEST_CODE = re.compile(r"(?i)(^|/)(fixtures?|__fixtures__|__snapshots__|snapshots|testdata|__mocks__)/")
 # Lines that neutralise a check, in well-known places only.
 WORKFLOW = re.compile(r"(^|/)\.github/workflows/[^/]+\.ya?ml$", re.I)
+ACTION_MANIFEST = re.compile(r"(^|/)action\.ya?ml$", re.I)
+_RUNS_KEY = re.compile(r"""^(["']?)runs\1\s*:\s*(?:#.*)?$""")
+_USING_KEY = re.compile(r"""^\s+(["']?)using\1\s*:\s*(["']?)([\w-]+)\2\s*(?:#.*)?$""", re.I)
+
+
+def _is_composite_action(lines: list) -> Optional[bool]:
+    """``True`` when an ``action.yml``/``action.yaml`` declares ``runs.using: composite``, ``False`` when it
+    declares another ``runs.using`` or the whole file has no ``runs.using: composite``, and ``None`` when only
+    part of the file is visible and ``runs.using`` is not among the lines."""
+    in_runs = False
+    for raw in lines:
+        if raw == FILE_EDGE:
+            continue
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not raw[0].isspace():
+            in_runs = bool(_RUNS_KEY.match(raw))
+        elif in_runs:
+            m = _USING_KEY.match(raw)
+            if m:
+                return m.group(3).lower() == "composite"
+    if len(lines) >= 2 and lines[0] == FILE_EDGE and lines[-1] == FILE_EDGE:
+        return False
+    return None
+
+
+def _is_workflow_like(path: Optional[str]) -> bool:
+    return bool(path and (WORKFLOW.search(path) or ACTION_MANIFEST.search(path)))
 # A failing command made to succeed: `|| true`, `|| :`, `|| exit 0`, `|| echo …`, `; true`, `; exit 0`.
 WORKFLOW_SOFT = re.compile(r"\|\|\s*(?:true\b|:(?=\s|$|[;)])|exit\s+0\b|echo\b)|;\s*(?:true\b|exit\s+0\b)"
                            r"|\bcontinue-on-error:\s*true\b")
@@ -454,6 +495,9 @@ PY_FILE = re.compile(r"(?i)\.pyw?$")
 def skip_marker_at(text: str, path: Optional[str]) -> Optional[str]:
     """``has_skip_marker`` for a line of ``path``: as written in a test file or a file that runs the check, as code
     anywhere else; plus Python's imported or aliased skips in a Python file."""
+    if path and not (JS_TEST_FILE.search(path) and is_test_path(path)) and not CHECK_SURFACE.search(path):
+        for marker in _JS_FOCUSED_TEST:
+            text = marker.sub(" ", text)
     kind = _marker_in(text, path)
     if kind and path and not is_test_path(path) and not CHECK_SURFACE.search(path):
         # only for a line that has one: telling the quoted parts apart is quadratic on a long line of escaped quotes
@@ -489,6 +533,18 @@ def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), af
         if verdict is None and on_unresolved is not None:
             on_unresolved()
         return bool(verdict)
+    if ACTION_MANIFEST.search(path):
+        composite = _is_composite_action(list(reversed(before)) + [text] + after)
+        if composite is True:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is None and on_unresolved is not None:
+                on_unresolved()
+            return bool(verdict)
+        if composite is None:
+            verdict = _workflow_weakens(text, before, after)
+            if verdict is not False and on_unresolved is not None:
+                on_unresolved()
+            return False
     if PYTEST_CONFIG.search(path):
         return any(TEST_PATH.search(v.strip("'\"")) or "test" in v.lower() for v in PYTEST_DROP.findall(text))
     if JS_TEST_CONFIG.search(path):
@@ -1627,7 +1683,7 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
             continue
         before = [r[2][1:] for r in reversed(rows[max(0, i - 8):i]) if r[4] == hunk]
         after = [r[2][1:] for r in rows[i + 1:i + 9] if r[4] == hunk]
-        if path and WORKFLOW.search(path):
+        if _is_workflow_like(path):
             # Every workflow line is read with the value, step or job it belongs to, which may reach further than
             # the diff's context shows: the whole file when it is known, else the whole hunk.
             if path not in texts:
@@ -2389,6 +2445,10 @@ def _may_hide(text: Optional[str]) -> bool:
     return text is None or any(_hiding_attributes(line) for line in lines_of(text))
 _MAX_UNTRACKED_FILES = 500
 _MAX_UNTRACKED_BYTES = 512 * 1024
+# What one scan reads of the files over that, all together (about 0.4 s for each MB, and the hook has 18): more when
+# `git add` names them, less when they are read at every turn.
+_MAX_ADDED_BYTES = 10 * 1024 * 1024
+_MAX_LARGE_BYTES = 4 * 1024 * 1024
 
 
 class Repo:
@@ -2852,11 +2912,51 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     return report
 
 
-def _untracked_diff(repo: Repo) -> tuple:
-    """Untracked (not ignored) files as a synthetic diff of additions, and their paths."""
+def _named_untracked(repo: Repo, names: Iterable) -> Optional[list]:
+    """The untracked files that `git add` of ``names`` (absolute paths) brings in; None when one of them cannot be
+    placed in the repository, or git knows nothing by that name (another case, a file not written yet)."""
+    root, out = os.path.realpath(repo.root), []
+    for name in names:
+        folder, last = os.path.split(os.path.normpath(name))
+        try:
+            rel = os.path.relpath(os.path.join(os.path.realpath(folder), last), root).replace(os.sep, "/")
+        except ValueError:  # another drive
+            return None
+        if rel == ".." or rel.startswith("../"):
+            return None
+        list_ = lambda *which: [p for p in repo.git("--literal-pathspecs", "ls-files", *which, "--exclude-standard", "-z",
+                                                    "--", rel).split("\0") if p]
+        new = list_("--others")
+        if not new and not list_("--cached"):
+            return None
+        out += new
+    return list(dict.fromkeys(out))
+
+
+def _untracked_diff(repo: Repo, errors: Optional[list] = None, added: Optional[list] = None) -> tuple:
+    """Untracked (not ignored) files as a synthetic diff of additions, and their paths: the first
+    ``_MAX_UNTRACKED_FILES``. ``errors`` gets a line when there are more: what was not read is not clean. ``added``
+    names what a `git add` takes, when that is known: past the limit those files are read first, and only they count. The
+    same for the text files over ``_MAX_UNTRACKED_BYTES``: read while they fit in what one scan reads of them, else a
+    line in ``errors``; so a small file beside them is always judged."""
     out = repo.git("ls-files", "--others", "--exclude-standard", "-z")
-    files = [p for p in out.split("\0") if p][:_MAX_UNTRACKED_FILES]
-    parts = []
+    files = [p for p in out.split("\0") if p]
+    known = []  # what `added` brings in, looked up once and only when a limit is passed
+
+    def named_files():
+        if not known:
+            known.append(_named_untracked(repo, added) if added is not None else None)
+        return known[0]
+    if errors is not None and len(files) > _MAX_UNTRACKED_FILES:
+        named = named_files()
+        if named is not None:
+            files = list(dict.fromkeys(named + files))
+        if named is None or len(named) > _MAX_UNTRACKED_FILES:
+            errors.append("there are %d untracked files and only the first %d were read. Stage the ones that belong to "
+                          "the change with a `git add` of its own (what is staged is read whole), and list the rest in "
+                          ".gitignore" % (len(files), _MAX_UNTRACKED_FILES))
+    files = files[:_MAX_UNTRACKED_FILES]
+    parts, large, room = [], [], None
     for path in files:
         _check_deadline(repo.deadline)
         full = os.path.join(repo.root, *path.split("/"))
@@ -2864,11 +2964,31 @@ def _untracked_diff(repo: Repo) -> tuple:
             st = os.lstat(full)
             if stat.S_ISLNK(st.st_mode):
                 data = os.fsencode(os.readlink(full))  # what git stores for a link: its text, never its target
-            elif not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_UNTRACKED_BYTES:
+            elif not stat.S_ISREG(st.st_mode):
                 continue  # a FIFO or a device is never opened
             else:
+                limit = _MAX_UNTRACKED_BYTES
+                over = st.st_size > limit
+                if over:
+                    if errors is None:
+                        continue
+                    named = named_files()
+                    if named is not None and path not in named:
+                        continue  # not part of what is being committed
+                    if room is None:
+                        room = _MAX_ADDED_BYTES if named is not None else _MAX_LARGE_BYTES
+                    limit = room
                 with open(full, "rb") as fh:
-                    data = fh.read(_MAX_UNTRACKED_BYTES + 1)
+                    data = fh.read(8192)
+                    if b"\0" in data:
+                        continue  # binary
+                    if st.st_size <= limit:
+                        data += fh.read(limit + 1 - len(data))
+                if st.st_size > limit or len(data) > limit:  # or it grew since
+                    large.append(path)
+                    continue
+                if over:
+                    room -= len(data)
         except OSError:
             continue
         if b"\0" in data[:8192]:
@@ -2877,16 +2997,20 @@ def _untracked_diff(repo: Repo) -> tuple:
         if not lines:
             continue
         parts.append("+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (path, len(lines), "\n".join("+" + l for l in lines)))
+    if large and errors is not None:
+        shown = ", ".join(printable(p) for p in large[:3]) + (" and %d more" % (len(large) - 3) if len(large) > 3 else "")
+        errors.append("untracked and too large to read here (alone or together): %s. Stage what belongs to the change with "
+                      "a `git add` of its own (what is staged is read whole), and list the rest in .gitignore" % shown)
     return "".join(parts), files
 
 
 def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool = True, check: Optional[str] = None,
                   extra_messages: str = "", scope: str = "worktree", sarif=(),
                   sarif_threshold: Optional[float] = None, sarif_scope: Optional[str] = None,
-                  against: str = "HEAD") -> Report:
+                  against: str = "HEAD", added: Optional[list] = None) -> Report:
     """The uncommitted changes against HEAD: staged and unstaged (or only staged), plus untracked files. ``against``
     reads them against another commit instead (the other side of a merge that is being concluded); the check
-    command and the SARIF reports are then that commit's too."""
+    command and the SARIF reports are then that commit's too. ``added``: see ``_untracked_diff``."""
     has_head = repo.has_head()
     base = against if has_head else repo.empty_tree
     cached = ("--cached",) if staged_only else ()
@@ -2895,8 +3019,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     new_files = added_from_name_status(name_status)
     diff = repo.git("diff", "-M", *cached, *_DIFF_OPTS, base)
     diff += _shown_as_binary_reread(repo, diff, *cached, base)
+    unread = []
     if include_untracked and not staged_only:
-        extra, files = _untracked_diff(repo)
+        extra, files = _untracked_diff(repo, unread, added)
         diff += "\n" + extra
         paths += files
         new_files += files
@@ -2928,7 +3053,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
                                              STALE_MARGIN_WORKTREE)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
-    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved)
+    report.notes, report.errors = notes, errors + _unresolved_errors(unresolved) + unread
     return report
 
 

@@ -37,6 +37,7 @@ class TurnCap(GitRepoCase):
         log = os.path.join(self.tmp, "requests.jsonl")
         env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""), FOREMAN_TEST_LOG=log,
                    HOME=self.tmp)
+        env.pop("FOREMAN_PYTHON", None)
         r = subprocess.run(RUNTIME + [os.path.join(ROOT, "tests", "opencode_plugin.mjs"), self.root, "turn-cap", log],
                            capture_output=True, env=env, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr.decode())

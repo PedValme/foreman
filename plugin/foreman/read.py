@@ -2,7 +2,8 @@
 person (``ctx.register_rpc("read")``, read-only).
 
 - One core: every verdict, reason, CI phrase, readiness and coverage comes from the function its ``/foreman`` command uses,
-  as data. Unlike the command, nothing is recorded: a marked finding is not noted as waiting, no gate goes on the line.
+  as data. Unlike the command, nothing is recorded: a marked finding is not noted as waiting, no gate goes on the line. What
+  waits for the person asked with ``look`` is the exception: GitHub's facts are saved first (``reconcile``).
 - The call shares the chat's connection with everything the person sends, and ``gh`` or a verdict may take a minute. So
   the work runs in a thread, one per question; what is not ready after ``WAIT_SECONDS`` is ``{"pending": true}``, and when
   it lands an event makes the pane ask again.
@@ -23,7 +24,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import act, board, commands, detector, gate, grants, notify, panel_api, pipeline, review, where
+from . import act, board, commands, detector, gate, grants, inbox, notify, panel_api, pipeline, reconcile, review, where
 from .detector import MARKER, GitError, Repo
 from .verdicts import ALL, CLEAN
 
@@ -41,7 +42,7 @@ MAX_ISSUES = 100
 MAX_WORDS = 1000
 MAX_LINE = 300
 MAX_FILE_BYTES = 1024 * 1024
-WAITS = ("ready", "awaiting_owner")  # the stages that are the person's turn
+WAITS = ("ready", "awaiting_owner")  # the stages that were the person's turn; what waits now is ``inbox.py``'s to say
 
 
 class Unanswered(Exception):
@@ -153,6 +154,10 @@ def _closes(refs: list) -> list:
     return [_said(ref) for ref in refs[:20]]
 
 
+def _is_for_trials(slug: str, root: str) -> bool:
+    return inbox.followed_as(pipeline.state()[0].get("follow"), slug, root) == inbox.TRIALS
+
+
 # ─── repositories ────────────────────────────────────────────────────────────
 
 def _repositories(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
@@ -167,9 +172,10 @@ def _repositories(repo: Optional[str], change: Optional[str], keys: tuple, fresh
     rows = []
     for name, (root, why) in zip(names, found):
         slug = _slug(root)
-        waiting = sum(1 for i in pipeline.items_for(slug, root) if i.get("stage") in WAITS) + where._waiting(root, slug)[1]
+        waiting = where._waiting(root, slug)[2]
         rows.append({"path": _said(root, 4096), "name": name if names.count(name) == 1 else _said(short[root]),
-                     "why": _said(why, panel_api.MAX_TEXT), "current": root == here, "waiting": waiting})
+                     "why": _said(why, panel_api.MAX_TEXT), "current": root == here, "waiting": waiting,
+                     "trials": _is_for_trials(slug, root)})
     return {"repositories": rows}
 
 
@@ -188,7 +194,7 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: 
             snap = board.snapshot(root)
         except board.GhError as e:
             reason = e.reason
-    prs, issues = [], []
+    prs, issues, own = [], [], slug
     if snap is not None:
         slug = snap["name"] or slug
         line: dict = {}
@@ -205,7 +211,7 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: 
                    "url": panel_api.https_url(i.get("url"))}
                   for i in snap["issues"][:MAX_ISSUES] if _number(i.get("number")) and i["number"] not in closed]
     return {"name": _name(root), "slug": _said(slug), "path": _said(root, 4096), "branch": branch, "prs": prs, "issues": issues,
-            "read_at": github.at, "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
+            "trials": _is_for_trials(own, root), "read_at": github.at, "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
 
 
 # ─── change ──────────────────────────────────────────────────────────────────
@@ -421,10 +427,26 @@ def _age(at: Any) -> Optional[int]:
         return None
 
 
-def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
-    """The person's turn, in every repository, the chat's first and the newest first."""
+def _ask_github(keys: tuple, fresh: bool = False) -> None:
+    """Ask GitHub before answering what waits: the chat's repository and the ones it would be offered."""
     here = board.CHAT.get()[0]
-    items = [i for i in pipeline.snapshot()["items"] if i.get("stage") in WAITS]
+    reconcile.look(([here] if here else []) + [root for root, _why in board.candidates(keys, "local")], fresh)
+
+
+def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool, look: bool = False) -> dict:
+    """The person's turn, in every repository, the chat's first and the newest first; what they put off; and, by view, the
+    ones that are not their turn (``lists``), with why each is there. ``trials`` has its exceptions beside its changes. With
+    ``look``, GitHub is asked first; without it, only local files are read."""
+    if look:
+        _ask_github(keys, fresh)
+    here = board.CHAT.get()[0]
+    seen = where.seen()
+    box = panel_api.count_up(seen)
+    rows = box["rows"]
+    # The parts of a card that this file's own functions read, whatever a damaged one has in their place.
+    items = [dict(i, stages=[s for s in i["stages"] if isinstance(s, dict)] if isinstance(i.get("stages"), list) else [])
+             for i in seen["cards"] if rows[i["id"]]["view"] == "yours" and not rows[i["id"]]["trials"]]
+    apart = {a["id"] for a in seen["asks"] if a["trials"]}
     pending = grants.pending()
     roots = {str(e.get("root") or "") for e in items} | {str(e.get("repo") or "") for e in pending}
     places = board._probe_all([r for r in roots if os.path.isabs(r)] + ([here] if here else []))
@@ -440,22 +462,46 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
     def first(rows: list) -> list:
         return sorted(rows, key=lambda r: (not r[0]["current"], r[0]["age"] is None, r[0]["age"] or 0))
 
-    changes = [dict({"number": _number(i["target"].get("number")), "branch": _said(i["target"].get("branch")),
-                     "title": _said(i["target"].get("title"), panel_api.MAX_TITLE),
-                     "url": panel_api.https_url(i["target"].get("url")), "stage": i["stage"],
-                     "line": _said(pipeline.line(i), 400)}, **placed)
-               for placed, i in first([(row(str(i.get("root") or ""), i.get("repo"), _age(i.get("updated"))), i)
-                                       for i in items])[:MAX_ROWS]]
-    allows = []
-    for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending])[:MAX_ROWS]:
+    def shown(put_off: bool) -> list:
+        mine = first([(row(str(i.get("root") or ""), i.get("repo"), _age(i.get("updated"))), i)
+                      for i in items if rows[i["id"]]["later"] is put_off])
+        return [dict({"number": _number(i["target"].get("number")), "branch": _said(i["target"].get("branch")),
+                      "title": _said(i["target"].get("title"), panel_api.MAX_TITLE),
+                      "url": panel_api.https_url(i["target"].get("url")), "stage": i["stage"],
+                      "line": _said(pipeline.line(i), 400)}, **placed,
+                     **{k: v for k, v in panel_api.placed(i, rows[i["id"]]).items() if k != "view"})
+                for placed, i in mine[:MAX_ROWS]], max(0, len(mine) - MAX_ROWS)
+
+    (changes, more), (put_off, more_off) = shown(False), shown(True)
+    def listed(view: str) -> dict:
+        found = [c for c in panel_api.in_order(seen["cards"], rows)
+                 if (rows[c["id"]]["trials"] if view == inbox.TRIALS else rows[c["id"]]["view"] == view and not rows[c["id"]]["trials"])]
+        out = []
+        for c in found[:MAX_ROWS]:
+            told, target = panel_api.placed(c, rows[c["id"]]), c["target"]
+            root, repo = str(c.get("root") or ""), str(c.get("repo") or "")
+            out.append({"number": _number(target.get("number")), "branch": _said(target.get("branch")),
+                        "title": _said(target.get("title"), panel_api.MAX_TITLE), "url": panel_api.https_url(target.get("url")),
+                        "repository": _name(root) if repo.startswith("local/") else _said(repo.rpartition("/")[2]), "slug": _said(repo),
+                        "path": _said(root, 4096), "current": bool(here) and repo == slugs.get(here), "age": _age(told["at"]),
+                        "view": told["view"], "why": told["why"], "said": told["said"], "ci": told["ci"]})
+        return {"rows": out, "more": max(0, len(found) - MAX_ROWS)}
+
+    allows, trial_allows = [], []
+    for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending]):
+        into = trial_allows if panel_api.ask_id(e["key"]) in apart else allows
+        if len(into) >= MAX_ROWS:
+            continue
         root, (path, number) = str(e.get("repo") or ""), _placed(e)
-        allows.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
+        into.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
                             "file": _said(path, panel_api.MAX_TEXT), "line": number,
                             "message": _said(e.get("message"), MAX_WORDS),
                             "marked_line": marked_line(root, e) if root in slugs else None,
                             "covers": commands._covers(str(e.get("rule") or ""))}, **placed))
-    return {"changes": changes, "allows": allows,
-            "more": max(0, len(items) - MAX_ROWS) + max(0, len(pending) - MAX_ROWS)}
+    told = panel_api.summary(box)
+    return {"total": told["total"], "news": told["news"], "sentence": told["sentence"], "inbox": told, "changes": changes, "put_off": put_off,
+            "allows": allows, "lists": {**{v: listed(v) for v in ("blocked", "moving", "history")},
+                                        inbox.TRIALS: dict(listed(inbox.TRIALS), allows=trial_allows)}, "more": more + more_off + max(0, len(pending) - len(apart) - MAX_ROWS)}
 
 
 # ─── settings ────────────────────────────────────────────────────────────────
@@ -468,7 +514,8 @@ def _settings() -> dict:
             "max_bounces": {"value": pipeline.wanted_bounces(), "used": pipeline.max_bounces(), "min": 1,
                             "max": pipeline.MOST_BOUNCES, "hermes": bound if bound < pipeline.MOST_BOUNCES else None},
             "reviewer": dict(who, name=_said(who["name"]) if who["name"] else None,
-                             notes=[_said(n, MAX_WORDS) for n in who["notes"]]),
+                             notes=[_said(n, MAX_WORDS) for n in who["notes"]], provider=_said(who["provider"]),
+                             model=_said(who["model"]), pick=review.picking()),
             "notify": {"on": notify.enabled(), "destination": _said(notify._describe(target), panel_api.MAX_TEXT),
                        "valid": notify.valid_target(target),
                        "last": last and {"kind": _said(last.get("kind"), 40), "about": _said(last.get("id"), 120),
@@ -528,13 +575,15 @@ def _failed(e: Exception) -> str:
     return _said("Foreman failed: %s: %s" % (type(e).__name__, e), panel_api.MAX_TEXT)
 
 
-def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> dict:
-    """``work``'s answer, waited for ``WAIT_SECONDS`` at most; one thread per question, however often it is asked."""
+def _answer(key: tuple, work: Callable[[Callable[[], None]], dict], keep: float, fresh: bool) -> dict:
+    """``work``'s answer, waited for ``WAIT_SECONDS`` at most; one thread per question, however often it is asked. ``work``
+    gets a function to call when it has saved something itself: its answer is of the state after that, not of one that
+    changed meanwhile, or each look would ask for the next one."""
     state = _state()
 
     def run(ask: _Ask) -> None:
         try:
-            ask.answer, ask.keep = work(), keep
+            ask.answer, ask.keep = work(lambda: setattr(ask, "state", _state())), keep
         except Unanswered as e:
             ask.answer, ask.keep = {"problem": _said(str(e), MAX_WORDS)}, LOCAL_SECONDS
         except Exception as e:
@@ -593,17 +642,25 @@ def read(params: Any, sid: str) -> dict:
         change = act._change(params).strip()
     elif what == "rejection":
         change = str(act._number(params))
-    fn, fresh = WHAT[what], params.get("fresh") is True
+    fn, fresh, looks = WHAT[what], params.get("fresh") is True, what == "waiting" and params.get("look") is True
     # Without ``repo`` the key does not say which repository it is about, and the chat may move to another one.
     keep = LOCAL_SECONDS if repo is not None or what in ("repositories", "waiting") else 0.0
 
-    def work() -> dict:  # in its thread's own context, which ends with it
+    def work(saved: Callable[[], None]) -> dict:  # in its thread's own context, which ends with it
         keys = where.keys_of(sid)
         # A share that went away would hold this thread for ever.
         at = cwd if cwd and os.path.isabs(cwd) and board._probe_all([cwd])[cwd][0] else None
         board.CHAT.set(where.target(at, keys) + (where.folder(at),))
+        if looks:
+            _ask_github(keys, fresh)
+            saved()
         return dict({"what": what, "problem": None}, **fn(repo, change, keys, fresh))
-    return _answer((grants.store_dir(), sid, cwd, what, repo, change), work, keep, fresh)
+    key, joins = (grants.store_dir(), sid, cwd, what, repo, change), looks
+    if what == "waiting" and not looks:  # who was told that a look is pending asks for its answer, and never for another one
+        with _lock:
+            looking = _asks.get(key + ("look",))
+            joins = looking is not None and (not looking.done.is_set() or looking.serves(_state(), fresh))
+    return _answer(key + ("look",) if joins else key, work, keep, fresh)
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:

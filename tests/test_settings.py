@@ -75,7 +75,8 @@ class Reading(SettingsCase):
             "what": "settings", "problem": None, "age": 0,
             "auto_review": {"value": "merge", "choices": ["merge", "finish", "off"]},
             "max_bounces": {"value": 3, "used": 3, "min": 1, "max": 10, "hermes": 3},
-            "reviewer": {"name": "other / reader-2", "same_model": False, "source": "fallback", "notes": []},
+            "reviewer": {"name": "other / reader-2", "same_model": False, "source": "fallback", "notes": [],
+                         "provider": "other", "model": "reader-2", "pick": {"chosen": False, "model": True, "provider": True}},
             "notify": {"on": False, "destination": "not set", "valid": False, "last": None},
             "can_save": True})
 
@@ -179,6 +180,74 @@ class Changing(SettingsCase):
                     self.assertIn("not a value `%s` takes" % key, self.refused("set", key=key, value=value))
         self.assertEqual((self.ctx.saved, running.records()), ([], []))
 
+    def pick(self, provider, model):
+        return self.click("reviewer", provider=provider, model=model)[1]
+
+    def test_the_reviewer_is_picked_and_given_back(self):
+        review._TASK_REGISTERED, review._TASK_DEFAULTS = True, {"provider": "other", "model": "reader-2"}
+        record = self.pick("third", "big-3")
+        self.assertEqual((record["command"], record["text"]),
+                         ("Setting: reviewer third / big-3", "Foreman: third / big-3 reviews from now on."))
+        self.assertEqual(self.ctx.saved, [("reviewer_model", ""), ("reviewer_provider", "third"), ("reviewer_model", "big-3")])
+        choice = review.choose_model(self.ctx, self.config)  # what the next review asks for
+        self.assertEqual((choice.provider, choice.model, choice.source), ("third", "big-3", "setting"))
+        who = self.ask()["reviewer"]
+        self.assertEqual((who["name"], who["provider"], who["model"], who["pick"]["chosen"]), ("third / big-3", "third", "big-3", True))
+        self.assertIn("the same model that writes the code", self.pick("acme", "writer-1")["text"])
+        self.assertEqual(self.ask()["reviewer"]["provider"], "acme")
+        self.ctx.saved.clear()
+        self.assertEqual(self.pick("", "")["text"], "Foreman: Hermes's own pick reviews again: other / reader-2.")
+        self.assertEqual(self.ctx.saved, [("reviewer_model", ""), ("reviewer_provider", "")])
+        self.assertEqual((self.ask()["reviewer"]["source"], self.ask()["reviewer"]["pick"]["chosen"]), ("task", False))
+
+    def test_a_reviewer_that_could_not_count_is_not_saved(self):
+        granted = set()
+        self.ctx.has_capability = lambda name: name in granted
+        self.assertIn("`llm.model_override` and `llm.provider_override`", self.refused("reviewer", provider="third", model="big-3"))
+        granted.add("llm.model_override")
+        self.assertIn("was not granted `llm.provider_override` (run", self.refused("reviewer", provider="third", model="big-3"))
+        self.assertEqual((self.ctx.saved, running.records()), ([], []))
+        self.pick("acme", "writer-2")  # of the active provider: it needs no other grant
+        self.assertEqual(self.ctx.saved[-1], ("reviewer_model", "writer-2"))
+        granted.clear()
+        self.assertEqual(self.ask()["reviewer"]["pick"], {"chosen": True, "model": False, "provider": False})
+        self.pick("", "")  # to give it back needs none
+        self.assertEqual(self.ctx.settings["reviewer_model"], "")
+
+    def test_a_reviewer_hermes_does_not_list_is_not_saved(self):
+        llm = {}
+        self.config["plugins"] = {"entries": {"foreman": {"llm": llm}}}
+        for lists in ({"allowed_models": ["other-1"]}, {"allowed_providers": ["other"]}, {"allowed_models": []}):
+            llm.clear()
+            llm.update(lists)
+            self.assertIn("does not list it", self.refused("reviewer", provider="third", model="big-3"))
+        self.assertEqual(self.ctx.saved, [])
+        llm.clear()
+        llm.update(allowed_models=[" BIG-3 "], allowed_providers=["*"])
+        self.pick("third", "big-3")
+        self.assertEqual(self.ctx.settings["reviewer_model"], "big-3")
+
+    def test_only_a_provider_and_a_model(self):
+        for provider, model in (("third", ""), ("", "big-3"), (None, None), ("third", None), ("third", 3), ("third", ["big-3"]),
+                                ("third", "big\n3"), ("third", " big-3"), ("third", "big\x1b[2K"), ("third", "b\u202eig"), ("third", "x" * 201)):
+            with self.subTest(provider=provider, model=model):
+                self.assertIn("not a model Hermes lists", self.refused("reviewer", provider=provider, model=model))
+        self.assertEqual((self.ctx.saved, running.records()), ([], []))
+
+    def test_a_reviewer_saved_by_halves_is_hermes_pick(self):
+        self.pick("third", "big-3")
+        save = Ctx.set_config
+
+        def fails(ctx, key, value):
+            if key == "reviewer_provider":
+                raise OSError("disk full")
+            save(ctx, key, value)
+        with mock.patch.object(Ctx, "set_config", fails), self.assertLogs("foreman", "WARNING"):
+            self.assertIn("disk full. Until you choose again, Hermes's own pick reviews.", self.pick("fourth", "small-1")["text"])
+        self.assertEqual(self.ctx.settings["reviewer_model"], "")
+        with mock.patch.object(Ctx, "set_config", None):
+            self.assertEqual(self.pick("third", "big-3")["text"], "Foreman: cannot save it: this Hermes cannot save plugin settings from a command")
+
     def test_notices_on_need_a_destination(self):
         for settings in ({}, {"notify_to": "nowhere at all"}, {"notify_to": "desktop"}):
             self.use(Ctx(settings))
@@ -244,7 +313,7 @@ class Changing(SettingsCase):
         self.assertEqual((sorted(got["rpc"]), got["commands"]), (["act", "read", "where"], ["foreman"]))
         with open(os.path.join(root, "dashboard", "plugin_api.py"), encoding="utf-8") as fh:
             self.assertNotRegex(fh.read(), r"\bact\b|set_config")  # the REST route
-        for key in act.SETTINGS:
+        for key in (*act.SETTINGS, "reviewer_model", "reviewer_provider"):
             command = "hermes config set plugins.entries.foreman.settings.%s off" % key
             blocked = gate.on_pre_tool_call(tool_name="terminal", args={"command": command, "workdir": self.root})
             self.assertEqual(blocked["action"], "block", command)

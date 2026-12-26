@@ -35,6 +35,7 @@ class GateNotesAreNotClean(PipelineCase):
         self.assertTrue(s["detail"].startswith("NEEDS YOUR OK"), s["detail"])
 
     def test_nothing_to_say_still_passes(self):
+        self.git("checkout", "-q", "-b", "feature")  # on the base branch a clean pass is no change to follow
         outcome = gate.Outcome(repos=[self.root])
         gate._pipeline_gate(outcome, "this commit", gate.directive("this commit", outcome), time.monotonic() + 30)
         self.assertEqual((gate_stage(self.root)["status"], gate_stage(self.root)["detail"]), ("pass", "CLEAN"))

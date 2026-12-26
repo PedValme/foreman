@@ -43,16 +43,24 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 12. **Catalog rules are product rules.** Public surfaces only, credentials only through Hermes, approvals never
     bypassed, clean failure when unattended, every risky behaviour disclosed in the README, declared capabilities
     equal to registered ones. No telemetry. The gate itself makes no network call; three things reach the network,
-    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, and what the open panel
-    shows of a repository or a change), the review's model call
+    all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, what the open panel
+    shows of a repository or a change, and, when a view of Foreman is opened, refreshed or on screen, how the followed
+    changes stand on GitHub: never from a hook, never on a timer), the review's model call
     (rule 16's levels), and the notices of rule 19.
 13. **Clean is not ready.** Foreman says CLEAN or BLOCKED about rigging; whether a pull request can merge
-    (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides.
+    (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides, also not whether a pull
+    request waits for the person. What GitHub says never approves, unblocks or counts as a review.
 14. **A merge needs a person.** `/foreman merge` asks before merging; with nobody to ask it merges nothing and
     prints the command to confirm by typing it. Refusals (BLOCKED, conflicts, draft) cannot be overridden.
 15. **One line for every change.** write → gate → second-model review → bounce → the owner approves → merge. Each
     change has one persisted state with its stages and events; the board, `/foreman pipeline`, the notifications
-    and the Desktop panel all read that same state.
+    and the Desktop panel all read that same state. One place says from it whose turn a change is, and every view gives
+    the same number: what waits for the person. An open pull request whose branch is in the clone counts once its present
+    commit was read whole and nothing stops it, though nobody asked; a fork's never does. "Not now" (`/foreman later`)
+    takes one out until it changes. What could not be asked or read never closes a change and is never told as a plain
+    zero ([0017](decisions/0017.md)). Every view opens with that sentence and those decisions; what is put off, blocked, in
+    progress, finished or of a repository for trials is one folded line each, with why. A repository the person marks as
+    for trials counts nowhere and tells nobody, and its gate is the same ([0018](decisions/0018.md)).
 16. **Review levels.** `auto_review`: `merge` (default — the second model reviews when someone asks to merge),
     `finish` (the loop inside the agent's turn: review, bounce, fix, re-review, at most `max_bounces`), `off`.
     A review is bound to the exact diff: the same diff never calls the model twice. Verified blocking findings
@@ -63,33 +71,38 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     `/foreman merge` merges.
 19. **Notices are off until asked for.** A notification is plain text through the user's own Hermes gateway, sent
     only after the person turns them on (`/foreman notify on`, or the same setting) or asks for a test; the commands in it pass every check again.
+    Outside Hermes it is a notice of the computer's own, off too, per harness, that says only how many things wait.
 20. **The panel decides nothing.** The Desktop panel reads Foreman's own state, and a button asks Foreman for one
     action of a closed list: the work of the `/foreman` command a person would type, by the same function, with the same
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
     may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
-    Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing. The
+    Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing but, for
+    what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)). The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
-    names it exactly: a merge and a rejection are held to the commit it showed, a rejection to its comment too, an
-    allow or a no to one finding in one repository. Of the settings that method changes three, each to a value of a
+    names it exactly: a merge, a rejection and a "not now" are held to the commit it showed, a rejection to its comment too, an
+    allow or a no to one finding in one repository, and what is said of a whole repository to its name or folder. Of the settings that method changes three, each to a value of a
     closed list: when the review runs, the bounce limit, and notices on or off, on only where a destination is already
-    set; where notices go and which model reviews are typed by the person ([0013](decisions/0013.md)).
+    set; where notices go is typed by the person ([0013](decisions/0013.md)). It also saves the reviewer the person picks in
+    Hermes's own model menu, only when Hermes granted Foreman to use it, and gives the choice back to Hermes ([0019](decisions/0019.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
     the repository and never reach a user's machine.
 22. **One core, an adapter per harness.** The detector and the gate live in `plugin/foreman/`, the single source.
     An adapter (`adapters/`) only translates: what its harness sends becomes the gate's own calls, and the gate's
     answer becomes what that harness understands. An adapter adds no gate rule and loosens none; what it adds is
-    the guard around Foreman's own program and state, which outside Hermes are files the agent's shell can reach.
+    the guard around Foreman's own program and state, which outside Hermes are files the agent's shell can reach,
+    and around what would overrule its answers.
     `plugin/` never reads outside itself.
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes
     profile.
-24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `reject` and
-    `merge` exist only where the model cannot type them (a command the person types; never a tool, never the agent's shell), an agent that
-    runs them is blocked, and with nobody attending they do nothing. A harness that gives no sound sign that a
-    person typed the command does not offer `allow` at all (Codex today): the finding is fixed, or the person
-    commits it themselves. Outside Hermes a merge, a comment or a close is Foreman's own `gh` process (no shell,
-    those three commands only), started only for such a command; a question to the person goes through the
-    harness's own dialog, and an answer counts only for the very question asked.
+24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `later`, `trials`,
+    `unfollow`, `reject` and `merge` exist only where the model cannot type them (a command the person types; never a tool, never the
+    agent's shell), an agent that runs them is blocked, and with nobody attending they do nothing. A harness that
+    gives no sound sign that a person typed the command asks them to confirm it in a dialog that only a person can
+    accept (Codex); where there is none it does not offer them at all: the finding is fixed, or the person commits it
+    themselves. Outside Hermes a merge, a comment or a close is Foreman's own `gh` process (no shell, those three
+    commands only), started only for such a command; a question to the person goes through the harness's own dialog,
+    and an answer counts only for the very question asked.
 25. **Outside Hermes the reviewer is a fresh session that did not write the code.** Foreman launches it (never the
     writing agent), without tools, with the diff, and verifies its answer as rule 8's review does. The user picks
     its model and effort; with nothing picked, the same model one effort level up, and the verdict says so. It
@@ -100,10 +113,13 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     claims another model, and states what its session could still see or do where the harness leaves no way to
     close it. Nothing the author of the diff controls can become the answer (a schema the harness enforces, or a
     seal made for that one request).
-26. **Full where the harness allows it.** pi and OpenCode (its v2 plugin API) get the gate, `/foreman` and the
-    reviewer; Claude Code and Codex get the gate, the person's commands and the reviewer. Phone notifications and
-    the Desktop panel are Hermes's. Outside Hermes `/foreman` is the Hermes plugin's own board, run unchanged on a
-    stand-in for Hermes's context, so the two cannot drift apart.
+26. **As much as the harness allows.** Claude Code, Codex, pi and OpenCode (its v2 plugin API) each get as much of
+    Foreman as that harness lets a plugin do. What one lacks is said in its guide, with which of the two it is: not
+    built yet, or not possible there, and then what shows it. That means the harness's own surfaces, its terminal and
+    its own app; an editor's extension is out of scope. Today all four have the gate, the person's commands and the
+    reviewer; they all have the board, merge and reject too, and give the agent one tool, `foreman_check`, that
+    only reads the verdict (the review is not one: rule 25), and Claude Code, pi and OpenCode a panel. Outside Hermes `/foreman` is the
+    Hermes plugin's own board, run unchanged on a stand-in for Hermes's context, so the two cannot drift apart.
 27. **Said by where it holds.** Foreman says what it promises by where it runs, not by a list of agents. In the
     agent (a harness's hook) it stops the shortcut at the moment it is tried, and it is made of files the agent's
     shell can reach. In CI (the required check) it is the one control the agent cannot move, once the check is

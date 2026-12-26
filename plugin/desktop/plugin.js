@@ -8,7 +8,12 @@
 // Data: GET /api/plugins/foreman/pipeline (dashboard/plugin_api.py), through ctx.rest. It returns Foreman's own state
 // file and nothing else. The panel refreshes on the `plugin.foreman.pipeline.updated` event, when a turn completes,
 // and by polling: every 2 s while the pane is on screen, every 15 s while it is not (for the chip), never while the
-// window is hidden. Every timer and listener goes through ctx, so it ends with the plugin.
+// window is hidden. Every timer and listener goes through ctx, so it ends with the plugin. Those polls are of Foreman's
+// own files: it asks GitHub what changed only when the pane comes on screen, at Refresh, and when a turn ends with the
+// pane on screen (`read` with `look`).
+//
+// Whose turn a change is, and how many things wait for the person, is Foreman's to say (foreman/inbox.py): every number
+// here is its number. The reading by stages below is for a Foreman from before it said so.
 //
 // Safety: titles, branch names, paths and event lines come from pull requests and the agent. They are rendered as
 // React text only, never as HTML. A button asks Foreman (`plugin.foreman.act`, foreman/act.py) for one action from its
@@ -33,7 +38,6 @@ const STYLE_ID = 'foreman-plugin-style'
 const EVENT = `plugin.${ID}.pipeline.updated`
 const POLL_VISIBLE_MS = 2000
 const POLL_BACKGROUND_MS = 15000
-const RECENT_MS = 15 * 60 * 1000
 
 // ─── tiny element helper (React.createElement's shape over jsx/jsxs) ──────────────────────────────────────────────
 
@@ -72,21 +76,38 @@ const WORDS = {
   merge: { done: 'merged', refused: 'refused', skipped: 'skipped', pending: 'waiting', active: 'merging' }
 }
 const KIND = { pass: 'ok', approved: 'ok', done: 'ok', fail: 'bad', rejected: 'bad', refused: 'bad', notes: 'warn', error: 'error', skipped: 'skip' }
-const GROUPS = [
-  { id: 'owner', label: 'Waiting for you' },
-  { id: 'blocked', label: 'Blocked' },
-  { id: 'moving', label: 'On the line' },
-  { id: 'done', label: 'Done' }
+// What is not the person's turn: one folded line each, under what is.
+const FOLDS = [
+  { id: 'later', label: 'Put off' },
+  { id: 'blocked', label: 'Blocked', note: 'the agent’s turn' },
+  { id: 'moving', label: 'In progress' },
+  { id: 'done', label: 'History' },
+  { id: 'trials', label: 'Trials', note: 'not counted' }
 ]
+const HISTORY_STEP = 20
+// Foreman says whose turn a change is (foreman/inbox.py: `view`, `why`, `later`, `trials`); the panel only draws it.
+const GROUP_OF = new Map([['yours', 'owner'], ['blocked', 'blocked'], ['moving', 'moving'], ['history', 'done']])
+const placed = item => GROUP_OF.has(item.view)
+const WHY_PILL = new Map([['ready', 'Ready for you'], ['question', 'Asks to merge'], ['stuck', 'The agent is stuck'], ['gate', 'Blocked at the gate'],
+  ['review', 'Review failed'], ['conflicts', 'Conflicts'], ['rejected', 'Rejected'], ['draft', 'Draft'], ['waits', 'Waits at the gate'],
+  ['not_inspected', 'Not inspected yet'], ['not_checked', 'Not checked on GitHub'], ['merged', 'Merged'], ['closed', 'Closed'], ['gone', 'Branch gone'],
+  ['left', 'Not followed'], ['fork', 'From a fork']])
+const WHY_YOURS = new Map([['question', 'A merge waits for you to confirm it.'], ['stuck', 'The agent could not get past the review by itself.']])
 
 function stationsOf(item) {
   const out = {}
   for (const s of Array.isArray(item.stages) ? item.stages : []) if (s && STATIONS.includes(s.name)) out[s.name] = s
   for (const name of STATIONS) out[name] = out[name] || { name, status: 'pending', detail: '' }
+  // Ready is said only by a scan of the whole change as it is now: what an earlier, partial one left here is not news.
+  if (item.view === 'yours' && item.why === 'ready' && out.gate.status !== 'pass') out.gate = { name: 'gate', status: 'pass', detail: '' }
+  if (item.stage === 'merged' && out.merge.status === 'pending') out.merge = { ...out.merge, status: 'done' }
   return out
 }
 
 function groupOf(item, st) {
+  if (placed(item) && item.trials === true) return 'trials'
+  if (placed(item)) return item.view === 'yours' && item.later === true ? 'later' : GROUP_OF.get(item.view)
+  // An older Foreman, which does not say it: what its stages say.
   if (item.stage === 'merged' || item.stage === 'rejected') return 'done'
   if (item.stage === 'ready' || item.stage === 'awaiting_owner') return 'owner'
   if (item.stage === 'bounced') return 'blocked'
@@ -96,6 +117,9 @@ function groupOf(item, st) {
 }
 
 function toneOf(item, group) {
+  if (group === 'later' || group === 'trials') return 'rejected'
+  if (placed(item) && group === 'done') return item.why === 'merged' ? 'merged' : 'rejected'
+  if (placed(item) && group === 'owner') return 'owner'
   if (item.stage === 'merged') return 'merged'
   if (item.stage === 'rejected') return 'rejected'
   if (item.stage === 'bounced') return 'bounced'
@@ -108,6 +132,11 @@ function bounceText(item) {
 }
 
 function pillText(item, st) {
+  if (placed(item)) {
+    if (groupOf(item, st) === 'later') return 'Put off'
+    if (item.why === 'branch' && (item.stage === 'ready' || item.stage === 'awaiting_owner')) return 'No pull request yet'
+    if (WHY_PILL.has(item.why) && !(item.stage === 'bounced' && item.view === 'blocked' && item.why === 'review')) return WHY_PILL.get(item.why)
+  }
   switch (item.stage) {
     case 'gate': return st.gate.status === 'fail' ? 'Blocked at the gate' : 'At the gate'
     case 'review':
@@ -141,12 +170,18 @@ function titleOf(item) {
 function shapeOf(raw, i) {
   const item = raw && typeof raw === 'object' ? raw : {}
   const bounces = Number.isInteger(item.bounces) && item.bounces > 0 ? item.bounces : 0
-  const stage = item.stage === 'bounced' && !bounces ? 'review' : str(item.stage) || 'gate'
+  let stage = item.stage === 'bounced' && !bounces ? 'review' : str(item.stage) || 'gate'
+  // The token stands where the change is now, though its stage was written for an earlier commit or before GitHub answered.
+  if (item.view === 'history' && item.why === 'merged') stage = 'merged'
+  if (item.view === 'yours' && (item.why === 'ready' || item.why === 'question') && (stage === 'gate' || stage === 'bounced')) stage = 'awaiting_owner'
   const t = item.target && typeof item.target === 'object' ? item.target : {}
   return {
     ...item,
     id: str(item.id) || `item-${i}`,
     repo: str(item.repo),
+    ci: str(item.ci),
+    said: str(item.said),
+    at: str(item.at) || str(item.updated),
     stage,
     bounces,
     updated: str(item.updated),
@@ -159,7 +194,7 @@ function shapeOf(raw, i) {
 }
 
 function sortItems(items) {
-  const rank = { owner: 0, blocked: 1, moving: 2, done: 3 }
+  const rank = { owner: 0, blocked: 1, moving: 2, later: 3, done: 4, trials: 5 }
   return items
     .map(shapeOf)
     .map(item => {
@@ -167,20 +202,38 @@ function sortItems(items) {
       const group = groupOf(item, st)
       return { item, st, group, tone: toneOf(item, group) }
     })
-    .sort((a, b) => rank[a.group] - rank[b.group] || String(b.item.updated || '').localeCompare(String(a.item.updated || '')))
+    .sort((a, b) => rank[a.group] - rank[b.group] || String(b.item.at || '').localeCompare(String(a.item.at || '')))
 }
 
 function countsOf(items) {
-  const c = { owner: 0, blocked: 0, moving: 0, done: 0 }
+  const c = { owner: 0, blocked: 0, moving: 0, later: 0, done: 0, trials: 0 }
   for (const row of sortItems(items)) c[row.group] += 1
   return c
 }
+
+// Foreman's own count of what waits for the person, the same number in every place that says one; null from an older
+// Foreman, and then each place counts what it can see.
+function boxOf(state) {
+  const box = state.snapshot && state.snapshot.inbox
+  if (!box || typeof box !== 'object' || !Number.isInteger(box.total) || box.total < 0 || !str(box.sentence)) return null
+  const n = view => (box.counts && Number.isInteger(box.counts[view]) ? box.counts[view] : 0)
+  return { total: box.total, sentence: str(box.sentence), headline: str(box.headline) || str(box.sentence), detail: str(box.headline) ? str(box.detail) : '', certain: box.certain === true, problem: str(box.problem),
+    counts: { owner: box.total, blocked: n('blocked'), moving: n('moving'), later: n('later'), done: n('history'), trials: n('trials') }, yours: n('yours'),
+    unchecked: listOf(box.unchecked).map(u => ({ repo: str(u.repo), why: str(u.why), missing: u.missing === true })).filter(u => u.repo) }
+}
+
+const itemsOf = state => (state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : [])
+const sameRepo = (a, b) => str(a).toLowerCase() === str(b).toLowerCase()
+// The card of a pull request, by its repository's name and its number.
+const cardOn = (items, slug, number) => (str(slug) && items.find(i => i && i.target && i.target.kind === 'pr' && i.target.number === number && sameRepo(i.repo, slug))) || null
+// What the card says of whose turn it is, laid over what a read says of the same change.
+const placeFrom = card => (card && placed(card) ? { view: card.view, why: card.why, later: card.later } : {})
 
 function summaryText(c) {
   const parts = []
   if (c.owner) parts.push(`${c.owner} waiting for you`)
   if (c.blocked) parts.push(`${c.blocked} blocked`)
-  if (c.moving) parts.push(`${c.moving} on the line`)
+  if (c.moving) parts.push(`${c.moving} in progress`)
   if (!parts.length && c.done) parts.push(`${c.done} done`)
   return parts.join(' · ')
 }
@@ -227,7 +280,18 @@ function actionsOf(item, st, group, oneRepo) {
       hint: 'Foreman checks it and reviews it first; then you confirm the exact commit.' })
     out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft', form: true,
       hint: 'Shows the comment first: add a note, and close the pull request or not.' })
-  } else if (arg && group !== 'done') {
+    // Held to the commit of the very row that is drawn: one read at another moment could be of a commit not shown.
+    const head = /^[0-9a-f]{40}$/.test(str(item.head)) ? item.head : null
+    if (item.why === 'ready' && repo && head) {
+      out.push({ id: 'later', label: 'Not now', command: `/foreman later ${arg}${where}`, act: { action: 'later', ...change, repo, head }, puts: true,
+        hint: 'Takes it out of what waits for you until the pull request changes. Nothing changes on GitHub.' })
+    }
+  } else if (group === 'later') {
+    if (arg && isPr && repo) {
+      out.push({ id: 'now', label: 'Put back', command: `/foreman later ${arg} --undo${where}`, act: { action: 'now', ...change, repo, head: str(item.head) }, puts: false,
+        hint: 'It waits for you again.' })
+    }
+  } else if (arg && group === 'owner') { // a branch whose agent is stuck: what it says, and another review when that one failed
     out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, act: { action: 'verdict', ...change, repo },
       hint: 'Read-only: CLEAN or BLOCKED, with the reasons and the exact line.' })
     if (item.stage === 'review' && st.review.status === 'error') {
@@ -256,9 +320,11 @@ const $started = atom([])
 // The repository picked from the menu: when it went well the pane already shows it, so its result is not news.
 const $quiet = atom([])
 // What went well and is seen where it was pressed: a repository picked, a setting changed. Anything else is news.
-const SETTLED = /^Foreman(: (pinned |automatic review is now |a change now goes back |notifications are |allowed |you did not allow )| verdict for .*: NEEDS YOUR OK)/
+const SETTLED = /^Foreman(: (pinned |automatic review is now |a change now goes back |notifications are |allowed |you did not allow |you stopped following |\S+ is (for trials now|like any other repository again))| verdict for .*: NEEDS YOUR OK)/
 // Of those, what is said once in passing: the finding it was about is gone from where it was pressed.
 const DECIDED = /^Foreman: (allowed |you did not allow )/
+// «Not now» and «Put back», by command: { [run id]: { id: the card, off, ref } }. It went well when the card says so.
+const $puts = atom({})
 // What the person opened and has not hidden: it is read, and stays where they are reading it.
 const $reading = atom([])
 const markSeen = id => { if (!$seen.get().includes(id)) $seen.set([...$seen.get(), id].slice(-100)) }
@@ -281,6 +347,14 @@ function runsOf(state, seen = []) {
       read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
       elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
       sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
+}
+
+const isQuestion = run => run.state === 'choose' || run.state === 'confirm'
+// A question dismissed above the chat box still waits, and Foreman counts it: the pane goes on showing it.
+function openSeen(state, seen) {
+  if (!boxOf(state)) return seen
+  const open = listOf(state.snapshot.commands).filter(isQuestion).map(r => r.id)
+  return seen.filter(id => !open.includes(id))
 }
 
 function clock(seconds) {
@@ -442,9 +516,9 @@ function startData(ctx, store) {
   safe(() => ctx.onEvent(EVENT, () => { $changed.set($changed.get() + 1); void refresh() }), null)
   safe(() => ctx.onEvent('session.info', event => moved(event)), null)
   // The agent may have moved to another folder in its turn.
-  safe(() => ctx.onEvent('message.complete', () => { $changed.set($changed.get() + 1); void refresh() }), null)
+  safe(() => ctx.onEvent('message.complete', () => { lookAgain(); void refresh() }), null)
   if (typeof document !== 'undefined') {
-    safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) wake() }), null)
+    safe(() => ctx.addEventListener(document, 'visibilitychange', () => { if (!document.hidden) { lookAgain(); wake() } }), null)
   }
   for (const pane of [visible, wide, $wideOpen]) {
     if (!pane || typeof pane.listen !== 'function') continue
@@ -574,27 +648,13 @@ function Line({ item, st, tone }) {
     h('div', { className: 'fm-stations', role: 'list', 'aria-label': `Where ${ref || 'this change'} stands on the line` },
       h(Station, { key: 'code', name: 'code', view: codeView, active: bounced, detail: bounced ? `Bounced back to the agent (${bounceText(item)})` : '' }),
       STATIONS.map((name, i) => {
-        const active = pos === i + 1 && (st[name].status === 'pending' || st[name].status === undefined)
+        const active = item.view !== 'history' && pos === i + 1 && (st[name].status === 'pending' || st[name].status === undefined)
         const view = stationView(name, st[name], active)
         return h(Station, { key: name, name, view, active, detail: st[name].detail || '' })
       })))
 }
 
 // ─── a card ───────────────────────────────────────────────────────────────────────────────────────────────────────
-
-function Details({ st }) {
-  const rows = STATIONS.map(name => {
-    const s = st[name]
-    const head = name === 'review' && s.model ? `Review by ${s.model}` : LABEL[name]
-    if (!s.detail) return null
-    const view = stationView(name, s, false)
-    return h('li', { key: name, className: 'fm-detail', 'data-kind': view.kind },
-      h(Glyph, { name: view.glyph, size: 12 }),
-      h('span', null, h('b', null, head), ': ', s.detail))
-  }).filter(Boolean)
-  if (!rows.length) return null
-  return h('ul', { className: 'fm-details', 'aria-label': 'Station details' }, rows)
-}
 
 function Timeline({ events, now }) {
   const list = (Array.isArray(events) ? events : []).slice(-4).reverse()
@@ -605,45 +665,118 @@ function Timeline({ events, now }) {
       h('span', { className: 'fm-event-text' }, e.text))))
 }
 
+// «Not now» and «Put back»: seen where they are pressed, so their result is not one more thing to read.
+async function putOff(ctx, action, item) {
+  const id = await perform(ctx, { ...action, quiet: true })
+  if (id) $puts.set(Object.fromEntries([...Object.entries($puts.get()), [id, { id: item.id, off: action.puts, ref: refOf(item) }]].slice(-20)))
+}
+
+// What GitHub says of its checks: shown, never what decides.
+const CI_TITLE = 'GitHub’s checks are shown; they do not decide whether it waits for you.'
+const isFailing = item => /^CI failing/.test(item.ci)
+
+// Why it waits for the person, when that is not just that it is ready, and checks that fail.
+function Waits({ item }) {
+  const why = WHY_YOURS.get(item.why)
+  if (!why && !isFailing(item)) return null
+  return h('div', { className: 'fm-waits-why' },
+    why ? h('p', { className: 'fm-reason-why' }, why) : null,
+    isFailing(item) ? h('p', { className: 'fm-confirm-warn', title: CI_TITLE }, `${item.ci}. You decide.`) : null)
+}
+
 function Actions({ ctx, item, st, group, oneRepo }) {
   const actions = actionsOf(item, st, group, oneRepo)
   const url = (item.target || {}).url
   const blind = !actions.length && !oneRepo && group !== 'done' && argOf(item)
   if (!actions.length && !url && !blind) return null
-  const hint = blind ? 'Several repositories are on the line: pick this one in the chat with /foreman use, then run /foreman there.'
-    : actions.find(a => a.primary)?.hint
+  const hint = blind ? 'Several repositories are on the line: pick this one in the chat with /foreman use, then run /foreman there.' : ''
   return h('div', { className: 'fm-actions-wrap' },
     h('div', { className: 'fm-actions' },
       actions.map(a => h(Button, {
         key: a.id, size: 'sm', variant: a.primary ? 'default' : 'outline',
         title: `${a.command} (${item.repo || 'this repository'}): ${a.hint}`,
         'aria-label': a.act || a.form ? `${a.label}, ${item.repo || 'this repository'}` : `${a.label}: puts ${a.command} in the chat box`,
-        onClick: () => void (a.act ? perform(ctx, a)
+        onClick: () => void ('puts' in a ? putOff(ctx, a, item) : a.act ? perform(ctx, a)
           : a.form && canRead() ? openChange(item.target.number, '', repoOf(item.repo, item.root), true) : sendCommand(ctx, a))
       }, a.label)),
-      url ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
+      url && !canRead() ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
         onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'Open ↗') : null),
     hint ? h('p', { className: 'fm-hint' }, hint) : null)
 }
 
-function Card({ ctx, row, now, oneRepo, compact }) {
+// One that waits for the person, whole, or one they put off. Where it stands on the line is in the change itself.
+function Card({ ctx, row, oneRepo }) {
   const { item, st, group, tone } = row
   const titleId = useId() // the same card may be in the pane and at full width
   const ref = refOf(item)
-  return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': compact ? 'true' : 'false', 'aria-labelledby': titleId },
+  return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': group === 'later' ? 'true' : 'false', 'aria-labelledby': titleId },
     h('div', { className: 'fm-meta' },
       h('span', { className: 'fm-repo', title: item.repo || '' }, item.repo || 'local repository'),
       ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null,
-      h('span', { key: item.stage, className: 'fm-pill', 'data-tone': tone }, pillText(item, st))),
+      placed(item) && item.why === 'ready' && group === 'owner' ? (item.ci && !isFailing(item) ? h('span', { className: 'fm-ci', title: CI_TITLE }, item.ci) : null)
+        : h('span', { key: item.stage, className: 'fm-pill', 'data-tone': tone }, pillText(item, st))),
     h('h3', { id: titleId, className: 'fm-name', title: titleOf(item) },
       ref && str(hostState('focusedSessionId').get()) && typeof host.request === 'function'
         ? h('button', { type: 'button', className: 'fm-name-open', onClick: () => openChange((item.target || {}).number, (item.target || {}).branch, repoOf(item.repo, item.root)) }, titleOf(item))
         : titleOf(item)),
-    h(Line, { item, st, tone }),
-    compact ? null : h('div', { className: 'fm-body' },
-      h(Details, { st }),
-      h(Timeline, { events: item.events, now })),
-    compact ? null : h(Actions, { ctx, item, st, group, oneRepo }))
+    group === 'owner' ? h(Waits, { item }) : null,
+    h(Actions, { ctx, item, st, group, oneRepo }))
+}
+
+// One that does not: what it is and why it is there. Opening it has the rest.
+function ChangeRow({ row, now }) {
+  const { item, st, tone } = row
+  const t = item.target
+  const ref = refOf(item)
+  const inside = [
+    h('span', { key: 'meta', className: 'fm-meta' }, h('span', { className: 'fm-repo', title: item.repo }, item.repo || 'local repository'),
+      ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null, h(Pill, { tone }, pillText(item, st))),
+    t.title && t.title !== ref ? h('span', { key: 'title', className: 'fm-row-title', title: t.title }, t.title) : null,
+    h('span', { key: 'why', className: 'fm-row-sub', title: item.said }, [capital(item.said), ago(item.at, now)].filter(Boolean).join(' · '))]
+  return h('li', { 'data-tone': tone }, ref && canRead()
+    ? h('button', { type: 'button', className: 'fm-row', onClick: () => openChange(t.number, t.branch, repoOf(item.repo, item.root)) }, inside)
+    : h('div', { className: 'fm-row' }, inside))
+}
+
+// One folded line, how many it has, and what is under it.
+function Fold({ label, count, note, open, onToggle }) {
+  return h('button', { type: 'button', className: 'fm-fold', 'aria-expanded': open, onClick: onToggle },
+    h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›'), h('span', null, label), ' ',
+    h('span', { className: 'fm-fold-n' }, String(count)), note ? h('span', { className: 'fm-fold-note' }, note) : null)
+}
+
+// A repository GitHub did not answer for, and what the person can do. One it does not find may be deleted or out of their
+// reach: only they know, so only they can leave it.
+function Unanswered({ ctx, repo, why, missing, read, again }) {
+  const held = read ? hold(read.pending, false) : null
+  const act = SAFE_REPO.test(repo) && !repo.includes('..') ? { action: 'unfollow', repo } : null
+  const said = /^gh\b/.test(why) ? why : capital(why) // the program's own name
+  return h('article', { className: 'fm-box', 'aria-label': repo },
+    h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title', title: repo }, repo), h(Pill, { tone: 'bounced' }, missing ? 'Not found' : 'Not checked')),
+    h('p', { className: 'fm-reason-why' }, missing ? `${said}: it may be deleted, or out of this login’s reach.` : `${said}. What is shown of it is the last that was known.`),
+    h('div', { className: 'fm-actions' },
+      missing && act ? h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Stop following ${repo}`, onClick: () => void perform(ctx, { command: `/foreman unfollow ${repo}`, act, quiet: true }) }, 'Stop following') : null,
+      read ? h(Button, { ...held, size: 'sm', variant: 'outline', 'aria-label': `Try ${repo} again`, onClick: () => { if (!read.pending) again() } }, 'Try again') : null),
+    missing && act ? h('p', { className: 'fm-hint' }, 'Its changes go to the history. It is followed again when an agent works there. The gate does not change.') : null)
+}
+
+// Closed until the person opens it, and then as they left it.
+function useFold(ctx, key) {
+  const [open, setOpen] = useState(() => safe(() => ctx.storage.get(key, false), false) === true)
+  return [open, () => {
+    setOpen(!open)
+    safe(() => ctx.storage.set(key, !open), null) // storage is a convenience
+  }]
+}
+
+// The first line of the pane: Foreman's own sentence, what it says big and what it says small.
+function FirstLine({ box, read, again }) {
+  const held = read ? hold(read.pending, false) : null
+  return h('div', { className: 'fm-first', role: 'group', 'aria-label': 'What waits for you', 'aria-live': 'polite' },
+    h('p', { className: 'fm-first-line' }, box.headline),
+    box.detail ? h('p', { className: 'fm-first-detail' }, capital(box.detail)) : null,
+    read ? h('p', { className: 'fm-refresh', role: 'status' }, read.failed ? read.why || 'Foreman did not answer: this is what it knew.' : read.pending ? 'Asking GitHub…' : '',
+      h('button', { type: 'button', ...held, className: `fm-run-show ${held.className || ''}`.trim(), onClick: () => { if (!read.pending) again() } }, 'Refresh')) : null)
 }
 
 // ─── the pane ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -662,6 +795,11 @@ const PROBLEMS = {
 }
 
 function Empty({ ctx, problem }) {
+  if (PROBLEMS[problem]) { // never "nothing yet": what is on the line is not known
+    return h('div', { className: 'fm-empty' },
+      h('p', { className: 'fm-empty-title' }, PROBLEMS[problem]),
+      h('p', { className: 'fm-empty-text' }, 'So it does not know what is on the line. It is written again on the next change.'))
+  }
   return h('div', { className: 'fm-empty' },
     h(MiniLine, null),
     h('p', { className: 'fm-empty-title' }, 'No changes on the line yet'),
@@ -671,8 +809,7 @@ function Empty({ ctx, problem }) {
       h('li', null, h('b', null, 'Work as always. '), 'Foreman stops a commit that skips or deletes tests, changes what the check runs or carries a secret, and tells the agent how to fix it.'),
       h('li', null, h('b', null, 'Answer what waits for you. '), 'It shows in For you: an exception the agent asks for, or a pull request that is ready.'),
       h('li', null, h('b', null, 'Merge or reject from here. '), 'Before you merge, a second model reviews the change; that spends model tokens.')),
-    h(Button, { size: 'sm', variant: 'outline', onClick: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict' } }) }, 'Check this branch'),
-    problem && PROBLEMS[problem] ? h('p', { className: 'fm-note' }, `${PROBLEMS[problem]} It is written again on the next change.`) : null)
+    h(Button, { size: 'sm', variant: 'outline', onClick: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict' } }) }, 'Check this branch'))
 }
 
 function Loading() {
@@ -697,74 +834,77 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const state = useValue(store)
   const reduced = useReducedMotion()
   const now = useNow(30000)
-  const [doneOpen, setDoneOpen] = useState(() => safe(() => ctx.storage.get('doneOpen', false), false) === true)
-  const toggleDone = () => {
-    const next = !doneOpen
-    setDoneOpen(next)
-    safe(() => ctx.storage.set('doneOpen', next), null) // storage is a convenience
-  }
-  const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
+  const folds = { later: useFold(ctx, 'laterOpen'), blocked: useFold(ctx, 'blockedOpen'), moving: useFold(ctx, 'movingOpen'), done: useFold(ctx, 'historyOpen'), trials: useFold(ctx, 'trialsOpen') }
+  const [historyShown, setHistoryShown] = useState(HISTORY_STEP)
+  const items = itemsOf(state)
   const focused = useValue(hostState('focusedSessionId')) || null
   const where = useWhere(focused)
-  const [othersOpen, setOthersOpen] = useState(false)
-  // With a repository to act on, its changes are the list; the others' are one line below, opened on request.
-  const mine = where && where.target ? items.filter(i => i && where.ids.includes(i.id)) : items
-  const others = mine === items ? [] : sortItems(items.filter(i => !(i && where.ids.includes(i.id))))
-  const rows = sortItems(mine)
-  const counts = countsOf(mine)
-  const oneRepo = new Set(rows.map(r => r.item.repo)).size <= 1
+  // Every list is of every repository, as it is counted.
+  const lined = sortItems(items)
+  const box = boxOf(state)
+  const counts = countsOf(items)
+  const oneRepo = new Set(lined.map(r => r.item.repo)).size <= 1
   // Foreman is not running here: nothing it said before is drawn, in any view, and no button of it.
   const gone = state.phase === 'error' && Boolean(state.error) && state.error.kind === 'off'
   const scope = where && where.target ? where.target.path : ''
-  const waiting = useRead(where && !gone ? focused : null, { what: 'waiting' }, scope)
+  const asker = (where || box) && !gone ? focused : null
+  const waiting = useRead(asker, { what: 'waiting' }, scope, true, true)
   const allows = listOf(waiting.data && waiting.data.allows)
+  const trialAllows = listOf(((waiting.data && waiting.data.lists) || {}).trials && waiting.data.lists.trials.allows)
+  const askAgain = () => { waiting.again(); void refresh() }
   const okays = asksOf(state).length // the same findings, as the snapshot counts them: known without a chat, and sooner
+  const asked = !okays || allows.length ? null : asker ? h(Note, { read: waiting, what: 'what waits for your OK' })
+    : h('p', { className: 'fm-note' }, `${plural(okays, 'finding waits', 'findings wait')} for your OK. Open a chat that works in a folder to decide here, or type /foreman allow.`)
+  const unanswered = (box ? box.unchecked : []).filter(u => u.missing || u.why !== 'not asked yet')
   let body
   if (state.phase === 'loading') body = h(Loading, null)
   else if (state.phase === 'error') body = h(Failure, { error: state.error, onRetry: () => void refresh() })
-  else if (!rows.length && others.length) body = h('p', { className: 'fm-note' }, 'No changes of this repository on the line yet.')
-  else if (!rows.length && allows.length) body = null // the findings above are the first thing to do: no first-use guide under them
-  else if (!rows.length && okays) {
-    body = where ? h(Note, { read: waiting, what: 'what waits for your OK' })
-      : h('p', { className: 'fm-note' }, `${plural(okays, 'finding waits', 'findings wait')} for your OK. Open a chat that works in a folder to decide here, or type /foreman allow.`)
-  } else if (!rows.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
+  else if (!lined.length && state.snapshot && PROBLEMS[state.snapshot.problem]) body = h(Empty, { ctx, problem: state.snapshot.problem })
+  else if (!lined.length && !allows.length && !okays && !trialAllows.length && !unanswered.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
   else {
-    // One flat, keyed list (group headings are rows too), so a card that changes group keeps its element and its
-    // token travels instead of jumping. Finished changes stay in view for a while, then fold into "Done".
-    const children = []
-    for (const g of GROUPS) {
-      const list = rows.filter(r => r.group === g.id)
-      if (!list.length) continue
-      if (g.id !== 'done') {
-        children.push(h('h2', { key: `g-${g.id}`, className: 'fm-group-label' }, g.label))
-        for (const r of list) children.push(h(Card, { key: r.item.id, ctx, row: r, now, oneRepo, compact: false }))
-        continue
-      }
-      const recent = list.filter(r => now - (Date.parse(r.item.updated || '') || 0) < RECENT_MS)
-      const older = list.filter(r => !recent.includes(r))
-      children.push(h('h2', { key: 'g-done', className: 'fm-group-label' }, recent.length ? 'Just finished' : g.label))
-      for (const r of recent) children.push(h(Card, { key: r.item.id, ctx, row: r, now, oneRepo, compact: true }))
-      if (older.length) {
-        children.push(h('button', { key: 'g-done-toggle', type: 'button', className: 'fm-group-toggle', 'aria-expanded': doneOpen, onClick: toggleDone },
-          h('span', { className: 'fm-caret', 'data-open': doneOpen ? 'true' : 'false', 'aria-hidden': true }, '›'),
-          `${recent.length ? 'Earlier' : 'Show'} · ${older.length}`))
-        if (doneOpen) for (const r of older) children.push(h(Card, { key: r.item.id, ctx, row: r, now, oneRepo, compact: true }))
-      }
-    }
+    const children = [asked && h('div', { key: 'asked' }, asked)]
+    // Foreman counts every card; the list it sends has a limit.
+    const more = (key, counted, list) => { if (counted > list.length) children.push(h('p', { key, className: 'fm-note' }, `and ${counted - list.length} more`)) }
+    const yours = lined.filter(r => r.group === 'owner')
+    for (const r of yours) children.push(h(Card, { key: r.item.id, ctx, row: r, oneRepo }))
+    if (box) more('m-owner', box.yours, yours)
+    const told = unanswered.filter(u => u.missing).concat(unanswered.filter(u => !u.missing)).slice(0, 3)
+    for (const u of told) children.push(h(Unanswered, { key: `u-${u.repo}`, ctx, ...u, read: asker && typeof host.request === 'function' ? waiting : null, again: askAgain }))
+    if (unanswered.length > told.length) children.push(h('p', { key: 'm-u', className: 'fm-note' }, `and ${unanswered.length - told.length} more repositories not checked`))
+    children.push(h('div', { key: 'folds', className: 'fm-folds' }, FOLDS.map(({ id, label, note }) => {
+      const list = lined.filter(r => r.group === id)
+      const apart = id === 'trials' ? trialAllows : []
+      const n = Math.max(list.length + apart.length, box ? box.counts[id] : 0)
+      if (!n) return null
+      const [open, toggle] = folds[id]
+      const drawn = id === 'done' ? list.slice(0, historyShown) : list
+      const left = n - drawn.length - apart.length
+      return h('section', { key: id, 'aria-label': label },
+        h(Fold, { label, count: n, note, open, onToggle: toggle }),
+        open ? h('div', { className: 'fm-under' },
+          h(Allows, { ctx, list: apart }),
+          id === 'later' ? h('div', { className: 'fm-list' }, drawn.map(r => h(Card, { key: r.item.id, ctx, row: r, oneRepo })))
+            : h('ul', { className: 'fm-rows' }, drawn.map(r => h(ChangeRow, { key: r.item.id, row: r, now }))),
+          list.length > drawn.length ? h('button', { type: 'button', className: 'fm-run-show', onClick: () => setHistoryShown(historyShown + HISTORY_STEP) }, `Show ${Math.min(HISTORY_STEP, list.length - drawn.length)} more`)
+            : left > 0 ? h('p', { className: 'fm-note' }, `and ${left} more`) : null) : null)
+    })))
     body = h('div', { className: 'fm-list' }, children)
   }
   const ready = state.phase === 'ready'
   const seen = useValue($seen)
   const quiet = useValue($quiet)
-  const runs = runsOf(state, seen)
-  const settled = r => quiet.includes(r.id) && r.state === 'done' && SETTLED.test(r.headline)
+  const puts = useValue($puts)
+  const runs = runsOf(state, openSeen(state, seen))
+  const putWell = r => puts[r.id] && lined.some(x => x.item.id === puts[r.id].id && (x.group === 'later') === puts[r.id].off)
+  const settled = r => quiet.includes(r.id) && r.state === 'done' && (SETTLED.test(r.headline) || putWell(r))
   useEffect(() => {
     for (const r of runs.filter(settled)) {
       if ($seen.get().includes(r.id)) continue // read already, or said by the other view
       markSeen(r.id)
+      if (putWell(r)) notify(puts[r.id].off ? `${puts[r.id].ref} is put off: it waits for you again when the pull request changes.` : `${puts[r.id].ref} waits for you again.`)
       if (DECIDED.test(r.headline)) notify(capital(r.headline.replace(/^Foreman: /, ''))) // the notice is titled Foreman
     }
-  }, [state, quiet])
+  }, [state, quiet, puts])
   const all = runs.filter(r => r.read || !(settled(r) || (quiet.includes(r.id) && r.state === 'running' && !r.command.startsWith('/foreman verdict')))) // a check may take a while: that it works is seen
   const fresh = all.filter(r => !r.read)
   const held = useValue($reading)
@@ -773,7 +913,7 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const open = opened && opened.sid === focused ? opened : null // a change is open for its chat, not for another one
   const asking = fresh.filter(r => r.state === 'choose' || r.state === 'confirm').length
   const marked = gone ? 0 : allows.length || okays
-  const forYou = counts.owner + others.filter(r => r.group === 'owner').length + marked + asking
+  const forYou = box ? box.total : counts.owner + marked + asking
   const commands = list => (list.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
     h('h2', { className: 'fm-group-label' }, 'Commands'),
     list.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null)
@@ -783,23 +923,19 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
   const at = wide ? 'wide-' : ''
   const elsewhere = useWideShown() && !wide // the same thing twice, side by side, is only confusing
-  const change = open && focused && !gone ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, current: where && where.target ? where.target.branch : '' }) : null
+  const change = open && focused && !gone ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, items, current: where && where.target ? where.target.branch : '' }) : null
   if (gone) shown = h('div', { className: 'fm-view' }, body)
   else if (change && !wide) shown = h('div', { className: 'fm-view' }, ours, change)
   else if (view === 'repository') {
     shown = h('div', { className: 'fm-view' }, chat, ours,
-      focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
+      focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope, items }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
   } else if (view === 'activity') {
     shown = h('div', { className: 'fm-view' }, commands([...fresh, ...all.filter(r => r.read)]) || h('p', { className: 'fm-note' }, 'What you ask Foreman today, here or with /foreman in a chat, stays in this list with its result.'))
   } else {
-    shown = h('div', { className: 'fm-view' }, chat, commands(all.filter(r => !r.read || held.includes(r.id))),
+    // Which repository this chat acts on is above its chat box and in Repository; here, only when that needs the person.
+    shown = h('div', { className: 'fm-view' }, where && (!where.target || where.differs) ? chat : null, commands(all.filter(r => !r.read || held.includes(r.id))),
       allows.length ? h('div', { className: 'fm-list' }, h(Allows, { ctx, list: allows })) : null,
-      body, others.length ? h('section', { className: 'fm-others' },
-        h('button', { type: 'button', className: 'fm-group-toggle', 'aria-expanded': othersOpen, onClick: () => setOthersOpen(!othersOpen) },
-          h('span', { className: 'fm-caret', 'data-open': othersOpen ? 'true' : 'false', 'aria-hidden': true }, '›'),
-          `Other repositories · ${others.length}`,
-          others.some(r => r.group === 'owner') ? h('span', { className: 'fm-where-wait' }, `${others.filter(r => r.group === 'owner').length} ready for you`) : null),
-        othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
+      body)
   }
   if (elsewhere) {
     return h('div', { className: 'fm' }, h('div', { className: 'fm-empty' },
@@ -811,12 +947,14 @@ function Panel({ ctx, store, refresh, wide = false }) {
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
-        h('p', { className: 'fm-sub', 'aria-live': 'polite' }, ready ? summaryText({ ...counts, owner: counts.owner + marked }) || 'Nothing on the line' : ''),
+        box ? null : h('p', { className: 'fm-sub', 'aria-live': 'polite' }, !ready ? '' : summaryText({ ...counts, owner: counts.owner + marked }) || 'Nothing on the line'),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
         h('span', { className: 'fm-head-do' },
           !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
           canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
-      h(Tabs, { ctx, at, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+      box ? h(FirstLine, { box, read: asker && typeof host.request === 'function' ? waiting : null, again: askAgain }) : null,
+      // The first line has the number already: on its tab it is for who looks at another one.
+      h(Tabs, { ctx, at, counts: { you: box && view === 'you' ? 0 : forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
     wide ? h('div', { className: 'fm-sides', 'data-open': change ? 'true' : undefined },
       h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
       change ? h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change) : null)
@@ -838,6 +976,10 @@ function openWide(ctx, store, refresh) {
 
 // Bumped when Foreman says something changed (a pin, a command, a change on the line).
 const $changed = atom(0)
+// Bumped when what GitHub says may be another thing: the agent ended a turn, or the person came back to the window. With
+// opening the pane and its Refresh, the only moments GitHub is asked about what waits; Foreman says how often it may be.
+let looks = 0
+const lookAgain = () => { looks += 1; $changed.set($changed.get() + 1) }
 const NOTHING = atom('')
 const WHERE_MS = 20000
 const FOLDER_MS = 1800000 // session.info also lists the chat's tools, and Hermes says when a chat moves (moved)
@@ -938,13 +1080,14 @@ function pointTo(path) {
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
 // How many of the chat's repository's changes wait for the person's decision.
-const readyIn = (state, where) => state.snapshot && Array.isArray(state.snapshot.items)
-  ? sortItems(state.snapshot.items.filter(i => i && where.ids.includes(i.id))).filter(r => r.group === 'owner').length : 0
+const readyIn = (state, where) => countsOf(itemsOf(state).filter(i => i && where.ids.includes(i.id))).owner
 
+// Only of the chat's repository, and it says so: the number of the chip and the pane is of all of them.
 function WaitingWords({ state, where }) {
   const ready = readyIn(state, where)
-  return [ready ? h('span', { key: 'r', className: 'fm-where-wait' }, `${ready} ready for you`) : null,
-    where.allow ? h('span', { key: 'a', className: 'fm-where-wait' }, plural(where.allow, 'needs your OK', 'need your OK')) : null]
+  const only = `Only ${where.target.name}`
+  return [ready ? h('span', { key: 'r', className: 'fm-where-wait', title: only }, `${ready} ${ready === 1 ? 'waits' : 'wait'} for you here`) : null,
+    where.allow ? h('span', { key: 'a', className: 'fm-where-wait', title: only }, plural(where.allow, 'needs your OK here', 'need your OK here')) : null]
 }
 
 // The chat is in one repository and Foreman acts on another: say it, and offer to point Foreman here.
@@ -1076,18 +1219,21 @@ function useWideShown() {
 }
 // What was answered to each question, asked once however many places show it: { data, pending, failed }.
 const $reads = atom({})
-const reading = new Map() // question -> { busy, again, fresh }
+const reading = new Map() // question -> { busy, looking, again, fresh, look }
 
-function askRead(key, sid, params, fresh) {
+// `look`: Foreman asks GitHub first; without it, it answers from what it keeps.
+function askRead(key, sid, params, fresh, look = false) {
   const r = reading.get(key) || {}
   reading.set(key, r)
   if (r.busy) {
-    if (!fresh && r.tick === $changed.get()) return // the other view asked the same
+    if (!fresh && !(look && !r.looking) && r.tick === $changed.get()) return // the other view asked the same
     r.again = true
     r.fresh = r.fresh || fresh
+    r.look = r.look || look
     return
   }
   r.busy = true
+  r.looking = look
   r.tick = $changed.get()
   ;(async () => {
     let answer = null
@@ -1095,7 +1241,7 @@ function askRead(key, sid, params, fresh) {
       const ask = asks.get(sid) || {}
       asks.set(sid, ask)
       const cwd = await folderOf(sid, ask).catch(() => '')
-      answer = await host.request(`plugin.${ID}.read`, { ...params, session_id: sid, cwd, ...(fresh ? { fresh: true } : {}) }, 8000)
+      answer = await host.request(`plugin.${ID}.read`, { ...params, session_id: sid, cwd, ...(fresh ? { fresh: true } : {}), ...(look ? { look: true } : {}) }, 8000)
     } catch {
       answer = null
     }
@@ -1112,15 +1258,17 @@ function askRead(key, sid, params, fresh) {
     $reads.set(all)
     if (r.again) {
       const again = r.fresh === true
-      r.again = r.fresh = false
-      askRead(key, sid, params, again)
+      const lookToo = r.look === true
+      r.again = r.fresh = r.look = false
+      askRead(key, sid, params, again, lookToo)
     }
   })()
 }
 
 // The answer to a question, asked again when Foreman says that something changed. `scope`: what the answer depends on
-// that the question does not say (the repository the chat acts on).
-function useRead(sid, params, scope = '', inPane = true) {
+// that the question does not say (the repository the chat acts on). `look`: it asks GitHub when it comes on screen and
+// when `looks` says so, never on the beat.
+function useRead(sid, params, scope = '', inPane = true, look = false) {
   const reads = useValue($reads)
   const changed = useValue($changed)
   const key = sid && params && typeof host.request === 'function' ? JSON.stringify([sid, scope, params]) : ''
@@ -1128,10 +1276,17 @@ function useRead(sid, params, scope = '', inPane = true) {
   const beat = useNow(got && got.pending ? PENDING_MS : READ_MS)
   const narrow = useValue((inPane && paneAtom()) || SHOWN) !== false // Hermes keeps a hidden pane alive: it asks when it is back
   const visible = useWideShown() || narrow
+  const looked = useRef(null)
   useEffect(() => {
-    if (key && visible && !(typeof document !== 'undefined' && document.hidden)) askRead(key, sid, params, false)
+    if (!key || !visible) looked.current = null
+    else if (!(typeof document !== 'undefined' && document.hidden)) {
+      const due = look && looked.current !== looks
+      looked.current = looks
+      if (!due || !got || !got.data) askRead(key, sid, params, false) // what is known does not wait for GitHub
+      if (due) askRead(key, sid, params, false, true)
+    }
   }, [key, changed, beat, visible])
-  return { ...(got || { data: null, pending: Boolean(key), failed: false }), again: () => key && askRead(key, sid, params, true) }
+  return { ...(got || { data: null, pending: Boolean(key), failed: false }), again: () => key && askRead(key, sid, params, true, look) }
 }
 
 const listOf = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [])
@@ -1232,16 +1387,16 @@ function Reasons({ ctx, reasons, more, path, check }) {
 
 // ── the repository ──
 
-function prState(pr) {
+function prState(pr, card) {
   if (pr.draft) return ['rejected', 'Draft']
   if (pr.mergeable === 'CONFLICTING') return ['blocked', 'Conflicts']
   if (!pr.line || pr.line.stale) return ['rejected', pr.line ? 'New commits' : 'Not checked yet']
-  const item = shapeOf(pr.line, 0)
+  const item = shapeOf({ ...pr.line, ...placeFrom(card) }, 0)
   const st = stationsOf(item)
   return [toneOf(item, groupOf(item, st)), pillText(item, st)]
 }
 
-function RepositoryView({ ctx, sid, scope }) {
+function RepositoryView({ ctx, sid, scope, items }) {
   const read = useRead(sid, { what: 'repository', repo: scope })
   const d = read.data
   const branch = d && d.branch && typeof d.branch === 'object' ? d.branch : null
@@ -1251,7 +1406,13 @@ function RepositoryView({ ctx, sid, scope }) {
   const files = whole(branch.uncommitted)
   const prs = listOf(d.prs).filter(p => whole(p.number))
   const issues = listOf(d.issues).filter(i => whole(i.number))
+  const forTrials = d.trials === true
   return h('div', { className: 'fm-view' },
+    typeof d.trials === 'boolean' && str(d.path) ? h('section', { className: 'fm-box fm-set-trials', 'aria-label': 'For trials' },
+      h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', role: 'switch', checked: forTrials,
+        onChange: () => void perform(ctx, { command: `/foreman trials ${forTrials ? 'off' : 'on'}`, act: { action: 'trials', on: !forTrials, repo: str(d.path) }, quiet: true }, sid) }),
+      h('b', null, 'This repository is for trials')),
+      h('p', { className: 'fm-hint' }, 'Its changes are listed apart, under Trials: they are not counted and tell you nothing. The gate blocks as always.')) : null,
     h('section', { className: 'fm-box', 'aria-label': 'Your branch' },
       h('div', { className: 'fm-meta' },
         h('span', { className: 'fm-box-title', title: str(branch.name) }, str(branch.name) || 'No branch'),
@@ -1268,7 +1429,7 @@ function RepositoryView({ ctx, sid, scope }) {
     d.github ? h('p', { className: 'fm-note', role: 'status' }, `Pull requests and issues: ${str(d.github)}.`) : [
       h('h2', { key: 'p', className: 'fm-group-label' }, `Pull requests · ${prs.length}`),
       prs.length ? h('ul', { key: 'pl', className: 'fm-rows' }, prs.map(pr => {
-        const [tone, word] = prState(pr)
+        const [tone, word] = prState(pr, cardOn(items, d.slug, pr.number))
         return h('li', { key: String(pr.number) }, h('button', { type: 'button', className: 'fm-row', onClick: () => openChange(pr.number, '', repo) },
           h('span', { className: 'fm-meta' }, h('span', { className: 'fm-ref', 'data-pr': 'true' }, `#${pr.number}`), h('span', { className: 'fm-row-title', title: str(pr.title) }, str(pr.title)), h(Pill, { tone }, word)),
           h('span', { className: 'fm-row-sub' }, [str(pr.ci), Array.isArray(pr.closes) && pr.closes.length ? `closes ${pr.closes.map(str).join(', ')}` : ''].filter(Boolean).join(' · '))))
@@ -1290,7 +1451,7 @@ function Refresh({ read, at }) {
 
 // ── one change ──
 
-function ChangeView({ ctx, at, sid, open, scope, current }) {
+function ChangeView({ ctx, at, sid, open, scope, current, items }) {
   const read = useRead(sid, { what: 'change', ...(open.number ? { number: open.number } : { branch: open.branch }), ...(open.repo ? { repo: open.repo } : {}) }, scope)
   const now = useNow(30000)
   const back = useRef(null)
@@ -1308,7 +1469,8 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
       onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'GitHub ↗') : null)
   if (!d || !('verdict' in d)) return h('div', { className: 'fm-view' }, head, h(Note, { read, what: named }))
   const line = d.line && typeof d.line === 'object' ? d.line : null
-  const item = shapeOf({ ...(line || { stage: 'gate' }), id: 'open', repo: d.slug, target: { kind: d.number ? 'pr' : 'branch', number: d.number, branch: d.branch, title: d.title, url: d.url } }, 0)
+  const card = cardOn(items, d.slug, d.number)
+  const item = shapeOf({ ...(line || { stage: 'gate' }), ...(line && !line.stale ? placeFrom(card) : {}), id: 'open', repo: d.slug, target: { kind: d.number ? 'pr' : 'branch', number: d.number, branch: d.branch, title: d.title, url: d.url } }, 0)
   const st = stationsOf(item)
   const tone = toneOf(item, groupOf(item, st))
   const review = d.review && typeof d.review === 'object' ? d.review : null
@@ -1333,6 +1495,8 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
   const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed && !waits.some(x => x.kind === 'review')
   const reviewed = review && review.stale === false
   const rejecting = open.reject === true
+  // "Not now" and "Put back", as on its card and held to the same commit: only while that is the one this view shows.
+  const puts = card && str(card.head) === str(d.head) ? sortItems([card]).flatMap(r => actionsOf(r.item, r.st, r.group, false).filter(a => 'puts' in a).map(a => ({ ...a, item: r.item }))) : []
   return h('div', { className: 'fm-view' }, head,
     h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),
     h('p', { className: 'fm-this-path' }, `${str(d.branch)}${d.base ? ` → ${str(d.base)}` : ''}`),
@@ -1364,6 +1528,7 @@ function ChangeView({ ctx, at, sid, open, scope, current }) {
         onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo: target } }, sid) }, `Merge #${d.number}`) : null,
       asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.', 'aria-expanded': rejecting,
         onClick: () => $open.set({ ...open, reject: !rejecting }) }, 'Reject…') : null,
+      puts.map(a => h(Button, { key: a.id, size: 'sm', variant: 'outline', title: a.hint, onClick: () => void putOff(ctx, a, a.item) }, a.label)),
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo: target, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
@@ -1461,7 +1626,7 @@ function RepoMenu({ ctx, sid, label, scope }) {
       h('input', { className: 'fm-input', type: 'text', value: typed, placeholder: 'Search, or paste a path…', 'aria-label': 'Search a repository, or type its path', autoFocus: true, spellCheck: false,
         onChange: e => setTyped(e.target.value), onKeyDown: e => { if (e.key === 'Enter' && (isPath || shown.length === 1)) use(isPath ? typed.trim() : str(shown[0].path)) } }),
       shown.map(r => h('button', { key: str(r.path), type: 'button', className: 'fm-row', 'aria-current': r.current === true ? 'true' : undefined, title: str(r.why), onClick: () => use(str(r.path)) },
-        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
+        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : r.trials === true ? h(Pill, { tone: 'rejected' }, 'For trials') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
         h('span', { className: 'fm-row-sub' }, str(r.path)))),
       isPath ? h('button', { type: 'button', className: 'fm-row', onClick: () => use(typed.trim()) }, h('span', { className: 'fm-row-title' }, `Use ${typed.trim()}`)) : null,
       !shown.length && !isPath ? (read.data ? h('p', { className: 'fm-note' }, 'None found. Paste its path.') : h(Note, { read, what: 'your repositories' })) : null,
@@ -1506,14 +1671,20 @@ function learnChat(stored, live, where) {
 // The marked findings that wait for the person's yes or no.
 const asksOf = state => listOf(state.snapshot && state.snapshot.asks).filter(a => str(a.id))
 
+const yoursOf = items => sortItems(items).filter(r => r.group === 'owner').map(r => r.item)
+// The change that a merge question is about, among those that wait: the two are one thing to decide.
+const askedOf = (yours, run) => (run.card ? cardOn(yours, run.card.repo, run.card.number) : null)
+// A question that still waits: Foreman does not count one about a change that is in its history already.
+const openQuestion = (items, run) => isQuestion(run) && (askedOf(items, run) || {}).view !== 'history'
+
 function ChatBadge({ store, sessionId }) {
   const state = useValue(store)
   const chat = useValue($chats)[sessionId]
   const seen = useValue($seen)
   const own = [sessionId, chat && chat.live].filter(Boolean)
-  const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => own.includes(s)))
-  const items = chat && state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items.filter(i => i && (chat.ids.includes(i.id) || str(i.root) === chat.path)) : []
-  const waits = sortItems(items).filter(r => r.group === 'owner').length + runs.filter(r => r.state === 'choose' || r.state === 'confirm').length +
+  const runs = runsOf(state, openSeen(state, seen)).filter(r => !r.read && r.sessions.some(s => own.includes(s)))
+  const yours = chat ? yoursOf(itemsOf(state).filter(i => i && (chat.ids.includes(i.id) || str(i.root) === chat.path))) : []
+  const waits = yours.length + runs.filter(r => openQuestion(itemsOf(state), r) && !askedOf(yours, r)).length +
     (chat ? asksOf(state).filter(a => str(a.root) === chat.path).length : 0)
   if (waits) {
     const words = `Foreman: ${waits} ${waits === 1 ? 'waits' : 'wait'} for you${chat ? ` in ${chat.name}` : ''}`
@@ -1526,20 +1697,44 @@ function ChatBadge({ store, sessionId }) {
 
 const $notices = atom(false) // off until the person turns it on, on this computer
 
-const waitingIds = state => (state.snapshot
-  ? [...sortItems(Array.isArray(state.snapshot.items) ? state.snapshot.items : []).filter(r => r.group === 'owner').map(r => r.item.id),
-    ...runsOf(state).filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).map(r => r.id),
-    ...asksOf(state).map(a => str(a.id))] : null)
+// What waits, { id, what: the thing to decide } each, and of a change { change, head, repo, old, off }; null when it is not
+// known. `old`: a pull request that was already open when Foreman first asked GitHub about its repository, and that nobody
+// asks about. `off`: put off.
+function waitingNow(state) {
+  if (!state.snapshot || PROBLEMS[state.snapshot.problem] || (boxOf(state) || {}).problem) return null
+  const items = itemsOf(state)
+  const yours = yoursOf(items)
+  return [...sortItems(items).filter(r => r.group === 'owner' || r.group === 'later').map(({ item: i, group }) => ({ change: true, id: i.id, what: i.id, repo: i.repo,
+    head: i.target.kind === 'pr' ? str(i.head) : '', old: i.baseline === true && i.why === 'ready', off: group === 'later' })),
+  ...runsOf(state).filter(r => openQuestion(items, r) && !r.read).map(r => ({ id: r.id, what: (askedOf(yours, r) || r).id })),
+  ...asksOf(state).map(a => ({ id: str(a.id), what: str(a.id) }))]
+}
+
+const MAX_TOLD = 1000
 
 // One notice when something new waits. It names nothing: it may show on a locked screen. Hermes shows it only while the
 // person is away from it, and only if its own setting for plugins' notices is on.
 function watchNotices(ctx, store) {
-  let known = null
+  let known = null // { ids, counted: Foreman counts by itself, unasked: the repositories GitHub was never asked about }
+  // The changes that were in the list once, by id, with its commit: one that leaves it and comes back (put off and put
+  // back, for one) is news again only with another commit. A question or an exception asked again is a new one.
+  const told = new Map()
   const look = state => {
-    const now = waitingIds(state)
+    const now = waitingNow(state)
     if (!now) return
-    const news = known ? now.filter(id => !known.includes(id)).length : 0
-    known = now
+    const box = boxOf(state)
+    // The first list is where it starts from: nothing of it is news. Neither is the first one of a Foreman that was
+    // updated meanwhile and counts another way, nor what was already open when GitHub is first asked.
+    const before = known && known.counted === Boolean(box) ? known : null
+    const isNew = x => !x.off && !x.old && !(x.repo && before.unasked.includes(x.repo)) && (x.change ? !told.has(x.id) || Boolean(x.head && told.get(x.id) && told.get(x.id) !== x.head) : !before.ids.includes(x.id))
+    const news = before ? new Set(now.filter(isNew).map(x => x.what)).size : 0
+    for (const x of now.filter(y => y.change)) {
+      const head = x.head || told.get(x.id) || ''
+      told.delete(x.id) // the newest goes last
+      told.set(x.id, head)
+    }
+    for (const id of [...told.keys()].slice(0, Math.max(0, told.size - MAX_TOLD))) told.delete(id)
+    known = { ids: now.map(x => x.id), counted: Boolean(box), unasked: box ? box.unchecked.filter(u => u.why === 'not asked yet').map(u => u.repo) : [] }
     if (!news || ctx.storage.get('notices', false) !== true) return // asked again: another window may have turned them off
     safe(() => ctx.os.notify({ title: 'Foreman', body: news === 1 ? 'Something waits for your decision.' : `${news} things wait for your decision.`,
       onActivate: () => { $open.set(null); $view.set('you'); reveal(ctx) } }), null)
@@ -1566,6 +1761,29 @@ function Row({ title, description, action }) {
 function Toggle({ label, checked, onChange, disabled }) {
   if (sdk.Switch) return h(sdk.Switch, { 'aria-label': label, checked, disabled, onCheckedChange: onChange })
   return h('input', { type: 'checkbox', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) })
+}
+
+// Hermes's own model menu, the one of the chat box: it lists what is configured, and a choice is Foreman's to save.
+const MENU = ['DropdownMenu', 'DropdownMenuTrigger', 'DropdownMenuContent', 'ModelCatalogMenu', 'ModelMenuCloseContext']
+const hasModelMenu = () => MENU.every(name => sdk[name])
+
+function ReviewerMenu({ sid, profile, who, off, disabled, onPick }) {
+  const [open, setOpen] = useState(false)
+  const shell = typeof sdk.usePortalShell === 'function' ? sdk.usePortalShell() : false
+  const controller = {
+    allowSpeed: false,
+    // Hermes's menu does nothing on the row it marks: its own pick is not marked, so that it can be chosen here too.
+    current: { effort: '', fast: false, model: who.source === 'setting' ? str(who.model) : '', provider: who.source === 'setting' ? str(who.provider) : '' },
+    presetFor: () => ({}),
+    applyPreset: () => {},
+    select: (model, provider) => { onPick(str(provider), str(model)) },
+    setOptions: () => notify('Foreman’s review has no effort of its own: only the model is chosen here.')
+  }
+  return h(sdk.DropdownMenu, { modal: !shell, open, onOpenChange: next => setOpen(next && !off) },
+    h(sdk.DropdownMenuTrigger, { asChild: true }, h(Button, { size: 'sm', variant: 'outline', ...hold(off, disabled) }, 'Choose a model…')),
+    h(sdk.DropdownMenuContent, { align: 'end', className: 'w-72 p-0' },
+      h(sdk.ModelMenuCloseContext.Provider, { value: () => setOpen(false) },
+        h(sdk.ModelCatalogMenu, { controller, request: (method, params) => host.request(method, params), sessionId: sid, ...(profile ? { profile } : {}) }))))
 }
 
 function SettingsPage({ ctx, store }) {
@@ -1605,6 +1823,13 @@ function SettingsPage({ ctx, store }) {
   const b = d.max_bounces
   const who = d.reviewer
   const n = d.notify
+  const pick = who.pick || {} // not there: a Foreman from before it could be chosen here
+  const choose = Boolean(pick.model && hasModelMenu())
+  const inHermes = 'Settings → Models → Auxiliary → Foreman review'
+  const how = choose ? (who.source === 'setting' ? 'Chosen here.' : `Hermes’s own pick, from ${inHermes}.`)
+    : pick.model === false && hasModelMenu() ? `Choose it in ${inHermes}. To choose it here, let Foreman use another model: hermes plugins enable foreman, in a terminal.`
+      : `Choose it with Hermes’s other models: ${inHermes}.`
+  const setReviewer = (provider, model) => start('the change of the reviewer', { action: 'reviewer', provider, model })
   const reviewer = !who.name ? 'There is none now.' : `Now: ${who.name}${who.same_model === true ? ', the same model that writes the code: another one finds more' : who.same_model === false ? ', not the one that writes the code' : ''}.`
   return h('div', { className: 'fm fm-page' },
     h('p', { className: 'fm-note' }, `These are the settings of the profile of the chat you have open${profile ? `: ${profile}` : ''}.`),
@@ -1617,7 +1842,10 @@ function SettingsPage({ ctx, store }) {
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
-    h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), 'Choose it with Hermes’s other models: Settings → Models → Auxiliary → Foreman review.'].join(' ') }),
+    h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), how].join(' '),
+      action: choose || pick.chosen ? h('div', { className: 'fm-actions' },
+        pick.chosen ? h(Button, { size: 'sm', variant: 'outline', ...hold(off, fixed), onClick: () => void setReviewer('', '') }, 'Use Hermes’s pick') : null,
+        choose ? h(ReviewerMenu, { sid, profile, who, off, disabled: fixed, onPick: (provider, model) => void setReviewer(provider, model) }) : null) : undefined }),
     local,
     h(Row, { title: 'Notify me on my phone', description: [n.valid ? `A message from your Hermes bot to ${n.destination} when a pull request waits for you, is merged or is rejected.`
       : 'A message from your Hermes bot. First say where: type /foreman notify on telegram in a chat, or fill in “Notify where” in this plugin’s agent settings.',
@@ -1635,18 +1863,19 @@ const agoSeconds = s => ago(new Date(Date.now() - (Number.isFinite(s) ? s : 0) *
 
 function Chip({ ctx, store }) {
   const state = useValue(store)
-  const items = state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : []
-  const c = countsOf(items)
-  c.owner += asksOf(state).length // a finding to allow or not is the person's turn too
+  const box = boxOf(state)
+  const c = box ? box.counts : countsOf(itemsOf(state))
+  if (!box) c.owner += asksOf(state).length // a finding to allow or not is the person's turn too
   const tone = c.owner ? 'owner' : c.blocked ? 'blocked' : c.moving ? 'moving' : 'idle'
   const runs = runsOf(state, useValue($seen))
   const working = runs.filter(r => r.state === 'running').length
-  const asking = runs.filter(r => (r.state === 'choose' || r.state === 'confirm') && !r.read).length
+  const asking = box ? 0 : runs.filter(r => isQuestion(r) && !r.read).length // Foreman's number has them
   const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && r.state !== 'confirm' && !r.read).length
-  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} in progress` : ''
   const text = [asking ? plural(asking, 'needs an answer', 'need an answer') : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
-    title: text ? `Foreman: ${text}` : 'Foreman: nothing on the line', 'aria-label': text ? `Foreman: ${text}. Show the line.` : 'Foreman. Show the line.' },
+    title: box ? `Foreman: ${text ? `${text}. ` : ''}${box.sentence}` : text ? `Foreman: ${text}` : 'Foreman: nothing on the line',
+    'aria-label': text || box ? `Foreman: ${text || box.sentence}. Show the line.` : 'Foreman. Show the line.' },
   h('span', { className: 'fm-chip-dot', 'aria-hidden': true }),
   h('span', null, 'Foreman'),
   text ? h('span', { className: 'fm-chip-text' }, `· ${text}`) : null)
@@ -1714,6 +1943,12 @@ const CSS = `
 .fm-title{margin:0;font-size:13px;font-weight:600;line-height:1.2;color:var(--ui-text-primary)}
 .fm-sub{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;font-size:10.5px;color:var(--ui-text-quaternary);white-space:nowrap}
 .fm-stale{margin-left:auto;font-size:10.5px;color:var(--ui-text-quaternary);white-space:nowrap}
+.fm-first{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
+.fm-first p{margin:0}
+.fm-first-line{flex:1 1 100%;min-width:0;font-size:15px;font-weight:600;line-height:1.3;color:var(--ui-text-primary);overflow-wrap:anywhere}
+.fm-first-detail{flex:1 1 220px;min-width:0;font-size:11.5px;color:var(--ui-text-tertiary);overflow-wrap:anywhere}
+.fm-waits-why{display:flex;flex-direction:column;gap:2px;margin-top:4px}
+.fm-waits-why p{margin:0}
 .fm-counts{display:flex;flex-wrap:wrap;gap:3px 12px;margin:0;padding:0;list-style:none}
 .fm-counts:empty{display:none}
 .fm-count{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ui-text-secondary);white-space:nowrap}
@@ -1737,6 +1972,7 @@ const CSS = `
 .fm-repo{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10.5px}
 .fm-ref{flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10.5px;color:var(--ui-text-secondary)}
 .fm-pill{flex-shrink:0;margin-left:auto;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:16px;white-space:nowrap;color:var(--fm-tone);background:color-mix(in srgb,var(--fm-tone) 12%,transparent);border:1px solid color-mix(in srgb,var(--fm-tone) 28%,transparent);animation:fm-pop .45s ease-out both}
+.fm-ci{flex-shrink:0;margin-left:auto;font-size:11px;color:var(--ui-text-tertiary)}
 .fm-ref[data-pr=true]{flex-shrink:0;max-width:none}
 .fm-name{margin:4px 0 0;font-size:13px;font-weight:500;line-height:1.35;color:var(--ui-text-primary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .fm-line{position:relative;margin:10px -4px 0;padding-top:24px}
@@ -1765,16 +2001,7 @@ const CSS = `
 .fm-token[data-dir=back]{transition-duration:.75s;transition-timing-function:cubic-bezier(.5,0,.2,1)}
 .fm-token-chip{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border-radius:999px;font-size:10px;font-weight:700;line-height:16px;color:var(--fm-tone);background:color-mix(in srgb,var(--fm-tone) 16%,var(--ui-bg-editor));border:1px solid color-mix(in srgb,var(--fm-tone) 55%,transparent)}
 .fm-token-tip{width:0;height:0;margin-top:-1px;border-left:4px solid transparent;border-right:4px solid transparent;border-top:4px solid color-mix(in srgb,var(--fm-tone) 55%,transparent)}
-.fm-body{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:10px}
-.fm-body:empty{display:none}
-.fm-details,.fm-events{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
-.fm-detail{--fm-c:var(--ui-text-tertiary);display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:1.4;color:var(--ui-text-secondary);overflow-wrap:anywhere}
-.fm-detail .fm-glyph{flex-shrink:0;margin-top:2px;color:var(--fm-c)}
-.fm-detail[data-kind=ok]{--fm-c:var(--fm-ok)}
-.fm-detail[data-kind=bad]{--fm-c:var(--fm-bad)}
-.fm-detail[data-kind=warn]{--fm-c:var(--fm-warn)}
-.fm-detail[data-kind=error]{--fm-c:var(--fm-err)}
-.fm-detail b{font-weight:600;color:var(--ui-text-primary)}
+.fm-events{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
 .fm-events{padding-left:8px;border-left:1px solid var(--ui-stroke-tertiary)}
 .fm-event{display:flex;gap:8px;font-size:11px;line-height:1.4;color:var(--ui-text-tertiary)}
 .fm-event-at{flex-shrink:0;width:52px;color:var(--ui-text-quaternary);font-variant-numeric:tabular-nums}
@@ -1867,7 +2094,16 @@ const CSS = `
 .fm-count{min-width:20px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
 .fm-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:color-mix(in srgb,var(--ui-accent) 18%,transparent);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
 .fm-badge-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ui-accent)}
-.fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.fm-folds{display:flex;flex-direction:column;margin-top:6px;border-bottom:1px solid var(--ui-stroke-tertiary)}
+.fm-folds:empty{display:none}
+.fm-fold{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;padding:0 2px;border:0;border-top:1px solid var(--ui-stroke-tertiary);background:none;font:inherit;font-size:12.5px;font-weight:600;color:var(--ui-text-primary);text-align:left;cursor:pointer}
+.fm-fold:hover{background:var(--ui-control-hover-background)}
+.fm-fold:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
+.fm-fold-n{font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--ui-text-tertiary)}
+.fm-fold-note{margin-left:auto;font-size:11px;font-weight:400;color:var(--ui-text-tertiary)}
+.fm-under{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:0 0 10px 14px}
+.fm-under>*{align-self:stretch}
+.fm-under>.fm-run-show{align-self:flex-start;margin-left:0}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
 .fm-run[data-state=done]{--fm-c:var(--ui-text-tertiary)}
@@ -1907,7 +2143,6 @@ const CSS = `
 @keyframes fm-blink{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes fm-glow{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--fm-act) 0%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--fm-act) 18%,transparent)}}
 @container (min-width: 600px){
-  .fm-body{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px}
   .fm-line{width:min(100%,620px);margin-left:auto;margin-right:auto}
 }
 .fm[data-motion=reduce] *,.fm[data-motion=reduce] *::after{animation:none!important;transition:none!important}

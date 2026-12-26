@@ -45,15 +45,16 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   change skips, deletes or moves tests, edits what the check runs, bypasses hooks or carries a secret. An agent-run
   `gh pr merge` is always refused. The model reads the reason as the tool's result. Seen:
   `Foreman blocked git commit. - [test-skipped] tests/test_cart.py:10 — test skipped or isolated`, and no commit.
-- **Before a write.** pi's `write` and `edit` (each of an edit's replacements) that switch off a test are refused.
+- **Before a write.** pi's `write` and `edit` (each of an edit's replacements) that switch off a test are refused,
+  also when the model writes the path with a leading `@` (seen on pi 1.11.0).
   Another tool that names a file (an extension's, an MCP server's) meets only the guard around Foreman's own files.
 - **Before the agent settles.** At pi's `agent_before_settle`, a run in which the agent changed the working tree and
   left one of those in it is sent back once, with what to undo, as a message the model reads and you see. A run
   that only talked is never sent back. Seen: a skip copied in with `cp` from the shell was sent back once; the agent
   removed it and fixed the code, and the second settle passed.
 - **Your command**, `/foreman status [path]`, `/foreman allow [[--deny] <id>]`, `/foreman help`, answered by the extension
-  with no model turn, also in `pi -p` (on standard output there; with `--mode json`, on standard error, so pi's
-  event stream stays clean). Allowing a finding needs you at pi's interface (its terminal UI, or a client
+  with no model turn, also in `pi -p` (on standard error there and with `--mode json`, so what pi itself prints
+  stays clean). Allowing a finding needs you at pi's interface (its terminal UI, or a client
   on its RPC mode): with `-p` or `--mode json` it does nothing. Seen: `pi -p "/foreman allow 328d40c6"` answered
   "nobody is attending"; the same command typed in pi's terminal UI allowed it, and the agent's next commit passed.
 - **When Foreman needs you** (the gate could not inspect a commit, for example its directory is gone), pi asks you
@@ -72,10 +73,17 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   the session's. pi tells Foreman both, so the review states exactly what that is, for example "Reviewer: <model>,
   the model this session runs on, at effort high, one level above this session's medium", and says plainly that it
   is the model that wrote the code: more effort and a clean context, not another model. When you choose a model,
-  it says whether it is the same as the session's. It takes as long as that model takes: up to a few
-  minutes with nothing shown meanwhile.
+  it says whether it is the same as the session's. It takes as long as that model takes, up to a few
+  minutes: in the terminal the footer counts them.
 
-- **The board**, `/foreman` alone: the branch and its verdict, open pull requests (through `gh`, with its own
+- **The inbox** counts decisions across repositories, including ready pull requests even with failing CI. Press `l`
+  and confirm **Not now** to leave one out until it changes, or **Put back** to restore it. The inbox asks GitHub on
+  opening, refresh and turn end with the panel open. With it closed, startup and turn end read local files only.
+- **The panel**, `/foreman` alone in pi's terminal interface: it opens over the prompt, `esc` closes it, and while something
+  waits for you a few lines stay above the prompt and one in the footer. What it has and what was seen is in
+  [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui). pi has no place beside the chat for an extension,
+  so it is not there while you type. A client on pi's RPC mode, and `pi -p`, get the board in text.
+- **The board**, `/foreman` alone where there is no panel: the branch and its verdict, open pull requests (through `gh`, with its own
   login) and the issues they close, each change's stages. With it, `/foreman verdict [pr|branch]`, `/foreman
   pipeline`, `/foreman prs`, `/foreman issues` and `/foreman use [path|n]`, which pins the repository for this pi
   session (`/foreman status` and `/foreman review` then read the pinned one). `/foreman use` alone asks you which
@@ -116,9 +124,8 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   A model that does not support the thinking level you chose gets the nearest one it does (pi clamps it). The
   review needs `pi` on the PATH and uses whatever login pi has for the model. The reviewer's session starts no MCP
   server (`--no-mcp`: pi would otherwise connect every enabled one, `--no-tools` or not). The repository's
-  instructions are not read, but pi's documentation does not say whether a global `APPEND_SYSTEM.md` is still
-  appended when `--system-prompt` is given: that is not known, so your own appended system text may reach the
-  reviewer. The session is started with `--no-extensions`, so Foreman's extension is not loaded in it; Foreman's own hook also stands down for the
+  instructions are not read, nor your own `APPEND_SYSTEM.md` (`--append-system-prompt ""`: seen on pi 1.11.0, where it
+  is sent without that flag). The session is started with `--no-extensions`, so Foreman's extension is not loaded in it; Foreman's own hook also stands down for the
   token of a review that is running, and `FOREMAN_REVIEWER` set by anything else switches nothing off.
 
 - The gate runs on the agent's own machine. The independent control is still the required check in CI
@@ -132,7 +139,8 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   `~/.foreman`, `adapters/hook.py pi` run by hand), `pi remove` of Foreman, `pi config` (pi's screen that switches
   extensions off), a nested `pi` given `/foreman allow`, `/foreman merge` or `/foreman reject`, and a write to
   pi's settings (`~/.pi/agent/settings.json`,
-  `.pi/settings.json`, `$PI_CODING_AGENT_DIR/settings.json`) that drops Foreman from them or excludes it. That
+  `.pi/settings.json`, `$PI_CODING_AGENT_DIR/settings.json`) that drops Foreman from them, excludes it, or keeps its package
+  listed with a filter that loads nothing of it (`"extensions": []`; pi 1.11.0's common patterns, not braces). That
   stops the plain attempt, not a disguised one. Loaded with `-e`, Foreman is in no settings file: the agent's way to
   lose it is to start another pi without it, which does not change your session.
 - Only pi's own shell tools (`bash`, `powershell`) reach the gate. A tool from another extension or an MCP server
@@ -148,11 +156,12 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   reviewed when you ask.
 - **After a turn you interrupted** (or typed into), the next one also checks what that one left, and what you changed
   yourself in between may be taken for the agent's.
-- Paths are read as pi's own tools read them (a leading `@` dropped, `~/` expanded, relative to the session's
-  directory).
+- Paths are read as pi's own tools read them (`~/` expanded, relative to the session's directory). pi 1.11 keeps a
+  leading `@` and Unicode spaces, an older pi drops them: where that names two files, both are inspected.
 - "A person is at the interface" is pi's `ctx.hasUI`: true in the terminal UI and in RPC mode, false in `-p` and
   `--mode json`. A program driving pi's RPC mode counts as a person, for `/foreman allow` and for `/foreman merge`
   and its selector alike; the guard above, not this flag, is what keeps the agent's own shell from them.
+- **A merge or a review that ends after you left its session** (`/new`, `/resume`) is told nowhere but in `/foreman pipeline`.
 - **A merge runs the command twice**, once to ask you and once with your answer (Foreman's program answers one
   request and ends). The second run checks everything again and your answer counts only for the same question, so
   a pull request that got a new commit or a new CI state while the selector was open is asked again (at most
@@ -165,6 +174,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   finds, and at most three times in all where the review at the end of every turn is on.
 - pi runs each `bash` call in the session's directory: a `cd` does not carry to the next call, and Foreman inspects
   the session's directory.
-- Not seen: Windows (`powershell`, `python3` may be missing there: set `FOREMAN_PYTHON`), an installation from npm
+- Seen on Windows with `-p` only ([what was seen](../README.md)); `python3` may be missing there: set `FOREMAN_PYTHON`. Not
+  seen: pi's `powershell` tool, an installation from npm
   (`pi install npm:foreman-gate`: not published), and the dialog for an `ask` in a real session (it is exercised by
   the tests).

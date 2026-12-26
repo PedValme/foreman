@@ -38,7 +38,9 @@ class GitRepoCase(unittest.TestCase):
         self.git("init", "-q")
         self.git("symbolic-ref", "HEAD", "refs/heads/main")
         for key, value in (("user.name", "Foreman Test"), ("user.email", "test@example.invalid"),
-                           ("commit.gpgsign", "false"), ("core.hooksPath", hooks), ("core.autocrlf", "false")):
+                           ("commit.gpgsign", "false"), ("core.hooksPath", hooks), ("core.autocrlf", "false"),
+                           # no git at work in the background while a test copies or removes the repository
+                           ("maintenance.auto", "false"), ("gc.auto", "0")):
             self.git("config", key, value)
         from foreman import grants, running
         running._choices.clear()  # a question one test left open is not the next one's

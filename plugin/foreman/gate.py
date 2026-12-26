@@ -239,7 +239,99 @@ _INERT = re.compile(r"`|\$\(")
 _BODY_RUNS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "mksh", "fish", "pwsh", "powershell", "ssh", "su", "eval", "source", "xargs"}
 
 
-def tokenize(command: str, _depth: int = 0) -> list:
+# A heredoc written to a Markdown file is text, when nothing else on the line could run that file. What may be there is
+# listed, not what may not: any other program, a substitution, a pipe or a file of another kind, and the body is read.
+_MARKDOWN = re.compile(r"\.(?:md|mdx|markdown)$", re.I)
+_BESIDE_TEXT = {"cat", "echo", "printf", "mkdir", "cd", "ls", "pwd", "true", "head", "tail", "wc", "set", "touch", "grep"}
+_BESIDE_TEXT_GIT = {"add", "commit", "push", "status", "diff", "log"}
+_BESIDE_TEXT_GH = {"pr", "issue", "release"}
+_GIT_WRITES_OR_RUNS = re.compile(r"--(?:ou|exe|ext|rec)")  # --output, --exec, --ext-diff, --receive-pack, and abbreviated
+_CAT_TEXT = re.compile(r"\$\(\s*cat[ \t]*<<[ \t]*'(\w+)'[ \t]*\r?\n")
+
+
+def _command_of(tokens: list, redir: _Redir) -> list:
+    """The words of the simple command that ``redir`` belongs to."""
+    at = next(k for k in range(len(tokens) - 1, -1, -1) if tokens[k] is redir)
+    start, end = at, at
+    while start and not isinstance(tokens[start - 1], _Op):
+        start -= 1
+    while end < len(tokens) and not isinstance(tokens[end], _Op):
+        end += 1
+    return tokens[start:end]
+
+
+def _writes_markdown(words: list) -> bool:
+    """``cat > x.md <<EOF`` and nothing more: one heredoc in, one Markdown file out, in any order."""
+    if not words or words[0] != "cat" or isinstance(words[0], _Redir):
+        return False
+    heredocs, files, k = 0, 0, 1
+    while k < len(words):
+        w, target = words[k], words[k + 1] if k + 1 < len(words) else None
+        if not isinstance(w, _Redir) or not isinstance(target, _Word):
+            return False
+        if w in ("<<", "<<-"):
+            heredocs += 1
+        elif w in (">", ">>") and not target.expands and _MARKDOWN.search(target):
+            files += 1
+        elif not (w == ">" and target == "/dev/null"):  # `2>/dev/null`: the descriptor is no word
+            return False
+        k += 2
+    return heredocs == 1 and files == 1
+
+
+def _runs_something(word: str) -> bool:
+    """Whether the shell runs something to write ``word``, other than ``$(cat <<'EOF' … EOF)``: literal text, the way
+    agents write a message of several lines."""
+    opening = _CAT_TEXT.match(word)
+    if opening:
+        lines = word[opening.end():].splitlines(True)
+        end = next((k for k, line in enumerate(lines) if line.rstrip("\r\n") == opening.group(1)), None)
+        if end is not None and "".join(lines[end + 1:]).strip() == ")":
+            return False
+    return bool(_INERT.search(word))
+
+
+def _runs_no_file(tokens: list) -> bool:
+    """Whether every command of the line is one that runs no file it is given, and writes none that could run."""
+    words = []
+    for tok in tokens + [_Op("\n")]:
+        if not isinstance(tok, _Op):
+            words.append(tok)
+            continue
+        if tok not in ("\n", ";", "&&", "||"):
+            return False
+        if not words:
+            continue
+        plain = [w for w in words if not isinstance(w, _Redir)]
+        if isinstance(words[0], _Redir) or any(_runs_something(w) for w in plain):
+            return False
+        verb = plain[1] if len(plain) > 1 else ""
+        if not (words[0] in _BESIDE_TEXT or (words[0] == "git" and verb in _BESIDE_TEXT_GIT)
+                or (words[0] == "gh" and verb in _BESIDE_TEXT_GH)):
+            return False
+        if words[0] == "git" and any(_GIT_WRITES_OR_RUNS.match(w) for w in plain):
+            return False
+        for k, w in enumerate(words):
+            if isinstance(w, _Redir) and w.startswith(">") and not w.startswith(">&"):
+                target = words[k + 1] if k + 1 < len(words) else ""
+                if target != "/dev/null" and (_expands(target) or not _MARKDOWN.search(target)):
+                    return False
+        words = []
+    return True
+
+
+def tokenize(command: str, _depth: int = 0, whole: bool = True) -> list:
+    """The words and operator tokens of a shell command (``_tokenize``), a Markdown file it writes left out. Not when
+    ``command`` is only a part of the line (the script of a ``bash -c``): what follows it could run that file."""
+    if whole and not _depth and "<<" in command and _quick(command):
+        skipped = []
+        tokens = _tokenize(command, 0, skipped)
+        if not skipped or _runs_no_file(tokens):
+            return tokens
+    return _tokenize(command, _depth)
+
+
+def _tokenize(command: str, _depth: int = 0, skipped: Optional[list] = None) -> list:
     """Split a shell command into words and operator tokens. Quotes are removed, backslashes are kept literally
     except before a quote, a space or another backslash, so Windows paths survive.
 
@@ -248,7 +340,8 @@ def tokenize(command: str, _depth: int = 0) -> list:
     a shell may get it, on this line or as the file it writes. A comment is left out, unless it holds a gated command
     after an operator, where it may not be one (``cmd``, ``{#x; …``). A substitution inside double quotes is text, and
     a gated command it runs is read before the command it is in (``OUT="$(git push 2>&1)"``). The descriptor of a
-    redirection (the ``2`` of ``2>&1``) is no word."""
+    redirection (the ``2`` of ``2>&1``) is no word. With ``skipped``, the body of a heredoc that writes a Markdown file
+    is left out and noted there: the caller says whether the rest of the line allows it."""
     tokens, buf, quote, has_word, i = [], [], None, False, 0
     before, start = [], 0  # what substitutions of the current segment run, and where that segment starts
 
@@ -401,6 +494,11 @@ def tokenize(command: str, _depth: int = 0) -> list:
                     closing = lines.close(heredoc, i)
                     if closing:  # else never closed: read on as it is
                         redir.body = command[i:closing[0]]  # what the command it is attached to reads
+                        if skipped is not None and (redir.quoted or not _INERT.search(redir.body)) \
+                                and _writes_markdown(_command_of(tokens, redir)):
+                            skipped.append(redir)
+                            i = closing[1]
+                            continue
                         inert = redir.quoted and not any(isinstance(t, _Word) and _prog(t) in _BODY_RUNS
                                                          for t in tokens[line_start:])
                         on_its_own(_INERT.sub("\u02cb", redir.body) if inert else redir.body)
@@ -484,6 +582,7 @@ class Action:
     unread: str = ""  # why Foreman cannot read what this command publishes: a person is asked
     elsewhere: bool = False  # ... because it is not what the folder it runs in holds: nothing there is about it
     stdin: Optional[str] = None  # the heredoc or here-string the command reads, when it is written in the line
+    added: Optional[list] = None  # the paths that `git add` names, when all of them are known
 
 
 # Variables that make git use another repository, work tree or index than the directory's own.
@@ -530,11 +629,11 @@ _EXPANDED = ("%s runs in a folder the shell fills in (`$…`, a substitution): F
              "is. Write the path out, or approve if you have checked what it records.")
 
 
-def _parts(command: str):
+def _parts(command: str, whole: bool = True):
     """The simple commands of a command line, each a list of words, with the ``(`` and ``)`` around a subshell as
     ``_Op`` tokens of their own."""
     cur = []
-    for tok in tokenize(command or ""):
+    for tok in tokenize(command or "", whole=whole):
         if isinstance(tok, _Op):
             if cur:
                 yield cur
@@ -580,7 +679,7 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
     def unsafe(words):
         state["unsafe"] = state["unsafe"] or _short(" ".join(words))
 
-    for words in _parts(command):
+    for words in _parts(command, not _depth):
         if isinstance(words, _Op):  # a subshell: what moves inside it stays inside it
             if words == "(":
                 subshells.append((cwd, located, list(stack), oldpwd))
@@ -667,8 +766,13 @@ def parse_actions(command: str, cwd: str, located: bool = False, _depth: int = 0
             act, sub = _parse_git(words[1:], here, state["git_add"], here_located)
             if act is not None and env_bypass and act.kind in ("commit", "push"):
                 act.hooks_bypassed, act.bypass_flag = True, act.bypass_flag or env_bypass
+            if act is not None:
+                act.added = state.get("added")
             if act is None:
                 if sub == "add" and not writes_file:
+                    known = state.get("added", []) if state["git_add"] else []
+                    more = None if fed else _added_paths(words, here)  # `xargs` adds names of its own
+                    state["added"] = known + more if known is not None and more is not None else None
                     state["git_add"] = True
                 elif sub not in _SAFE_GIT or writes_file:
                     unsafe(original)
@@ -717,6 +821,34 @@ def _script_after(words: list, idx: Optional[int]) -> Optional[str]:
     if len(rest) == 1:
         return rest[0]
     return " ".join(_requote(w) for w in rest)
+
+
+# A backslash separates folders on Windows; anywhere else it may escape a character of a pattern.
+_ADD_PATTERN = re.compile(r"[*?\[]" if os.name == "nt" else r"[*?\[\\]")
+
+
+def _added_paths(words: list, cwd: str) -> Optional[list]:
+    """The absolute paths a ``git add`` names; None when they are not all written in it (`-A` alone, a pattern, a
+    variable, an option not known here). ``-u`` adds no new file."""
+    words = words[1:]
+    while len(words) > 1 and words[0] == "-C":
+        cwd, words = _place(cwd, words[1]), words[2:]
+    if not words or words[0] != "add" or cwd in (_UNKNOWN_DIR, _EXPANDED_DIR):
+        return None
+    paths, options, only_known = [], True, False
+    for w in words[1:]:
+        if options and w == "--":
+            options = False
+        elif options and w in ("-u", "--update"):
+            only_known = True
+        elif options and w.startswith("-"):
+            if w not in ("-v", "--verbose", "-A", "--all"):
+                return None
+        elif _expands(w) or w.startswith(":") or _ADD_PATTERN.search(w):
+            return None
+        else:
+            paths.append(_resolve(cwd, w))
+    return [] if only_known else paths if 0 < len(paths) <= 50 else None
 
 
 def _hidden_action(words: list, cwd: str, located: bool, depth: int, state: dict) -> Optional[Action]:
@@ -1459,6 +1591,9 @@ class Outcome:
     state: list = field(default_factory=list)  # what an approval covers besides the message (the commits pushed)
     # the errors do not pass with time (a directory that is not on this host): "always" may cover them
     lasting: bool = False
+    # what was read of a whole change, from where it leaves its base to the commit it publishes (``_whole_change``)
+    whole: list = field(default_factory=list)
+    here: bool = False  # what was read is this folder's own tree and index, on the branch checked out (a commit)
 
 
 _MAX_MESSAGE_BYTES = 64 * 1024
@@ -1544,6 +1679,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
     _remember_gated_repo(root)
     repo = Repo(root, deadline=deadline)
     try:
+        tips = _branch_tips(repo) if act.kind in ("push", "pr-create") else {}
         if act.kind == "commit":
             message = _commit_message(act, out.errors)
             # After `git add` in the same line, the commit records what the index already holds plus what the add
@@ -1553,7 +1689,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             for staged_only, untracked in scopes:
                 def scan(against="HEAD", staged_only=staged_only, untracked=untracked):
                     return detector.scan_worktree(repo, staged_only=staged_only, include_untracked=untracked,
-                                                  extra_messages=message, scope="commit", against=against)
+                                                  extra_messages=message, scope="commit", against=against,
+                                                  added=act.added)
                 part = _merge_conclusion(repo, scan(), scan)
                 if report is None:
                     report = part
@@ -1574,6 +1711,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
             out.sarif_notes += report.notes
         if act.kind in ("push", "repo-create"):  # last: an annotation that cannot be read keeps what the range showed
             _tag_annotation_findings(repo, act, out.findings)
+        if report is not None and not (out.errors or out.notes or out.reasons):
+            out.whole += _whole_change(repo, act, report, tips)
     except GitError as e:
         out.errors.append(_short(e, 0))
     if repo.timed_out and not out.errors:  # a probe that ran out of time reads as "there is none": not a clean pass
@@ -1946,9 +2085,55 @@ def _push_report(repo: Repo, act: Action, out: Outcome):
         else:
             return _published_push_report(repo, head, upstream, "", upstream_ref[len("refs/remotes/"):])
     base, label = repo.base_ref(head)
+    if act.kind == "push" and not (unresolved or configured or mirrored or act.inline_config
+                                   or options & {"all", "mirror", "branches", "tags"}):
+        base, label = _nearest_published(repo, positional, head, remote, base, label)
     report = detector.scan_range(repo, base, head, scope="push", base_label=label)
     _history_no_remote_has(repo, act, remote, head, base, report, out, every_ref)
     return report
+
+
+def _nearest_published(repo: Repo, positional: list, head: str, remote: str, base: Optional[str],
+                       label: Optional[str]) -> tuple:
+    """(base, label) to read the first push of a branch with no upstream against: the commit where it leaves what
+    ``remote`` already has, when that is later than ``base`` (where it leaves the default branch).
+
+    A branch cut from `develop` without tracking it was refused for what `develop` had already published. Only for a
+    branch the remote does not have: landing on one it has (`HEAD:main`), what `develop` holds is new there. And only
+    when one commit is that place: with several (another published branch was merged in) no single one has it all, and
+    the default branch stands."""
+    if not base or len(positional) > 2 or remote not in (repo.try_git("remote") or "").split() \
+            or not repo.base_ref(head, remote_only=True)[0]:
+        return base, label
+    src, colon, dst = (_spec(positional[1]) if len(positional) == 2 else "HEAD").partition(":")
+    branch = _local_branch(repo, src)  # none for a tag: `v1:v1` goes out as the tag, not as a branch
+    if not colon:
+        dst = branch
+    dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
+    if not branch or not dst or dst.split("/")[0] in ("refs", "heads", "tags", "remotes", "HEAD", "@") or re.search(r"[^\w./-]", dst) \
+            or dst.lower() in ("main", "master", (label or "").split("/", 1)[-1].lower()) \
+            or repo.try_git("rev-parse", "--verify", "-q", "refs/remotes/%s/%s^{commit}" % (remote, dst)):
+        return base, label
+    # The same settings that keep `_follows_the_base_report` from trusting the name in the command.
+    if (repo.try_git("config", "--get", "push.default") or "simple").strip().lower() not in ("simple", "current") \
+            or repo.try_git("config", "--get-all", "remote.%s.push" % remote) \
+            or repo.try_git("config", "--get", "remote.%s.mirror" % remote) \
+            or not repo.try_git("for-each-ref", "--count=1", "refs/remotes/%s/" % remote):
+        return base, label
+    listed = repo.try_git("rev-list", "--boundary", head, "--not", "--remotes=" + remote)
+    if listed is None:
+        return base, label
+    places = {line[1:] for line in listed.splitlines() if line.startswith("-")} if listed \
+        else {repo.try_git("rev-parse", "--verify", "-q", head + "^{commit}")}  # the remote has every commit of it
+    if 1 < len(places) <= 50:  # one that another contains is no place of its own (`develop`, merged again later)
+        places = set((repo.try_git("merge-base", "--independent", *sorted(places)) or "").split())
+    place = places.pop() if len(places) == 1 else None
+    if not place or place == base or not _is_ancestor(repo, base, place):
+        return base, label
+    names = (repo.try_git("for-each-ref", "--sort=committerdate", "--contains", place, "--format=%(refname)",
+                          "refs/remotes/%s/" % remote) or "").splitlines()
+    name = next((n[len("refs/remotes/"):] for n in names if not n.endswith("/HEAD")), None)
+    return (place, name) if name else (base, label)
 
 
 _SECRET_RULES = {"secret", "secret-history", "env-file"}
@@ -2127,6 +2312,50 @@ def _follows_the_base_report(repo: Repo, args: list, positional: list, head: str
     return detector.scan_range(repo, fork, head, scope="push", base_label=label)
 
 
+def base_name(repo: Repo, label: Optional[str]) -> str:
+    """The branch a base's label names, without its remote: ``origin/main`` -> ``main``."""
+    label = label or ""
+    remotes = sorted((repo.try_git("remote") or "").split(), key=len, reverse=True)
+    return next((label[len(r) + 1:] for r in remotes if label.startswith(r + "/")), label)
+
+
+def _branch_tips(repo: Repo) -> dict:
+    listed = repo.try_git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/") or ""
+    return {name[len("refs/heads/"):]: sha for sha, _, name in (line.partition(" ") for line in listed.splitlines())}
+
+
+def _whole_change(repo: Repo, act: Action, report, tips: dict) -> list:
+    """[{"root", "branch", "head", "base", "findings"}] when ``report`` read all that a branch changes: from where its
+    head leaves a base branch that a remote has, to that head. [] when it read a part (a push from what the remote
+    already had), from another place, or when it cannot be told whose change it is. ``tips``: the branches before it was
+    read: a commit made meanwhile may not have been."""
+    head, src = report.head, "HEAD"
+    if not head or not report.base or report.base == head:
+        return []
+    fork, label = repo.base_ref(head, remote_only=True)
+    base = base_name(repo, label)
+    if act.kind == "push":
+        positional = _push_parse(act.args)[0]
+        src = _src(positional[1]) if len(positional) >= 2 else src
+    elif act.kind == "pr-create":
+        named, into = _option_values(act.args, "-H", "--head"), _option_values(act.args, "-B", "--base")
+        if _option_values(act.args, "-R", "--repo") or (named and ":" in named[-1]):
+            return []  # of another repository, or from a fork
+        if named and not _CURRENT_BRANCH.match(named[-1]):
+            src = named[-1]
+        if into:
+            base = into[0]
+            fork = repo.nearest_base(head, ["refs/remotes/%s/%s" % (r, base) for r in ("origin", repo.parent_remote()) if r])[0]
+    else:
+        return []
+    branch = _local_branch(repo, src)
+    if detector._config_sarif_paths(detector.config_at(repo, report.base)):
+        return []  # a report is read from the working tree, which may not be the commit's
+    if not branch or tips.get(branch) != head or not base or report.base != fork or repo.timed_out:
+        return []
+    return [{"root": repo.root, "branch": branch, "head": head, "base": base, "findings": list(report.findings)}]
+
+
 def _published_push_report(repo: Repo, head: str, tip: str, tip_label: str, goes_to: str):
     """What a push of ``head`` changes, for a branch the remote already has at ``tip`` (its upstream).
 
@@ -2191,6 +2420,7 @@ def _pr_create_report(repo: Repo, act: Action):
         seen = {(f.rule, f.file, f.line, f.message) for f in report.findings}
         report.findings += [f for f in part.findings if (f.rule, f.file, f.line, f.message) not in seen]
         report.errors += [e for e in part.errors if e not in report.errors]
+        report.head = None  # of several commits: it speaks for none of them alone
     return report
 
 
@@ -2274,9 +2504,11 @@ def _once() -> str:
     return "once " + os.urandom(8).hex()
 
 
-def split_marked(findings: Iterable, repo: str = "") -> tuple:
+def split_marked(findings: Iterable, repo: str = "", here: bool = False) -> tuple:
     """(blocking findings, marked ones still waiting for a person). Marked findings the user already allowed are
-    dropped, the ones they did not allow block; the others are recorded as pending."""
+    dropped, the ones they did not allow block; the others are recorded as pending. ``here``: they are in ``repo``'s working
+    tree, so a later read of its branch knows when they are gone. Not those of a message nobody committed yet, of a push (it may be
+    of another branch) or of an edit that was refused: no read of the branch would find them."""
     blocking, waiting = [], []
     for f in grants.with_denials(_dedupe(findings), repo):
         if not f.allowed:
@@ -2285,14 +2517,16 @@ def split_marked(findings: Iterable, repo: str = "") -> tuple:
             waiting.append(f)
     if waiting:
         try:
-            grants.record_pending(waiting, repo)
+            in_tree = [f for f in waiting if here and f.file != "commit message"]
+            grants.record_pending(in_tree, repo)
+            grants.record_pending([f for f in waiting if f not in in_tree], repo, "")
         except Exception:
             logger.warning("foreman: cannot record pending findings", exc_info=True)
     return blocking, waiting
 
 
 def directive(what: str, outcome: Outcome) -> Optional[dict]:
-    blocking, waiting = split_marked(outcome.findings, outcome.repos[0] if outcome.repos else "")
+    blocking, waiting = split_marked(outcome.findings, outcome.repos[0] if outcome.repos else "", outcome.here)
     if outcome.reasons or blocking or waiting:
         parts = ["Foreman blocked %s." % what] + outcome.reasons
         if blocking or waiting:
@@ -2687,8 +2921,9 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.sarif_notes += o.sarif_notes
         total.state += o.state
         total.repos += o.repos
+        total.whole += o.whole
         total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
-    total.lasting = not passing
+    total.lasting, total.here = not passing, all(a.kind == "commit" for a in actions)
     if not (total.errors and total.lasting):
         # The message is shown cleaned (one line per quoted value), so two commands that differ only in what the
         # cleaning folds (a line break, a zero-width character, where one argument ends) could share it: an
@@ -2799,9 +3034,27 @@ def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline
         else:
             status, detail, event = "pass", "CLEAN", "Gate passed %s" % what
         for root in dict.fromkeys(outcome.repos):
-            pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), status, detail, event)
+            ref = pipeline.local_ref(root, deadline=deadline)
+            scans = [(w["branch"], _evidence_of(w)) for w in outcome.whole if w["root"] == root]
+            mine = [e for branch, e in scans if branch == ref.branch and e["head"] == ref.head]
+            pipeline.record_gate(ref, status, detail, event, evidence=mine[-1] if mine else None)
+            for branch, e in scans:
+                if e not in mine:  # another branch than the current one was pushed
+                    pipeline.record_evidence(pipeline.Ref(ref.slug, root, "branch", branch=branch), **e)
     except Exception:
         logger.warning("foreman: cannot record the gate on the pipeline", exc_info=True)
+
+
+def _evidence_of(whole: dict) -> dict:
+    """What ``pipeline.record_evidence`` takes, of a scan of the whole change (``_whole_change``)."""
+    blocking, waiting, until = grants.judged(_dedupe(whole["findings"]), whole["root"])
+    if blocking:
+        status, detail = "fail", "%d blocker(s): %s" % (len(blocking), ", ".join(dict.fromkeys(f.rule for f in blocking)))
+    elif waiting:
+        status, detail = "pending", "NEEDS YOUR OK: %d marked finding(s)" % len(waiting)
+    else:
+        status, detail = "pass", "CLEAN"
+    return {"head": whole["head"], "base": whole["base"], "status": status, "detail": detail, "until": until}
 
 
 def _one(text: str, limit: int = 160) -> str:
@@ -3159,7 +3412,7 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", un
             unread[root] = GitError(repo.timed_out)
         elif report.errors:
             unread[root] = report.errors[0]
-        denied, marked = split_marked(report.allowed, root)
+        denied, marked = split_marked(report.allowed, root, here=True)
         blockers += [(root, f) for f in report.blockers + denied]
         if marked:
             waiting[root] = marked

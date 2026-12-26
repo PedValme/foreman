@@ -7,5 +7,6 @@
   "repository": "https://github.com/PedValme/foreman",
   "license": "MIT",
   "keywords": ["git", "testing", "security", "hooks"],
-  "hooks": "./adapters/codex/plugin-hooks.json"
+  "hooks": "./adapters/codex/plugin-hooks.json",
+  "mcpServers": "./adapters/codex/mcp.json"
 }

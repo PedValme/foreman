@@ -42,13 +42,17 @@ class StandinCase(GitRepoCase):
 
 
 class WhatEachHarnessAnswers(StandinCase):
-    def test_pi_and_opencode_have_the_board_and_the_others_do_not(self):
+    def test_who_has_the_board_and_from_where_it_may_write(self):
         from foreman_hosts import claude_code, codex
         self.assertEqual(pi.host({}).board, core.BOARD_READS + core.BOARD_WRITES)
         # merge and reject in OpenCode too: for the person at its TUI (tests/test_hosts_opencode_tui.py)
         self.assertEqual(opencode.host({}).board, core.BOARD_READS + core.BOARD_WRITES)
+        # From a hook, neither may write: Claude Code's board is its panel's (tests/test_hosts_panel.py), and Codex's hook
+        # merges and rejects only once the person accepts it in the dialog (tests/test_hosts_codex_dialog.py).
+        self.assertEqual(claude_code.host({}).board, ())
+        self.assertEqual(codex.host({}).board, core.BOARD_READS)
         for module in (claude_code, codex):
-            self.assertEqual(module.host({}).board, ())
+            self.assertTrue(module.host({}).writes_elsewhere)  # so the agent's own attempt is still refused
 
     def test_every_subcommand_a_harness_lists_is_the_boards_own_and_has_a_help_line(self):
         for name in core.BOARD_READS + core.BOARD_WRITES:

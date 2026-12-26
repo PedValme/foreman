@@ -324,7 +324,7 @@ class WhoChoosesTheReviewer(AdapterCase):
     def test_claude_codes_prompt_says_who_is_there(self):
         def typed(attended):
             return self.claude("UserPromptSubmit", env={"CLAUDE_CODE_SESSION_ATTENDED": attended},
-                               prompt="/foreman:reviewer haiku low")["reason"]
+                               prompt="/foreman:reviewer haiku low", source="user")["reason"]
         self.assertIn("nobody is attending", typed("0"))
         self.assertFalse(os.path.exists(reviewer._config_path()))
         self.assertIn("reviewer set", typed("1"))

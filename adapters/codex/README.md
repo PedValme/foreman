@@ -69,7 +69,8 @@ in `-s workspace-write`:
   The command is inspected where it runs: when the model gives the shell tool a working directory, Codex 0.171.0
   hands the hook that directory as its `cwd` and no `workdir` in the tool's input (measured); a `workdir` that does
   come in the input is used instead.
-- **Before a patch.** An `apply_patch` that switches off a test is refused.
+- **Before a patch.** An `apply_patch` that switches off a test is refused. So is one typed in the shell (seen on 0.180:
+  `cd nested && apply_patch <<…`): Codex hands Foreman that patch with the directory it applies to.
 - **Before the agent finishes.** A turn in which the agent changed the working tree and left one of those in it is
   sent back once with what to undo. A turn that only talked is never sent back.
 - **Your commands**, typed as a prompt and answered by the hook with no model turn: `foreman`,
@@ -78,22 +79,45 @@ in `-s workspace-write`:
   `/` is accepted) is taken as a command; any other prompt, `foreman status looks wrong, why?` included, goes to the
   model. They are plain words, not `/foreman`, because Codex's interactive prompt refuses a slash command it does not
   know before any hook runs (read in Codex's program, not seen).
-- **Allowing a finding (`foreman allow <id>`) is not available in Codex yet.** Codex tells a hook nothing shown to
-  separate your own prompt in an interactive session from a prompt the agent writes for a subagent, or from a
-  session resumed with `codex exec resume`, and allowing must stay out of the agent's reach. `foreman allow` still
-  lists what waits; to get past a marked finding, fix it, or commit the change yourself in your own terminal.
+- **What only you can decide is asked in Codex's own dialog.** `foreman allow [--deny] <id>`, `foreman merge [pr]`,
+  `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there
+  (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who
+  typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's notes; a rejection,
+  the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
+- **The status line** counts decisions across repositories from local files, including ready open pull requests even
+  with failing CI. Confirm `foreman later <pr>` in the dialog for **Not now** until the pull request changes, or
+  `foreman later <pr> --undo` to put it back. Neither changes the gate. The badge never asks GitHub. Opening the board
+  asks GitHub through your own `gh`. Codex lets nothing draw a panel, so `foreman status` says it as text: how many things
+  wait, each of them, and how many are blocked, in progress or finished; `foreman pipeline <blocked|moving|later|history|trials>`
+  lists one. `foreman trials on` marks this repository as for trials (counted nowhere, the same gate) and
+  `foreman unfollow <owner/name>` leaves one that GitHub does not find, both confirmed in the dialog.
+- **A notice on this computer** when a turn leaves something new waiting for you, off until `foreman notify on` (`off` stops it).
+- **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 
-Codex has no way for a hook to ask you. When Foreman would ask (it could not inspect a command, or the working
-directory does not exist), the call is refused with the reason; run it yourself if you have checked the change.
+When Foreman must ask you (it could not read a command, or the working directory does not exist), the same dialog asks
+whether the agent may run it. Esc, or no answer in nine minutes, refuses the call.
 
-The review at the end of every turn is off unless you turn it on, in Foreman's `config.json` like the reviewer
-itself (`{"each_turn": {"codex": true}}`; `foreman reviewer` shows whether it is on): then a turn that changed code
+The dialog comes from a small server of Foreman's that the plugin starts (`mcp.json`, `foreman_hosts/codex_dialog.py`;
+[why](../../docs/decisions/0015.md)). Without it (hooks installed by hand) the four commands above say so and do nothing,
+and a call that needs you is refused with the reason. With approvals off or full access Codex's terminal answers no by itself, so to
+decide there, use a session that asks for approval (`-a on-request`). `codex exec` has nobody to ask.
+
+The plugin also gives the agent one tool, `foreman_check` (the verdict as JSON; it only reads), and Codex a status line you can
+choose in `/statusline`, **Foreman: what waits for you**. It replaces Codex's own line, and keeps the model and the folder.
+
+Seen on Codex CLI 0.180.0 with the plugin installed in a temporary `CODEX_HOME` and a stand-in for the model: the board, an
+exception allowed in the dialog, a push Foreman could not read asked about and refused, and the status line. The dialog itself:
+drawn with approvals on request and with `approvals_reviewer = "auto_review"`, declined by Codex with `-a never` and with full
+access, cancelled by `codex exec`. And on throwaway pull requests of the demo repository, a merge (reviewed by `gpt-6-luna`, asked with
+its commit, merged by squash) and a rejection with a note that closed the pull request. The reviewer
+chosen from the list was seen too. Not seen: the desktop app.
+
+The review at the end of every turn is off unless you turn it on, with `foreman reviewer every-turn on` (or in Foreman's
+`config.json`, `{"each_turn": {"codex": true}}`; `foreman reviewer` shows whether it is on): then a turn that changed code
 and passed the gate is reviewed before it ends, and a verified BLOCKING or HIGH finding sends the agent back with
 it. The `Stop` hook waits up to ten minutes for it. Seen on Codex 0.172.0 (`codex exec`, the hooks given with
 `-c`): in a turn that left an assertion loosened from an exact value to "is true" in the working tree, the review
 (the session's own model) found it and the `Stop` hook sent the agent back with the finding.
-
-What it does not do: the board, merge and reject with reasons (Foreman on Hermes Agent and on pi have them).
 
 ## The review
 
@@ -126,10 +150,10 @@ Who started it is not fully known. `foreman review` is a prompt, and nothing Cod
 separate your own prompt from one the agent writes for a subagent, so a review the agent asked for in that way
 cannot be told from yours. What it can do is small: it costs a model call and shows a verdict, which is advice.
 
-**Who reviews** is shown by `foreman reviewer`. Setting it is not available from a Codex prompt, for the reason
-`foreman allow <id>` is not: a choice saved by an agent's prompt would be reported by every later review as yours.
-You set it yourself in `config.json` in Foreman's state directory (`~/.foreman/config.json`), in this shape (either
-field may be left out):
+**Who reviews** is shown by `foreman reviewer`, and changed with `foreman reviewer <model> [effort]` or, from a
+list of the models your own Codex has, `foreman reviewer choose`, both confirmed in the dialog. The review runs without your
+`config.toml`, so it cannot use a model only your configuration adds. Without Foreman's server you set it yourself in `config.json` in Foreman's state directory (`~/.foreman/config.json`), in this
+shape (either field may be left out):
 
 ```
 {"reviewer": {"codex": {"model": "gpt-6-luna", "effort": "medium"}}}
@@ -149,7 +173,7 @@ Limits in Codex:
 
 - **`codex exec` shows nothing of a blocked prompt's reason**, and a review is a blocked prompt. In `codex exec` the
   review runs, but you read it only in the file it saves (`~/.foreman/reviews/`, the path is the last line of the
-  result), not on screen. Use the interactive terminal. Not seen: the interactive terminal and the desktop app.
+  result), not on screen. Use the interactive terminal. Not seen: the desktop app.
 - **The session's effort is not known.** Codex's hook input names the session's model (`model`) and no effort, so the
   default reviewer is not raised a level above the session as it is in Claude Code, and the review says so.
 - **Codex does not say which model answered**, so the review names the one you chose, or none.
@@ -158,20 +182,24 @@ Limits in Codex:
   "Reviewer:" line, with the tools that could not be switched off.
   Neither `-c project_doc_max_bytes=0` (it only silenced the warning) nor `-c model_instructions_file=` (the warning
   and the global file stayed) removed it. The file is not Foreman's, and the session has no tool to act on it.
-- **It takes as long as the model takes**, up to 7 minutes (retries included) with nothing shown meanwhile; the hook's
-  timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
+- **It takes as long as the model takes**, up to 7 minutes (retries included). Meanwhile Codex's terminal shows
+  "Foreman is working", and on 0.180.0 the seconds too (seen with the plugin installed); the hook's timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
 
 ## Limits to know
 
 - **In `codex exec`, Codex does not print a blocked prompt's reason.** `foreman status` there is answered and the
   model never runs, but you see only `hook: UserPromptSubmit Blocked`. Use the interactive terminal for your
-  commands. Not seen yet: the commands in the interactive terminal and the desktop app (trying them needs a folder
-  Codex trusts, and trusting one writes to `~/.codex`).
+  commands. Not seen yet: the desktop app.
 - **A command typed into a running interactive shell skips the gate.** Codex's documentation says `write_stdin` (the
   agent typing into a shell it started with a terminal) does not run `PreToolUse` again. Not tried here: the models
   asked to do it declined. The commit gate in CI still sees what it commits.
-- **Subagents are not verified**: whether a subagent's prompt fires `UserPromptSubmit`, and what its hooks receive,
-  was not tried.
+- **Subagents**: a subagent's commit that skips a test is refused (seen on 0.180). By Codex's source their hooks name the
+  parent's session, so what needs you is asked in the parent's terminal (read, not seen).
+- **One session open in two terminals** (seen on 0.180, hooks trusted): the question appears in both and an answer in either
+  one settles it; the other keeps showing its form until you close it.
+- **`--dangerously-bypass-hook-trust` is for trying it only.** With it, a session that Codex says "is open in another app" and
+  you then take over with `r` runs without any hook, Foreman's included: a `git commit` went unread (seen on 0.180). With the
+  hooks trusted in Codex's own review this did not happen: Codex shares the session instead.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
@@ -187,5 +215,7 @@ Limits in Codex:
   `codex features disable hooks`, its entry point run by hand), which stops the plain attempt, not a disguised one.
 - When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
   fails as any hook error does: Codex reports it and goes on without the gate (`|| exit 1` keeps it from being read
-  as a refusal of every call). When the hook runs and cannot inspect a commit, push or pull request, the call is
+  as a refusal of every call; Codex's `onFailure: "block"` has no condition, so it would stop every command, not only git's
+  and gh's). On Windows this is what happens when `python3` is only the store's shortcut (seen): check `python3 --version`
+  first. When the hook runs and cannot inspect a commit, push or pull request, the call is
   refused.

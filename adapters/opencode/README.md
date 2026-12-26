@@ -5,15 +5,18 @@ Under construction: still being tested, not published. A plugin for OpenCode's v
 - **The server part** (`foreman.ts`; `server.ts` is the same code for the folder install): it runs inside OpenCode's
   server. The gate (the agent's shell commands and writes, the end of a turn) and `/foreman` as a server command,
   which the apps, the HTTP API, the SDK and a TUI without the TUI part reach.
-- **The TUI part** (`tui.ts`): it runs inside OpenCode's terminal interface. `/foreman` typed at the TUI's prompt,
-  with every reply in a dialog, a question in the TUI's select dialog, and `merge`, `reject` and `allow` for the
+- **The TUI part** (`tui.ts`, and `panel.tsx` for its panel): it runs inside OpenCode's terminal interface. `/foreman` typed at
+  the TUI's prompt opens the panel, and with a subcommand answers with every reply in a dialog, a question in the TUI's select dialog, and `merge`, `reject` and `allow` for the
   person who typed them.
 
 Both are thin: for each thing OpenCode tells them, they run `python3 -I <this clone>/adapters/hook.py opencode` with
 one request (`../foreman_hosts/neutral.py`) and do what the answer says. OpenCode's own words for Foreman live in
 `../foreman_hosts/opencode.py`.
 
-Needs Python 3.9 or newer as `python3` on the PATH OpenCode runs with, and git. No npm dependency, no build step.
+Needs Python 3.9 or newer and git. By default the server and TUI run `python3` on the PATH OpenCode runs with.
+If the interpreter has another name (for example, `python` on Windows), set `FOREMAN_PYTHON` to the executable
+name or its full path before starting OpenCode. If OpenCode's background service is already running, run
+`opencode service restart` from a shell that has the variable. No npm dependency, no build step.
 
 ## Install it
 
@@ -96,17 +99,22 @@ of `examples/cart` with the link above:
   carries a secret; the model reads Foreman's message as the tool's error. An agent-run `gh pr merge` is always
   refused. Seen: a `sed` that added `@unittest.skip` and then `git add -A && git commit -m wip` was refused with
   `[test-skipped] tests/test_cart.py:10` and no commit was made; `gh pr merge 7` was refused.
+- **Before an automation is stored** (tested, not seen in a session; OpenCode 2.6.7's source read). OpenCode runs an
+  automation's shell action later without any plugin hook, so when the agent creates or changes one that would
+  commit, push or open a pull request you are asked (with nobody there, it is refused), and one that would merge is
+  refused. A script it runs is not read.
 - **Before a write.** `write`, `edit` and `patch` that switch off a test are refused. Seen: an `edit` that added the
   skip.
 - **Before the agent finishes.** When the session is about to go idle and the run changed the working tree and left
   one of those in it, Foreman sends the agent back once with what to undo. Seen: after the refused commit above, the
   agent reported and stopped, Foreman sent it back, it removed the skip. A run that only answered "hello", with a skip
-  the person had left in the tree, was not sent back.
+  the person had left in the tree, was not sent back. A shell the agent left running (a development server) does not
+  put the check off; a subagent still at work does, and the check runs when it ends.
 - **The review at the end of every turn**, only if you turn it on: `/foreman reviewer every-turn on` (`off` to
   stop; off by default). When the session is about to go idle after a run that changed code and the gate finds
   nothing, Foreman starts the reviewer on the change itself, and a verified BLOCKING or HIGH finding sends the agent
   back with it: never twice for the same diff, at most three times in one run with the gate's own once, and for one
-  change until three send-backs or four reviews (then it waits for you: `/foreman review` reviews it and gives the
+  change until three send-backs or four reviews (a change the agent left while it waits for a shell of its own counts too) (then it waits for you: `/foreman review` reviews it and gives the
   four back). It costs one more OpenCode session on each such run, on your account, and the run waits for it (the
   plugin gives the end of a turn ten minutes; OpenCode 2.3.2 was seen holding a run for an end-of-turn hook that
   took 45 seconds with `opencode run`, and 90 seconds in the TUI, where the agent sent back after it went on). Seen with `opencode run --auto`: with an assertion loosened to "is true" in the working tree and
@@ -134,6 +142,14 @@ permission requests (`--auto`, the TUI's "auto accept" and the app's auto-approv
 So the TUI part counts as a person there; what that does not cover is under "Limits to know" (keys typed into the
 terminal, a plugin the agent plants):
 
+- **The inbox** counts decisions across repositories, including ready pull requests even with failing CI. Press `l`
+  and confirm **Not now** to leave one out until it changes, or **Put back** to restore it. The inbox asks GitHub on
+  opening, refresh and turn end with the panel open. With it closed, startup and turn end read local files only.
+- **The panel**, `/foreman` alone: beside the chat when a session is open and the terminal is wide enough, in its place when it
+  is not, a page of its own on the home screen; `esc` closes it. A section in the sidebar and a word under the prompt say what
+  waits. What it has and what was seen is in [the adapters' README](../README.md#the-panel-on-pi-and-in-opencodes-tui).
+  OpenCode completes `/foreman` with the first Enter and runs it with the second. Letters are the panel's while it has the focus:
+  click the prompt, or use OpenCode's own key for the session pane, to write.
 - **Every reply in a dialog**, wide and centred, closed with Enter or Escape: the board, verdicts, the pipeline,
   status, help, a review. Not an error notice, and nothing that enters the model's context. Seen: the demo
   repository's board, eight open pull requests and the pipeline, in one dialog on a 50-line terminal. A reply longer
@@ -163,8 +179,10 @@ terminal, a plugin the agent plants):
   ready; an answer slower than a second and a half shows a notice that Foreman is working (a review takes minutes).
   When the Python side cannot run, the dialog says why (both tested).
 - **When Foreman must ask you** (it could not inspect a command), the call waits on OpenCode's permission prompt.
-  Seen: approved in the TUI, the call ran; under `opencode run` OpenCode rejected it and the model read Foreman's
-  message.
+  Seen: approved in the TUI, the call ran; rejected there (2.6.7), it did not, the agent was told you said no and went
+  on with its turn; under `opencode run` OpenCode rejected it and the model read Foreman's
+  message. The question is marked as one only a person answers (`metadata.required`): on OpenCode 2.6.7 `opencode run
+  --auto` rejected it too (seen), and the TUI's autoaccept leaves it for you (read, not seen).
 
 ## The review
 
@@ -180,10 +198,11 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   model (its catalog entry or your `variants`), not to a fixed ladder: `#high` exists for one model and not for
   another. So Foreman has no effort levels here: name the variant in the model, `/foreman reviewer
   openai/gpt-6.1-sol#high`. An unknown variant is an error from OpenCode and the review says so.
-- **What it runs**: `opencode run --standalone --archived --format json --agent foreman-reviewer-<random> [-m
+- **What it runs**: `opencode run --standalone --archived --title "Foreman review" --format json --agent foreman-reviewer-<random> [-m
   <model>]`, the prompt on standard input (never on the command line), in an empty temporary directory, so it reads
   neither the repository nor its project settings. It is a private server (`--standalone`) so that the configuration
-  below reaches it, and it is never started with `--auto`. `--archived` keeps its session out of your session lists;
+  below reaches it, and it is never started with `--auto`. `--archived` keeps its session out of your session lists, and the title keeps
+  OpenCode from asking a model for one with the diff in that second request (seen on 2.6.7);
   OpenCode still stores it, the diff included, in its own database.
 - **It cannot change anything.** OpenCode applies the last matching permission rule, and the rules in your own
   `agents.build` come after the top-level ones, so a top-level "deny everything" alone would not be total. Foreman
@@ -210,7 +229,8 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
 - **Where you read it.** OpenCode shows a command's reply as an error notice, which is not made for a long text:
   the reply ends with `Saved: <path>`, the stored record of the review (JSON, in Foreman's state directory,
   `~/.foreman/reviews/` unless OpenCode's plugin storage says otherwise). The whole review is in that file.
-- **Limits.** It takes as long as the model takes, up to ten minutes, with nothing shown meanwhile (the plugin gives a
+- **Limits.** It takes as long as the model takes, up to ten minutes: in the TUI the line under the prompt counts them, and
+  elsewhere nothing is shown meanwhile (the plugin gives a
   command ten minutes instead of thirty seconds). OpenCode's JSON output never names the model that ran, so the
   review does not say which one answered. OpenCode has no flag that makes a model answer with a given JSON schema:
   Foreman puts the schema in what it sends, with a random seal that the diff's author cannot know, and reads only the
@@ -231,10 +251,10 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
 - **The end-of-turn nudge uses OpenCode's `experimental.idle` hook.** OpenCode marks it experimental. If a later
   version renames or drops it, the plugin still loads and the gate still works, but the nudge stops without notice.
 - **Nobody attending means refused, on the server part.** `opencode run` rejects every permission question, so
-  Foreman's ask is refused there. An auto-approve mode answers every question itself within milliseconds: `opencode
+  Foreman's ask is refused there. On a version that does not know `metadata.required` (2.3.2), an auto-approve mode answers every question itself within milliseconds: `opencode
   run --auto` (seen), the TUI's autoaccept permissions and the app's auto-approve (read, not seen). Foreman counts a
   yes that came sooner than one second after its question as nobody attending and refuses the call. What this is
-  not: a yes that an automatic mode gives late (the TUI's autoaccept answers a session's requests only while that
+  not, on such a version: a yes that an automatic mode gives late (the TUI's autoaccept answers a session's requests only while that
   session is open, so a question approved when the person switches back to it; the app's retries) is not detected and
   passes; and in an autoaccept mode a person approving `/foreman allow <id>` through the server command is refused
   too, because that yes also arrives in milliseconds. In the TUI with the TUI part, `allow` does not use this prompt.
@@ -267,7 +287,7 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   the agent's `opencode run '/foreman merge 7'` is refused anyway.
 - **Two `/foreman` in the TUI's list.** With the folder install, typing `/foreman` lists the server command and the
   TUI part's command under one name (seen); whichever you pick, the TUI part runs.
-- **When the plugin cannot run Python** (no `python3`, an error, no answer within 30 seconds), the agent keeps
+- **When the plugin cannot run Python** (no configured interpreter, an error, no answer within 30 seconds), the agent keeps
   working: a shell command that names git or gh with commit, push, pr or config goes to you as an ask (refused with
   nobody there), every other call runs, and the error is shown once per session, when the run ends, as a failed
   session hook.
@@ -278,7 +298,11 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   may be taken as mid-run for that one run, so that run keeps the earlier one's notes (read in the source, not seen).
 - **The agent's shell starts in the session's directory each time.** A `cd` in one call does not carry to the next,
   and the plugin judges each call in the directory OpenCode runs it in (the `workdir` argument against the session's
-  directory).
+  directory). OpenCode's experimental `machines` setting adds a `cd` tool that does move the session: the plugin follows
+  it (seen on 2.6.7: a commit of a skipped test in the repository entered was refused, also in the
+  session resumed later, and in one compacted before it was resumed). After a `cd`, a git or gh command with no `workdir` is given the directory Foreman read, also in
+  the same step, where OpenCode's other calls still use the directory before it. A git or gh command on another machine
+  goes to you. In a resumed session the directory is read from what OpenCode told the agent. Not followed: a subagent left in the background while its parent moves.
 - **The end-of-turn check reads the repositories Foreman saw files written in**, and the one each shell call started
   in, not one a shell command entered with `cd`: what is left there is read when it is committed or pushed.
 - **The review at the end of every turn reads one repository per turn**, the first; a change in a second one is
@@ -297,5 +321,5 @@ Foreman's TUI part; through the server command (the apps, the HTTP API) `/forema
   removing another project's `.opencode` (`rm -rf examples/app/.opencode`), and a command that deletes a `"-*"`
   entry from `opencode.json` (the line still holds the entry): edit the file with the agent's edit tool instead, or
   do it yourself.
-- Not seen yet: Windows; OpenCode's background service (all runs above used `--standalone`); OpenCode's desktop and
+- Not seen yet: the TUI on Windows (`opencode run` was); OpenCode's background service (all runs above used `--standalone`); OpenCode's desktop and
   web apps.

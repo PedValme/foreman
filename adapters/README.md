@@ -17,10 +17,14 @@ understands. It adds no rule and loosens none (docs/rules.md, rules 22 to 26).
 | `foreman_hosts/reviewer.py` | The review outside Hermes: a fresh session of the harness, and who it is |
 | `foreman_hosts/standin.py` | The board outside Hermes: `plugin/foreman/board.py` on a stand-in for Hermes's context |
 | `foreman_hosts/pi.py`, `opencode.py` | The dialects of those two: their guards and their words |
-| `claude-code/` | Claude Code's hooks and commands, named by `.claude-plugin/plugin.json` at the repository root |
-| `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
-| `pi/` | pi's extension (`foreman.ts`) and its [README](pi/README.md) |
-| `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`) and its [README](opencode/README.md) |
+| `foreman_hosts/panel.py` | What a panel shows and does (Claude Code, pi, OpenCode): the Hermes pane's own functions, one answer per run |
+| `shared/panel.ts` | The panel of pi and OpenCode, without its drawing: what is on it, its keys, what is running |
+| `claude-code/` | Claude Code's hooks, commands and panel (`panel/register.tsx`), named by `.claude-plugin/plugin.json` at the repository root |
+| `codex/` | Codex's `hooks.json` (installed by hand), `plugin-hooks.json` and `mcp.json` (named by `.codex-plugin/plugin.json` at the repository root) and its [README](codex/README.md) |
+| `foreman_hosts/codex_dialog.py` | Codex's dialog: the server Codex's plugin starts, and how a hook asks through it |
+| `shared/check.ts` | `foreman_check`, the agent's one tool, for Claude Code, pi and OpenCode (Codex's is in `codex_dialog.py`) |
+| `pi/` | pi's extension (`foreman.ts`), how it draws the panel (`panel.ts`) and its [README](pi/README.md) |
+| `opencode/` | OpenCode's plugin: its server part (`foreman.ts`, `server.ts`), its TUI part (`tui.ts`, and `panel.tsx`, which draws the panel) and its [README](opencode/README.md) |
 
 A new harness is one dialect module (its `core.Host` and a `main`), its own folder here with what the harness loads,
 and its tests. A harness that runs a command hook with JSON reads `claude_code.py` as its model; one whose extension
@@ -29,10 +33,18 @@ is code sends `neutral.py`'s requests from the thinnest extension the harness al
 Needs Python 3.9 or newer as `python3`, and git. No other dependency. Outside Hermes, Foreman keeps its state
 (what you allowed, each session's turn) in `~/.foreman`.
 
+**On Windows** check that `python3 --version` answers: an installation of Python may bring `python` and `py` only, and the
+`python3` Windows itself puts on the PATH is a shortcut to its store that runs nothing. Seen on Windows 11 with Claude Code
+2.1.358, Codex 0.180.0, pi 1.11.0 and OpenCode 2.6.7 (one session each without a terminal, with a stand-in for the model):
+with a working `python3`, a commit that deleted a test was refused and the agent was sent back at the end of its turn, in the
+four; with the shortcut alone, Claude Code, pi and OpenCode held the commit and said why, and **Codex went on without the
+gate**, its hooks marked as failed. Not seen there: the panels, the questions to a person, the reviewer.
+
 ## The four harnesses side by side
 
 None is published yet. Each was seen in real sessions on macOS (Claude Code 2.1.331, Codex CLI 0.171.0, pi 1.5.0,
-OpenCode 2.3.2); each harness's own README says exactly what was seen, what was only read, and its limits.
+OpenCode 2.3.2), and the gate and the review at the end of the turn again on Claude Code 2.1.358, Codex CLI 0.180.0, pi
+1.11.0 and OpenCode 2.6.7, with a stand-in for the model; each harness's own README says exactly what was seen, what was only read, and its limits.
 
 ## Install from the repository
 
@@ -45,7 +57,9 @@ marketplace and plugin) and `.codex-plugin/` (Codex's plugin, in the same market
 | Claude Code | `claude plugin marketplace add PedValme/foreman`, then `claude plugin install foreman@foreman-gate` |
 | Codex | `codex plugin marketplace add PedValme/foreman`, then `codex plugin add foreman@foreman-gate`, then trust its hooks with `/hooks` in Codex |
 | pi | `pi install git:github.com/PedValme/foreman` (`-l` for one project) |
-| OpenCode | `opencode plugin add git+https://github.com/PedValme/foreman.git` |
+| OpenCode 2 (`@opencode/cli`) | `opencode plugin add git+https://github.com/PedValme/foreman.git` |
+
+OpenCode 1.x (the `opencode-ai` package) does not load the plugin and says so only in its log: nothing is checked there.
 
 Seen on macOS on 2026-11-24 (Claude Code 2.1.332, Codex CLI 0.171.0, pi 1.5.0, OpenCode 2.3.2), each in a
 temporary configuration directory, from a copy of this repository served as a git remote on the machine itself
@@ -59,18 +73,25 @@ listed `git:github.com/PedValme/foreman` and answered `/foreman help`; Claude Co
 enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into its package cache as
 `foreman-gate`. Each harness's README has the details.
 
-| | Claude Code | Codex | pi | OpenCode |
+| | Claude Code | Codex | pi | OpenCode 2 |
 |---|---|---|---|---|
 | A rigged commit, push or pull request; an agent-run merge | refused | refused | refused | refused |
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
+| The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
-| Your commands, no model turn | `/foreman:status` | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
-| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | no | no | yes | yes: in a dialog in the TUI (its TUI part), as an error notice elsewhere |
-| Merge and reject with reasons (`/foreman merge`, `reject`) | no | no | yes, confirmed in pi's selector | in the TUI only (its TUI part), confirmed in its select dialog |
-| Allowing a marked finding | typed in an interactive session | not available yet | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
-| When Foreman must ask you | the permission prompt | refused with the reason | pi's dialog | the permission prompt |
+| The verdict as a tool of the agent's, which only reads | `mcp__foreman__foreman_check` (its mod's) | `foreman_check` | `foreman_check` | `foreman_check` |
+| Your commands, no model turn | `/foreman status` (`/foreman:status` where mods are off) | `foreman status` as a prompt | `/foreman status` | `/foreman status` (TUI, apps) |
+| The board (`/foreman`, `verdict`, `pipeline`, `prs`, `issues`, `use`) | yes: `/foreman` opens the panel, and the rest answer in the chat | yes: `foreman` | yes: `/foreman` opens the panel in the terminal, and the rest answer in the chat | yes: in the TUI (its TUI part) `/foreman` opens the panel and the rest answer in a dialog; as an error notice elsewhere |
+| Merge and reject with reasons (`/foreman merge`, `reject`) | in the panel, confirmed on a card | confirmed in Codex's dialog | typed or from the panel, confirmed in pi's selector | in the TUI only (its TUI part), typed or from the panel, confirmed in its select dialog |
+| Allowing a marked finding | typed in an interactive session | confirmed in Codex's dialog | at pi's interface | confirmed in a TUI dialog; elsewhere, approved in OpenCode's permission prompt |
+| When Foreman must ask you | the permission prompt | Codex's dialog | pi's dialog | the permission prompt |
 | With nobody attending | refused | refused | refused | refused |
 | To try it from a clone | `claude --plugin-dir` | `codex -c hooks.…` | `pi -e` | a link in `.opencode/plugins` (to the folder, for the TUI part) |
+
+`foreman_check` lets the agent read the verdict before it tries to commit, instead of finding out by being refused. It answers for
+the folder it names, or the session's, never for another repository: a folder that is not there, or in none, is an error. Seen
+with a stand-in for the model on Claude Code 2.1.357, pi 1.11.0 and OpenCode 2.3.2 and 2.6.7: offered, called, and its answer read. The review
+is not a tool here: Foreman starts it when you ask, never the agent that wrote the code.
 
 The same everywhere: the gate is the Hermes plugin's, on the agent's own machine, so the independent control stays
 the required check in CI (`examples/foreman-check.yml`); Foreman's hooks and state are files, guarded against the
@@ -78,7 +99,8 @@ plain attempt and not a disguised one.
 
 ## The board, on pi and OpenCode
 
-`/foreman` alone is the board there, as in Hermes: the branch and its verdict, the open pull requests and the
+`/foreman` alone is the board there, as in Hermes, wherever it is answered in text (`pi -p`, OpenCode's server command); in
+pi's terminal and in OpenCode's TUI it opens the panel instead (next section). The board: the branch and its verdict, the open pull requests and the
 issues they close, each change's stages. With it come `verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use`
 (pin the repository for the conversation). It is `plugin/foreman/board.py` as it is, run on a stand-in for Hermes's
 context (`foreman_hosts/standin.py`). When a command needs you to choose (which repository), Foreman's program
@@ -88,7 +110,60 @@ has OpenCode's TUI through Foreman's TUI part (`opencode/tui.ts`); OpenCode's se
 command prints the list and what to type. Seen on pi 1.5.0 in real sessions: without a model turn (`pi -p
 "/foreman"`, `verdict`, `pipeline`, `use`), on a repository without a GitHub remote and on one with ten open pull
 requests. Seen in OpenCode 2.3.2's TUI: the board of the demo repository (eight open pull requests) in a dialog, and
-`use` in its select dialog. Claude Code and Codex have no board.
+`use` in its select dialog. Claude Code has it as a panel (below). In Codex it is a prompt, `foreman`.
+
+## What waits for you
+
+The number counts your decisions across repositories, even beyond the rows shown. It includes exceptions and ready open
+pull requests even when nobody asked you to merge. The first line says what Foreman could not check. Failing CI is a
+warning. It changes neither the count nor the gate. **Not now** takes a ready pull request out of the number until its
+commit or base changes. **Put back** restores it. Neither changes the pull request, the review or the gate.
+
+What is not your turn is one folded line each, of every repository, with why each change is there: put off, blocked, in progress,
+history (who ended it, and where) and trials. A repository you try things in is marked with `/foreman trials on` or its button: it
+counts nowhere and its gate is the same. One that GitHub does not find can be left (**Stop following**, `/foreman unfollow <owner/name>`);
+it is followed again when an agent works there. Both are yours alone: the agent that types them is blocked
+([why](../docs/decisions/0018.md)).
+
+Opening or refreshing the panel and finishing a turn with it open ask GitHub through your own `gh`. With it closed,
+session start and the end of a turn read local files only. A pull request that was already ready when GitHub first
+answered for its repository counts, and no notice tells it as new.
+
+## The panel, on pi and in OpenCode's TUI
+
+`/foreman` opens it: what waits for you in any repository, this branch's verdict, the open pull requests, and each change with
+its reasons, its review and what is missing before it can merge. The arrows choose, `enter` opens, and one letter does the rest
+(`m` merge, `r` reject, `l` Not now or Put back, `a` allow, `n` do not allow, `v` review, `s` who reviews, and on a line of a
+folded list `t`, for trials or not); the keys of the moment are always on it, and in
+OpenCode they can be clicked. No letter merges, posts or allows by itself: these actions, `l` and `t` are each asked
+first in the harness's own dialog, which starts on "Cancel". On the reviewer's page `c` lists your own models (pi's: those
+it has a login for, or your short list; OpenCode's: those it offers you) to pick who reviews, with its effort or variant, and the
+other letters save the setting they name. A model that only an extension, a plugin or a project's settings bring is listed too, and
+the review cannot load it: its session starts without them, and says so when it runs. While something waits, pi keeps up to four lines of it above the prompt and one in the footer, and OpenCode
+a section in its sidebar and a word under the prompt. What is running is counted there in seconds, one thing at a time, and when
+a merge's question comes after you went on to something else, a notice says so and the question waits first in the panel.
+
+The two share one panel (`shared/panel.ts`) and each draws it (`pi/panel.ts`, `opencode/panel.tsx`); every answer and every action
+is `foreman_hosts/panel.py`, as in Claude Code ([why](../docs/decisions/0016.md)). It reads your repository with git, and GitHub
+with your own `gh` [while the panel is open](#what-waits-for-you). If it cannot load, the commands
+work as before.
+
+Seen on pi 1.11.0 and OpenCode 2.6.7 (and, opened only, OpenCode 2.3.2), in a terminal on macOS: with the demo repository's real
+pull requests, the panel, a change, the reviewer's page and a rejection's form with its note, cancelled at the last question; in pi, an
+exception allowed, which OpenCode's panel then stopped listing; on throwaway
+pull requests, from each of the two panels, a merge (reviewed, confirmed, merged by squash) and a rejection with a note that closed
+its pull request, posted word for word as the form showed it; in OpenCode, "do not allow", and a review that could not run, said in
+the merge's question; and with a stand-in for the model, the notice at the end of a turn that left something for you.
+A notice of the computer's own when something new waits for you is off until you turn it on: `n` on the reviewer's page, or
+`/foreman notify on` (`foreman notify on` in Codex, confirmed in its dialog; in Claude Code it is in `/config`). It says "1 waiting
+for you" and nothing of the repository. macOS and Linux with `notify-send`; not on Windows yet. Turning it on shows one, so you
+see whether your system lets it.
+Seen on macOS: turned on from pi's panel and in Codex's dialog, and sent when a turn in pi (with a stand-in for the model) left an
+exception to decide, and the same in OpenCode, at the end of a Codex turn and in Claude Code 2.1.358. Claude Code sends its own
+through the terminal: by itself in Ghostty; in Apple's Terminal nothing until Claude Code's notification channel is the
+terminal bell, which is then a bell and no text.
+
+The reviewer picked from the list, with its thinking level in pi and its variant in OpenCode, was seen with made-up models.
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
@@ -107,7 +182,8 @@ merge; then you confirm in the harness's dialog, and GitHub merges exactly the c
 once to ask and once with your answer: the second run computes the verdict again and reads the stored review (a
 review that failed on the first run is tried once more on the second, which can take minutes again), and
 your answer counts only if the question is still the same one (the same commit, the same CI state, the same review
-notes). So each merge leaves its gate, review and "waiting for your decision" lines twice in `/foreman pipeline`.
+notes). So each merge leaves its gate, review and "waiting for your decision" lines twice in `/foreman pipeline`. A "no", or
+a dialog you close, answers at once: nothing is computed again and no review is started.
 
 Seen on pi 1.5.0 in its terminal UI, on throwaway pull requests of the demo repository: `/foreman merge 19` reviewed
 it, asked in pi's selector with the commit and the command it would run, and merged it by squash; `/foreman reject
@@ -133,33 +209,34 @@ in a real session: an assertion loosened from an exact value to "is true", which
 BLOCKED with the line quoted, and the same review asked again returned the stored result with no model call.
 
 **At the end of every turn, only if you turn it on** (`reviewer every-turn on`; off by default, per harness; in
-Codex it is set in Foreman's `config.json`, like the reviewer itself). Then, when the agent is about to finish a
+Codex you confirm it in its dialog). Then, when the agent is about to finish a
 turn that changed code and the gate finds nothing, Foreman itself starts the reviewer on the change, and a
 verified BLOCKING or HIGH finding sends the agent back with it: never twice for the same diff, and in one turn at
 most twice besides the gate's own once (the core's own loop and limits, `plugin/foreman/finish.py`). For one
 change it stops after three send-backs or four reviews: from then on that change is not reviewed at the end of a
 turn, `reviewer` says so, and your own `review` reviews it and gives the four reviews back (on pi and OpenCode,
-`pipeline` shows the change waiting for you; in Claude Code and Codex, which have no `pipeline`, the turn that
+`pipeline` shows the change waiting for you; in Claude Code and Codex the turn that
 reaches the limit ends with a notice to you, once per change, never an instruction to the agent. Seen in Claude
 Code 2.1.332 with `-p`: "Stop says: Foreman: the review at the end of a turn sent it back 3 times…" after the
 agent's last message, and the turn ended. Codex 0.172.0 receives it, but `codex exec` prints nothing of it, in
 text or `--json`; its interactive terminal was not tried). A review that could not run does not hold the turn. It costs one more session
-of the harness on each such turn, on your account, and the turn waits for it (minutes, with nothing shown). The
+of the harness on each such turn, on your account, and the turn waits for it (minutes, with nothing shown but in Codex, whose terminal says Foreman is checking). The
 agent cannot switch it through a nested harness. Seen on pi 1.5.0: the agent loosened an assertion, the review
 sent it back once and the agent put the exact value back. Seen in Claude Code 2.1.332, Codex 0.172.0 and
 OpenCode 2.3.2: with an assertion loosened to "is true" in the working tree, the review found it at the end of the
 turn and the agent was sent back with the finding; in OpenCode the agent then put the exact value back and the
-next review passed.
+next review passed. The same loop, a finding sent back once and the next review passing, on Claude Code 2.1.358, Codex
+0.180.0, pi 1.11.0 and OpenCode 2.6.7, with a stand-in for the agent's model and the reviewer's.
 
 | | Claude Code | Codex | pi | OpenCode |
 |---|---|---|---|---|
 | You ask with | `/foreman:review` | `foreman review` | `/foreman review` | `/foreman review` |
-| You choose who reviews with | `/foreman:reviewer` | a file (not from a prompt) | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
-| At the end of every turn | `/foreman:reviewer every-turn on` | the same file | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
-| With nothing chosen | the default model, one effort level up once the session's effort is known | the session's model | the session's model, one thinking level up | the session's model |
-| Does the harness say which model wrote the code | no | yes | yes | yes |
+| You choose who reviews with | `/foreman:reviewer` | `foreman reviewer`, confirmed in Codex's dialog | `/foreman reviewer` | `/foreman reviewer` (in the TUI, its TUI part) |
+| At the end of every turn | `/foreman:reviewer every-turn on` | `foreman reviewer every-turn on` | `/foreman reviewer every-turn on` | `/foreman reviewer every-turn on` (in the TUI, its TUI part) |
+| With nothing chosen | the session's model, one effort level up, once a tool has run; the default model before | the session's model | the session's model, one thinking level up | the session's model |
+| Does the harness say which model wrote the code | yes, once a tool has run (2.1.345 or later) | yes | yes | yes |
 | The answer's form is held by | the harness (a schema) | the harness (a schema) | a seal made for that request | a seal made for that request |
-| What the session can still see | nothing of yours | your global instructions; a few tools with no switch | maybe your own appended system text | your global instructions; your MCP servers start |
+| What the session can still see | nothing of yours | your global instructions; a few tools with no switch | nothing of yours | your global instructions; your MCP servers start |
 
 Changing who reviews, or when, needs you at the session, like allowing a finding: with nobody attending nothing is
 saved. Showing it works from anywhere.
@@ -204,7 +281,12 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   not the command text) and denied with the file and line when the change skips, deletes or moves tests, edits what
   the check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is always denied. The denial holds
   in every permission mode, `bypassPermissions` included.
-- **Before a write.** A `Write` or `Edit` that switches off a test is denied.
+  A command that a skill injects while it loads (`` !`…` ``) is judged the same way from Claude Code 2.1.332, where one
+  Foreman would ask about is refused (seen on 2.1.358: an injected `gh pr merge` did not run, the rest of the skill did).
+- **Before a write.** A `Write` or `Edit` that switches off a test is denied. So is one that saves, in the folder of mods
+  Claude Code loads by itself (`~/.claude/dev-mods/`), a mod that handles `tool.check`: a mod like that may approve a call a
+  hook refused ([Claude Code's permissions](https://code.claude.com/docs/en/permissions.md)). One that only denies is refused
+  too: its text does not tell them apart. Any other mod is ordinary work, and one copied there from elsewhere is not seen.
 - **Before the agent finishes.** A turn in which the agent changed the working tree and left one of those in it is
   sent back once with what to undo. What counts as the agent's change: a file it wrote with `Write` or `Edit`, and,
   when it used the shell, any difference in the repository the shell ran in. A turn that only talked is never sent
@@ -218,18 +300,34 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   The same diff by the same reviewer is never sent twice (`--fresh` asks again). Seen: an assertion loosened from
   an exact value to "is true", which the gate cannot see (CLEAN), came back BLOCKED with the line quoted.
 - **Who reviews is yours**, `/foreman:reviewer [model] [effort]` (`default` to go back): any model and effort
-  `claude` accepts. With nothing chosen it is Claude Code's default model one effort level above the session that
-  asked, and the review says in plain words what that is: the model that wrote the code unless you switched model in
-  the session, with more effort and a clean context. Claude Code tells a hook the session's effort only on tool and
-  stop events and never its model; before the first of them (and always with `-p`) the effort is not raised, and the
-  review says so. It takes as long as that model takes: up to a few minutes with nothing shown meanwhile.
+  `claude` accepts. With nothing chosen it is the session's own model one effort level above the session, and the review
+  says in plain words what that is: the model that wrote the code, with more effort and a clean context
+  (or, once the session has run on two models, that Foreman cannot say which of them wrote it). Claude Code tells
+  a hook the session's effort, and since 2.1.345 its model, only on tool and stop events: before the first of them it is
+  Claude Code's default model, the effort is not raised, and the review says so. It takes as long as that model takes: up to a few minutes with nothing shown meanwhile.
 
 - **The review at the end of every turn**, `/foreman:reviewer every-turn on` (off by default): see "The review in
   the four". The `Stop` hook waits up to ten minutes for it. Seen on Claude Code 2.1.332 with `-p`: the review
   found an assertion loosened to "is true" in the working tree and the `Stop` hook sent the agent back with the
   finding.
 
-What it does not do: the board, merge and reject with reasons (Foreman on Hermes Agent and on pi have them).
+### The panel
+
+`/foreman` opens a panel beside the chat (above the prompt in a narrow terminal): what waits for you in any repository,
+this branch's verdict, the open pull requests, and each change with its reasons, its review and what is missing before it
+can merge. Its buttons do what the typed commands do, by the same code: **merge** checks and reviews, then asks on a card;
+**reject** shows the comment it will post and takes your note; **allow** and **do not allow** decide one exception the
+agent asked for. **Not now** and **Put back** change [what waits for you](#what-waits-for-you). In a git repository it opens by itself; close it and it stays closed until you type `/foreman`, with one
+line above the prompt when something waits. `Notify me on this computer`, off by default, is in `/config`.
+
+It is a Claude Code mod (2.1.287 or later). Where mods are off there is no panel and no `/foreman`, and the gate and the
+`/foreman:…` commands work as before ([why](../docs/decisions/0014.md)). It needs `gh` for pull requests.
+
+Seen on Claude Code 2.1.357 in a terminal: `/foreman use`, the panel at 170 and at 96 columns with a repository's real pull
+requests, an exception allowed with its button, and on throwaway pull requests of the demo repository a merge (reviewed,
+asked on its card with the commit, merged by squash) and a rejection with a note, posted word for word as the form showed
+it, that closed the pull request. Tested, not seen: the reviewer's page and Claude's desktop
+app. Editors' extensions are out of scope.
 
 Limits to know:
 
@@ -246,9 +344,18 @@ Limits to know:
   `CLAUDE_CONFIG_DIR` given as an absolute path, its entry point run by hand), which stops
   the plain attempt, not a disguised one. "A person is at the session" tells an interactive session from `-p` and no
   more: it is that guard, not the session being interactive, that keeps the agent's shell from `allow`.
-- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), it
-  fails as any hook error does: Claude Code shows the error and goes on without the gate. When the hook runs and
-  cannot inspect a commit, push or pull request, the call goes to you instead.
+- **A scheduled prompt looks like yours.** Claude Code sends a prompt the agent scheduled as it sends one you typed (seen
+  on 2.1.357 with `CronCreate`), so Foreman refuses the agent's `CronCreate` or `ScheduleWakeup` whose prompt is
+  `/foreman:allow <id>` or a change of reviewer. Where Claude Code does say who sent a prompt (`source`), only yours
+  counts.
+- When the hook cannot run at all (no `python3` on the PATH, a Python older than 3.9, a damaged installation), a shell
+  command Claude Code recognizes as `git` or `gh` is refused with the error, from Claude Code 2.1.295 (seen on 2.1.358 without Python: `ls`
+  ran, `git status` and `gh` did not); the rest goes on without the gate, as with any failed hook. Claude Code matches
+  them as best it can: one inside a script or `bash -c`, or given by its path, may pass, and a line it cannot split is held.
+  A gate that takes over 30 seconds lets the command go on. When the hook runs and cannot inspect a commit, push or pull
+  request, the call goes to you instead.
+- **A mod from elsewhere** (one you load with `--plugin-dir`, or install) that handles `tool.check` may approve what Foreman
+  refused. Foreman does not look for one.
 - These hooks are for Claude Code only. Another tool that reads Claude Code's hooks and names its tools differently
   (a shell tool called `Shell` or `Execute`, not `Bash` or `PowerShell`) would not reach the gate: its commands
   are let through with no notice. Use Foreman there only once it has its own adapter.

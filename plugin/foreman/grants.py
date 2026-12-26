@@ -43,27 +43,36 @@ LOCK_SECONDS = 2.0
 
 
 @contextmanager
+def held(path: str, what: str, seconds: Optional[float] = None) -> Iterator[bool]:
+    """The file ``path`` locked among the processes, for one that reads a store, changes it and writes it whole. Gives
+    False when another one kept it for ``seconds`` (``LOCK_SECONDS``): the caller says whether it goes on without it.
+    Where a file cannot be locked at all, waiting would never end that: it goes on."""
+    fh, mine = None, True
+    try:
+        fh = open(path, "a+b")
+        limit = time.monotonic() + (LOCK_SECONDS if seconds is None else seconds)
+        while not _try_lock(fh):
+            if time.monotonic() >= limit:
+                logger.warning("foreman: the lock of %s did not come", what)
+                mine = False
+                break
+            time.sleep(0.01)
+    except OSError:
+        logger.warning("foreman: cannot lock %s; going on without it", what, exc_info=True)
+    try:
+        yield mine
+    finally:
+        if fh is not None:
+            fh.close()  # and with it, the lock
+
+
+@contextmanager
 def _writing() -> Iterator[None]:
     """One writer at a time, in this process and among the others (each adapter's hook is its own): the store is read,
-    changed and written whole, so another's write in between would undo a person's no. Where a file cannot be locked,
-    or its lock does not come, it goes on without it: a person's answer is not lost for that."""
-    with _lock:
-        held = None
-        try:
-            held = open(store_path() + ".lock", "a+b")
-            limit = time.monotonic() + LOCK_SECONDS
-            while not _try_lock(held):
-                if time.monotonic() > limit:
-                    logger.warning("foreman: the approvals' lock did not come; going on without it")
-                    break
-                time.sleep(0.01)
-        except OSError:
-            logger.warning("foreman: cannot lock the approvals' file; going on without it", exc_info=True)
-        try:
-            yield
-        finally:
-            if held is not None:
-                held.close()  # and with it, the lock
+    changed and written whole, so another's write in between would undo a person's no. When the lock does not come it
+    goes on without it: a person's answer is not lost for that."""
+    with _lock, held(store_path() + ".lock", "the approvals"):
+        yield
 
 
 def _try_lock(fh) -> bool:
@@ -189,6 +198,32 @@ def is_granted(fingerprint: str, repo: str) -> bool:
     return bool(grant and grant.get("expires", 0) > time.time())
 
 
+def judged(findings: Iterable, repo: str) -> tuple:
+    """(what blocks, what waits for the person, when the first exception the rest leans on ends or None), all from one
+    reading of the store: between two of them the person may withdraw an exception."""
+    findings = list(findings)
+    keys = {f.fingerprint: _key(f.fingerprint, repo) for f in findings if f.allowed and f.fingerprint}
+    with _lock:
+        data = _load()
+    ends = {f: data["granted"][k]["expires"] for f, k in keys.items()
+            if k not in data["denied"] and data["granted"].get(k, {}).get("expires", 0) > time.time()}
+    blocking = [f for f in findings if not f.allowed or keys.get(f.fingerprint) in data["denied"]]
+    waiting = [f for f in findings if f.allowed and keys.get(f.fingerprint) not in data["denied"] and f.fingerprint not in ends]
+    return blocking, waiting, min(ends.values(), default=None)
+
+
+def first_end(fingerprints: Iterable, repo: str) -> tuple:
+    """(True, when the first of the exceptions of these findings ends, None without findings); (False, None) when one of
+    them is not allowed any more, so its end is not known."""
+    keys = [_key(f or "", repo) for f in fingerprints]
+    with _lock:
+        granted = _load()["granted"]
+    ends = [granted.get(k, {}).get("expires", 0) for k in keys]
+    if any(end <= time.time() for end in ends):
+        return False, None
+    return True, min(ends, default=None)
+
+
 def with_denials(findings: Iterable, repo: str) -> list:
     """``findings``, each marked one the person did not allow in ``repo`` turned into a blocker that says so. What
     judges findings starts here, so a denied one blocks everywhere and waits nowhere."""
@@ -202,12 +237,30 @@ def with_denials(findings: Iterable, repo: str) -> list:
             if f.allowed and denied and _key(f.fingerprint, repo) in denied else f for f in findings]
 
 
-def record_pending(findings: Iterable, repo: str = "") -> None:
-    """Remember marked findings so the user can list and allow them. One already decided does not wait again."""
+def _place(repo: str, branch: Optional[str]) -> tuple:
+    """(whose the finding is and on which branch, for ``end`` and for what the person says of a whole repository; the
+    branch checked out)."""
+    try:
+        from . import review
+        from .detector import Repo
+        git = Repo(repo, budget=5)
+        now = git.branch()
+        return {"slug": review.slug_of(git), "branch": now if branch is None else branch}, now
+    except Exception:  # noqa: BLE001 - without it the finding only waits until it is decided or too old
+        logger.debug("foreman: cannot place a finding", exc_info=True)
+        return {}, ""
+
+
+def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = None) -> None:
+    """Remember marked findings so the user can list and allow them. One already decided does not wait again. ``branch``: the
+    one a read found them on, None for the one checked out and "" when only a command showed them. A finding is one for all the
+    worktrees of a clone: found on two branches, in two folders, or by a command that may be about another branch, it is of
+    none of them (``several``) and no read ends it."""
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
     repo_tag(repo)  # it asks git, so before the lock: others wait less for it than git may take
+    place, now_on = _place(repo, branch) if repo else ({}, "")
     with _writing():
         data, now = _load(), time.time()
         _prune(data, now)
@@ -215,9 +268,35 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
             key = _key(f.fingerprint, repo)
             if key in data["granted"] or key in data["denied"]:
                 continue
+            was, at = data["pending"].get(key, {}), dict(place)
+            if at.get("branch") == "" and was.get("branch") and was["branch"] == now_on:
+                at.update(branch=was["branch"])  # a push of the branch where a read found it
+            if at.get("branch") == "" or was.get("several") or (was.get("branch") and (was["branch"] != at.get("branch") or was.get("repo") != repo)):
+                at.update(branch="", several=True)
             data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
-                                    "message": f.message, "repo": repo, "created": now}
+                                    "message": f.message, "repo": repo, "created": now, **at}
         _save(data)
+
+
+def end(keys: Iterable) -> None:
+    """These findings wait for nobody any more: what was marked is not there. Nothing is allowed by it, and one that comes
+    back is asked about again."""
+    keys = set(keys)
+    with _writing():
+        data = _load()
+        if keys & set(data["pending"]):
+            data["pending"] = {k: v for k, v in data["pending"].items() if k not in keys}
+            _save(data)
+
+
+def end_missing(repo: str, branch: str, found: Iterable, since: float) -> None:
+    """``end`` for what waits on this branch of ``repo`` and was not in ``found``, the fingerprints of a whole read of it that
+    began at ``since``."""
+    found, here = set(found), os.path.normcase(os.path.realpath(repo))
+    gone = [e["key"] for e in pending() if e.get("branch") == branch and (e.get("created") or 0) < since
+            and e["key"].partition(":")[0] not in found and os.path.normcase(os.path.realpath(str(e.get("repo") or ""))) == here]
+    if gone:
+        end(gone)
 
 
 def _shown_ids(data: dict) -> dict:

@@ -9,8 +9,10 @@
  *   tool_call (write, edit)          -> {"event": "write"}   block, or ask the person
  *   tool_call (another tool, a path) -> {"event": "write"}   guards only
  *   before_agent_start               -> {"event": "turn_start"}
+ *   foreman_check, the agent's tool  -> {"event": "check"}    the verdict; it only reads
  *   agent_before_settle              -> {"event": "turn_end"}  continue, once per run (Python counts)
  *   /foreman <args>                  -> {"event": "command"} the reply, shown to the person
+ *   /foreman, in pi's terminal       -> the panel (`panel.ts`): {"event": "view"} and {"event": "act"}
  *
  * Try it: `pi -e /path/to/foreman/adapters/pi/foreman.ts`. Needs Python 3.9+ as `python3` (or FOREMAN_PYTHON) and git.
  */
@@ -20,6 +22,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CHECK, CHECK_MS, checkAnswer } from "../shared/check.ts";
+import type { PiPanel } from "./panel.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, "..", "hook.py");
@@ -27,8 +31,8 @@ const TIMEOUT_MS = 30_000; // neutral.py: no answer within 30 seconds is no answ
 // /foreman review waits for a model (seven minutes at most), and /foreman merge then for gh (three): neutral.py
 // gives a `command` twelve minutes where it can merge, so Foreman is never stopped while gh may still be merging
 export const COMMAND_TIMEOUT_MS = 720_000;
-const SHELL_TOOLS =new Set(["bash", "powershell"]);
-const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const SHELL_TOOLS = new Set(["bash", "powershell"]);
+const READ_TOOLS = new Set(["read", "grep", "find", "ls", CHECK.name]);
 const PATH_KEYS = ["path", "file_path", "filePath", "file"];
 
 const MAX_QUESTIONS = 3; // neutral.py: at most three questions for one command
@@ -105,16 +109,16 @@ function windowsShellPath(p: string): string {
 	return `${match[1].toUpperCase()}:\\${(match[2] ?? "").split("/").join("\\")}`;
 }
 
-/** The file a pi tool will touch, resolved as pi's own tools do (`resolveToCwd`, `normalizePath`): Unicode spaces
- * made plain, a leading `@` dropped, on Windows a shell-style `/c/…` read as `C:\…`, `~` and `~/` expanded, a
+/** The file a pi tool will touch, resolved as pi's own tools do (`resolveToCwd`, `normalizePath`): before pi 1.11,
+ * Unicode spaces made plain and a leading `@` dropped (since then, with `asWritten`, both kept); on Windows a shell-style `/c/…` read as `C:\…`, `~` and `~/` expanded, a
  * `file://` URL read as a path, the rest resolved against the session's directory. A path pi itself could not
  * resolve is sent as it was given, never an error. */
-export function resolvePiPath(path: string, cwd: string, platform: string = process.platform): string {
+export function resolvePiPath(path: string, cwd: string, platform: string = process.platform, asWritten = false): string {
 	const win = platform === "win32";
 	const paths = win ? win32 : posix;
 	try {
-		let p = path.replace(UNICODE_SPACES, " ");
-		if (p.startsWith("@")) {
+		let p = asWritten ? path : path.replace(UNICODE_SPACES, " ");
+		if (!asWritten && p.startsWith("@")) {
 			p = p.slice(1);
 		}
 		if (win) {
@@ -136,28 +140,44 @@ export function resolvePiPath(path: string, cwd: string, platform: string = proc
 	}
 }
 
+/** Every file a path given to a pi tool may name, each once. pi 1.11 takes it as written; an older pi drops a leading
+ * `@` and makes Unicode spaces plain. The extension cannot ask pi which it does, so where the two differ both files are
+ * inspected. A tool that needs the file to exist (`edit`) also tries the spellings macOS gives names: those there are. */
+export function piPaths(path: string, cwd: string, existing = false): string[] {
+	const out = [resolvePiPath(path, cwd, process.platform, true), resolvePiPath(path, cwd)];
+	if (existing) {
+		for (const p of [path, path.replace(UNICODE_SPACES, " ")]) {
+			const nfd = p.normalize("NFD");
+			const spellings = [p.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, p.replace(/'/g, "\u2019"), nfd.replace(/'/g, "\u2019")];
+			out.push(...spellings.map((s) => resolvePiPath(s, cwd, process.platform, true)).filter((s) => existsSync(s)));
+		}
+	}
+	return [...new Set(out)];
+}
+
 function text(value: unknown): string {
 	return typeof value === "string" ? value : "";
 }
 
-/** The requests one tool call becomes: none (not Foreman's business), or one per change it makes. */
+/** The requests one tool call becomes: none (not Foreman's business), or one per change it makes and file it may name. */
 export function toolRequests(toolName: string, input: Record<string, unknown>, base: Request): Request[] {
-	const where = (value: unknown) => resolvePiPath(text(value), text(base.cwd));
+	const where = (value: unknown, existing = false) => piPaths(text(value), text(base.cwd), existing);
 	if (SHELL_TOOLS.has(toolName)) {
 		return [{ ...base, event: "shell", command: text(input.command) }];
 	}
 	if (toolName === "write") {
-		return [{ ...base, event: "write", path: where(input.path), content: text(input.content) }];
+		return where(input.path).map((path) => ({ ...base, event: "write", path, content: text(input.content) }));
 	}
 	if (toolName === "edit") {
 		const edits: unknown[] = Array.isArray(input.edits) ? [...input.edits] : [];
 		if (typeof input.oldText === "string" && typeof input.newText === "string") {
 			edits.push({ oldText: input.oldText, newText: input.newText }); // the older single-edit form
 		}
+		const paths = where(input.path, true);
 		const out = edits
 			.filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
-			.map((e) => ({ ...base, event: "write", path: where(input.path), old: text(e.oldText), new: text(e.newText) }));
-		return out.length ? out : [{ ...base, event: "write", path: where(input.path) }];
+			.flatMap((e) => paths.map((path) => ({ ...base, event: "write", path, old: text(e.oldText), new: text(e.newText) })));
+		return out.length ? out : paths.map((path) => ({ ...base, event: "write", path }));
 	}
 	if (READ_TOOLS.has(toolName)) {
 		return [];
@@ -165,7 +185,7 @@ export function toolRequests(toolName: string, input: Record<string, unknown>, b
 	// Another tool (an extension's, an MCP server's): if it names a file, Foreman's own files stay out of its reach.
 	for (const key of PATH_KEYS) {
 		if (typeof input[key] === "string" && input[key]) {
-			return [{ ...base, event: "write", path: where(input[key]) }];
+			return where(input[key]).map((path) => ({ ...base, event: "write", path }));
 		}
 	}
 	return [];
@@ -227,6 +247,9 @@ export function optionLines(options: Option[]): string[] {
 	return new Set(labels).size === labels.length ? labels : labels.map((label, i) => `${i + 1}. ${label}`);
 }
 
+/** What may take minutes or writes: shown while it works, and never beside another (docs/rules.md, rule 28). */
+const LONG = /^\s*(review|merge|reject)\b/;
+
 export default function foreman(pi: ExtensionAPI) {
 	// pi starts a fresh copy of the extension for each session (startup, /new, /resume, /fork, /reload).
 	let errorShown = false;
@@ -244,6 +267,64 @@ export default function foreman(pi: ExtensionAPI) {
 		turn: "", // pi has no id for one run of the agent; turn_start marks where one begins
 	});
 
+	// The panel, only in pi's terminal interface. Without it (its file did not load) `/foreman` is the board in text.
+	let panel: PiPanel | undefined;
+	const decides = (ctx: ExtensionContext, message: string) =>
+		panel ? panel.covered(() => personDecides(ctx, message)) : personDecides(ctx, message);
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.mode !== "tui") {
+			return;
+		}
+		try {
+			const { mount } = await import("./panel.ts");
+			panel = mount(ctx, async (request, cwd, limitMs) => {
+				const answer = await ask(request, cwd, limitMs);
+				if (answer instanceof Error) {
+					throw answer;
+				}
+				return answer;
+			}, (now) => ({ cwd: now.cwd, session: now.sessionManager.getSessionId() || "", ...sessionOf(now) }));
+		} catch (e) {
+			show(ctx, `Foreman's panel could not load: ${(e as Error).message}. Its commands work without it.`, "error");
+			return;
+		}
+		void panel.lookWaiting(); // not awaited: pi does not wait for it to start
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		const mine = panel;
+		if (!mine) {
+			return;
+		}
+		mine.use(ctx);
+		void mine.sync().then((more) => {
+			if (more > 0) {
+				mine.arrived();
+				show(ctx, `Foreman: ${mine.count()} waiting for you. Open its panel with /foreman.`, "info");
+			}
+		}).catch(() => {}); // the session was left meanwhile
+	});
+
+	pi.on("session_shutdown", async () => {
+		panel?.stop();
+		panel = undefined;
+	});
+
+	pi.registerTool({
+		name: CHECK.name,
+		label: CHECK.title,
+		description: CHECK.description,
+		parameters: CHECK.input as never, // a plain JSON schema, as pi takes an MCP server's
+		execute: async (_id, params, _signal, _onUpdate, ctx) => {
+			const answer = await ask({ event: "check", cwd: ctx.cwd, path: (params as { path?: unknown }).path }, ctx.cwd, CHECK_MS);
+			const said = answer instanceof Error ? answer : checkAnswer(answer);
+			if (said instanceof Error) {
+				throw said; // pi gives the model an error's text as the tool's failure
+			}
+			return { content: [{ type: "text", text: said }], details: undefined };
+		},
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		const input = (event.input ?? {}) as Record<string, unknown>;
 		for (const request of toolRequests(event.toolName, input, base(ctx))) {
@@ -251,7 +332,7 @@ export default function foreman(pi: ExtensionAPI) {
 			if (answer instanceof Error) {
 				if (request.event === "shell" && looksGated(text(request.command))) {
 					// a call the gate would inspect never passes unseen: the person decides, or nobody does
-					return personDecides(ctx, cannotRun(answer));
+					return decides(ctx, cannotRun(answer));
 				}
 				failed(ctx, `inspect a ${event.toolName} call`, answer);
 				continue;
@@ -263,7 +344,11 @@ export default function foreman(pi: ExtensionAPI) {
 			if (answer.action === "block") {
 				return { block: true, reason: message };
 			}
-			return personDecides(ctx, message); // "ask", and anything this extension does not know
+			// "ask", and anything this extension does not know; a yes is to this request, not to the call's others
+			const refused = await decides(ctx, message);
+			if (refused) {
+				return refused;
+			}
 		}
 		return undefined;
 	});
@@ -305,41 +390,58 @@ export default function foreman(pi: ExtensionAPI) {
 		};
 	});
 
-	pi.registerCommand("foreman", {
-		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, help",
-		handler: async (args, ctx) => {
-			// the review starts a session of pi and waits for it: ten minutes, not thirty seconds
-			const request: Request = {
-				event: "command",
-				args: args ?? "",
-				cwd: ctx.cwd,
-				session: ctx.sessionManager.getSessionId() || "",
-				attended: ctx.hasUI === true,
-				...sessionOf(ctx),
-			};
-			// A command that needs the person to choose answers with a question: pi's own selector asks it, here and
-			// nowhere else, and the command runs again with what they picked (null when they closed the selector).
-			for (let asked = 0; ; asked++) {
-				const answer = await ask(request, ctx.cwd, COMMAND_TIMEOUT_MS);
-				if (answer instanceof Error) {
-					show(ctx, `Foreman could not run: ${answer.message}`, "error");
-					return;
-				}
-				const question = questionOf(answer);
-				if (!question) {
-					show(ctx, text(answer.reply), "info");
-					return;
-				}
-				if (!ctx.hasUI || asked >= MAX_QUESTIONS) {
-					const why = ctx.hasUI ? "the question kept changing" : "nobody is attending this session to answer";
-					show(ctx, `${question.question}\n\nForeman: nothing was done (${why}).`, "info");
-					return;
-				}
-				const lines = optionLines(question.options);
-				const picked = await ctx.ui.select(question.question, lines);
-				const at = picked === undefined ? -1 : lines.indexOf(picked);
-				request.answer = { id: question.id, value: at >= 0 ? question.options[at].value : null };
+	/** One `/foreman <args>` the person typed: its reply, once every question it asks is answered. */
+	const answer = async (args: string, ctx: ExtensionContext): Promise<void> => {
+		// the review starts a session of pi and waits for it: ten minutes, not thirty seconds
+		const request: Request = {
+			event: "command",
+			args: args ?? "",
+			cwd: ctx.cwd,
+			session: ctx.sessionManager.getSessionId() || "",
+			attended: ctx.hasUI === true,
+			...sessionOf(ctx),
+		};
+		// A command that needs the person to choose answers with a question: pi's own selector asks it, here and
+		// nowhere else, and the command runs again with what they picked (null when they closed the selector).
+		for (let asked = 0; ; asked++) {
+			const answer = await ask(request, ctx.cwd, COMMAND_TIMEOUT_MS);
+			if (answer instanceof Error) {
+				show(ctx, `Foreman could not run: ${answer.message}`, "error");
+				return;
 			}
+			const question = questionOf(answer);
+			if (!question) {
+				show(ctx, text(answer.reply), "info");
+				return;
+			}
+			if (!ctx.hasUI || asked >= MAX_QUESTIONS) {
+				const why = ctx.hasUI ? "the question kept changing" : "nobody is attending this session to answer";
+				show(ctx, `${question.question}\n\nForeman: nothing was done (${why}).`, "info");
+				return;
+			}
+			const lines = optionLines(question.options);
+			const picked = await ctx.ui.select(question.question, lines);
+			const at = picked === undefined ? -1 : lines.indexOf(picked);
+			request.answer = { id: question.id, value: at >= 0 ? question.options[at].value : null };
+		}
+	};
+
+	pi.registerCommand("foreman", {
+		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, later <pr> [--undo], trials [on|off], unfollow <repo>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
+		handler: async (args, ctx) => {
+			if (panel && !(args ?? "").trim()) {
+				await panel.open(ctx);
+				return;
+			}
+			const mine = panel;
+			mine?.use(ctx);
+			if (!mine || !LONG.test(args ?? "")) {
+				await answer(args, ctx);
+			} else if (!(await mine.during(`/foreman ${args.trim()}`, async () => (await answer(args, ctx), true)))) {
+				show(ctx, "Foreman is still working on the last thing you asked.", "info");
+				return;
+			}
+			void mine?.sync(true);
 		},
 	});
 }

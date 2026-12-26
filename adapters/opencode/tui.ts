@@ -15,10 +15,14 @@
 // times. Nothing here decides what Foreman answers.
 //
 // Installed as a folder in a `plugins` folder of OpenCode's configuration (the TUI loads only folders): OpenCode's
-// server takes `server.ts` from it and its TUI this file. No import beyond Node's built-ins and `foreman.ts`.
+// server takes `server.ts` from it and its TUI this file. No import beyond Node's built-ins and `foreman.ts`; the
+// panel (`panel.tsx`, which `/foreman` alone opens) needs OpenCode's own drawing library, so it is loaded apart, and
+// without it every command still answers in a dialog.
 
-import { HOOK, ask, decision, modelOf, needsPerson, questionOf } from "./foreman.ts"
+import { HOOK, ask, decision, modelOf, needsPerson, pythonExecutable, questionOf } from "./foreman.ts"
 import type { Answer, Option, Request } from "./foreman.ts"
+
+type Mounted = import("./panel.tsx").Mounted // types only: the file itself is loaded in `panelOf`
 
 // neutral.py: twelve minutes for a command that can merge (the review's seven and gh's three, with room), so Foreman
 // is never stopped while gh may still be merging. The server part's command cannot merge and keeps ten.
@@ -70,8 +74,58 @@ function show(ctx: any, message: string, title = "Foreman"): void {
   widen(ctx)
 }
 
+/** One of the models OpenCode offers the person, and one of its variants when it has any (`provider/model#variant`). */
+export async function pickModel(ctx: any): Promise<string | undefined> {
+  const models = (ctx.data.location.model.list() ?? []).filter((m: any) => m.enabled !== false && m.status !== "deprecated" && !/\s/.test(m.id))
+  if (!models.length) return ""
+  const options = models.map((m: any) => ({ title: m.name || m.id, value: `${m.providerID}/${m.id}`, category: m.providerID }))
+  const model = await ctx.ui.dialog.select({ title: "Reviewer: which model", options })
+  if (model === undefined || model === null) return undefined
+  const variants = models.find((m: any) => `${m.providerID}/${m.id}` === model)?.variants ?? []
+  if (!variants.length) return model
+  const variant = await ctx.ui.dialog.select({
+    title: `${model}: variant`,
+    options: [{ title: "the model's default", value: "" }, ...variants.map((v: any) => ({ title: v.id, value: `#${v.id}` }))],
+  })
+  return variant === undefined || variant === null ? undefined : model + variant
+}
+
+/** The session's own model, as OpenCode records it, for what the review says about its reviewer. */
+function modelIn(ctx: any, session: string): string | undefined {
+  try {
+    return session === HOME_SESSION ? undefined : modelOf(ctx.data.session.get(session))
+  } catch {
+    return undefined
+  }
+}
+
+/** The panel, or undefined where this OpenCode cannot draw it (an older one, with no such places to draw in). */
+async function panelOf(ctx: any): Promise<Mounted | undefined> {
+  if (typeof ctx.ui.slot !== "function" || typeof ctx.ui.panel?.open !== "function") return undefined
+  const { mount } = await import("./panel.tsx")
+  return mount(ctx, {
+    where: () => {
+      const session = sessionOf(ctx)
+      const model = modelIn(ctx, session)
+      return { cwd: directory(ctx), session, ...(model ? { model } : {}) }
+    },
+    ask: (request, limitMs) => ask(request, HOOK, pythonExecutable(), limitMs),
+    choose: async (title, options) => {
+      const choice = ctx.ui.dialog.select({ title, options: selectOptions(options) })
+      widen(ctx)
+      const picked = await choice
+      return options.some((o) => o.value === picked) ? picked : null
+    },
+    write: (title, value) => ctx.ui.dialog.prompt({ title, value }),
+    pickModel: () => pickModel(ctx),
+  })
+}
+
+/** What may take minutes or writes: in view while it works, and never beside another (docs/rules.md, rule 28). */
+const LONG = /^(review|merge|reject)\b/
+
 /** One `/foreman` the person typed. Exported for the tests. */
-export async function run(ctx: any, input: string | undefined, hook = HOOK, python = "python3"): Promise<void> {
+export async function run(ctx: any, input: string | undefined, hook = HOOK, python = pythonExecutable()): Promise<void> {
   const args = (input ?? "").trim()
   const session = sessionOf(ctx)
   if (needsPerson(args)) {
@@ -87,11 +141,7 @@ export async function run(ctx: any, input: string | undefined, hook = HOOK, pyth
       return
     }
   }
-  // The session's own model, as OpenCode records it, for what the review says about its reviewer.
-  let model: string | undefined
-  try {
-    model = session === HOME_SESSION ? undefined : modelOf(ctx.data.session.get(session))
-  } catch {}
+  const model = modelIn(ctx, session)
   const request: Request = { event: "command", args, cwd: directory(ctx), session, attended: true,
                              ...(model ? { model } : {}) }
   for (let asked = 0; ; asked++) {
@@ -128,7 +178,22 @@ export async function run(ctx: any, input: string | undefined, hook = HOOK, pyth
 
 export default {
   id: "foreman",
-  setup(ctx: any) {
+  async setup(ctx: any) {
+    let panel: Mounted | undefined
+    try {
+      panel = await panelOf(ctx)
+    } catch (e) {
+      ctx.ui.toast.show({ message: `Foreman's panel could not load (${(e as Error)?.message ?? e}). Its commands work without it.`, variant: "warning" })
+    }
+    const answer = async (input?: string) => {
+      const args = (input ?? "").trim()
+      if (panel && !args) return panel.open()
+      if (!panel || !LONG.test(args)) await run(ctx, input)
+      else if (!(await panel.during(`/foreman ${args}`, async () => (await run(ctx, input), true)))) {
+        return show(ctx, "Foreman is still working on the last thing you asked.")
+      }
+      panel?.refresh()
+    }
     ctx.keymap.layer(() => ({
       mode: "global",
       commands: [
@@ -136,17 +201,18 @@ export default {
           id: "foreman.command",
           title: "Foreman",
           description: "Foreman: the board, verdict, pipeline, prs, issues, use, merge <pr>, reject <pr>, status, "
-                       + "allow [[--deny] id], review, reviewer, help",
+                       + "allow [[--deny] id], later <pr> [--undo], trials [on|off], unfollow <repo>, review, reviewer, notify, help",
           slash: { name: "foreman", arguments: true },
           // Not awaited: the TUI waits for a slash command before it takes the next prompt, and a review or a merge
           // takes minutes. The person keeps the prompt; Foreman's dialogs come when they are ready.
           run: (input?: string) => {
-            void run(ctx, input).catch((e) => {
+            void answer(input).catch((e) => {
               show(ctx, `Foreman could not run (${(e as Error)?.message ?? e}).`, "Foreman could not run")
             })
           },
         },
       ],
     }))
+    return () => panel?.stop()
   },
 }

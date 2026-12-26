@@ -100,6 +100,8 @@ if (scenario === "reads") {
 } else if (scenario === "endless") {
   pick = (options) => options[0].value
   out.endless = await type("use")
+} else if (scenario === "python-selection") {
+  out.help = await type("help")
 } else if (scenario === "broken") {
   process.env.PATH = join(repo, "no-python-here")  // no python3: the Python side cannot answer
   out.broken = await type("status")

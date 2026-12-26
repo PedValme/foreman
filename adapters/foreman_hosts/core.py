@@ -51,6 +51,7 @@ class Session:
     """What a harness says about the session that asked for a review; "" where it does not say."""
     model: str = ""    # the model writing the code
     effort: str = ""   # its effort level, one of the harness's own names
+    mixed: bool = False  # more than one model has run in it: which of them wrote the code is not known
 
 
 @dataclass(frozen=True)
@@ -92,10 +93,16 @@ class Host:
     # The board's subcommands this harness answers (standin.py): "board", "verdict", "use"… () when it has none.
     # Only a harness whose own command mechanism runs Foreman's command with no model turn lists any.
     board: tuple = ()
+    # This harness has merge and reject in a part of its own (Claude Code's panel), though ``board`` here lists neither.
+    writes_elsewhere: bool = False
     # The harness's end-of-turn hook waits long enough for a review (minutes): only then can the person turn on
     # the review at the end of every turn. Where it does not, that review would be started and cut off each turn:
     # a session paid for and never read.
     turn_review: bool = False
+    # This harness's part says when something new waits, for a notice of the computer's own (notice.py).
+    notices: bool = False
+    # False where nothing of the harness's can draw the panel: `status` then says what waits, before the verdict.
+    panel: bool = True
     # Where the person goes to type a command that needs them there, as the end of "Type `…` in …" (no final full
     # stop). "" says "an interactive <label> session" (attend_here).
     attended_where: str = ""
@@ -189,9 +196,15 @@ _PERSON_WRITES = ("Foreman blocked this command: merging or rejecting a pull req
 
 # `.foreman` as a whole path component: the state directory outside Hermes (~/.foreman), never `.foreman.json`.
 _STATE_DIR = re.compile(r"(?:^|[\s\"'=:/\\~])\.foreman(?=$|[/\\\s\"'])")
-_ALLOW_WORDS = re.compile(r"(?i)\bforeman\W{1,3}allow\b")
-_WRITE_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:%s)\b" % "|".join(BOARD_WRITES))
-_EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W{1,3}reviewer\W{1,3}every-turn\b")
+# What changes the person's own list: a pull request put off, a repository for trials, one not followed any more.
+LIST_WRITES = ("later", "trials", "unfollow")
+# What may stand between two words of a command: any three signs, or as many spaces, line breaks and quotes as there are.
+_GAP = r"""(?:\W{1,3}|[\s:"'\\]+)"""
+_REPO_OPTION = r"""(?:\s+--repo(?:=|\s+)(?:\\?"[^"]{0,300}"|'[^']{0,300}'|\S{1,300}))?"""  # it goes anywhere among the words
+_LIST_WORDS = re.compile(r"(?i)\bforeman%s(?:later|unfollow|trials%s%s(?:on|off))\b" % (_GAP, _REPO_OPTION, _GAP))
+_ALLOW_WORDS = re.compile(r"(?i)\bforeman%sallow\b" % _GAP)
+_WRITE_WORDS = re.compile(r"(?i)\bforeman%s(?:%s)\b" % (_GAP, "|".join(BOARD_WRITES)))
+_EACH_TURN_WORDS = re.compile(r"(?i)\bforeman%sreviewer%severy-turn\b" % (_GAP, _GAP))
 _SETS_WHO = re.compile(r"(?im)(?:^|\\n)\s*/foreman(?::|\s)\s*reviewer[ \t]+\S")  # with an argument: it sets
 _PERSON_WHO = ("Foreman blocked this command: who reviews the agent's work is the user's decision, typed by them (%s). "
                "If another reviewer would be better, tell the user why.")
@@ -589,9 +602,12 @@ def _guard_command(host: Host, command: str, cwd: str = "") -> Optional[dict]:
             return {"action": BLOCK, "message": _OFF}
     except Exception:
         logger.warning("foreman: the host's switch-off check failed", exc_info=True)
+    if _person_only(host, command, _LIST_WORDS):
+        return {"action": BLOCK, "message": "Foreman blocked this command: what counts as waiting for the user (a pull request put off, a "
+                                            "repository for trials or not followed) is the user's decision."}
     if _person_only(host, command):
         return {"action": BLOCK, "message": _PERSON_ONLY % host.person("allow <id>")}
-    if any(name in host.board for name in BOARD_WRITES) and _person_only(host, command, _WRITE_WORDS):
+    if (host.writes_elsewhere or any(name in host.board for name in BOARD_WRITES)) and _person_only(host, command, _WRITE_WORDS):
         return {"action": BLOCK, "message": _PERSON_WRITES % host.person("merge <pr>")}
     if host.fresh_session is not None and _person_only(host, command, _EACH_TURN_WORDS):
         return {"action": BLOCK, "message": _PERSON_WHEN % host.person("reviewer every-turn on|off")}
@@ -615,6 +631,27 @@ def pre_shell(host: Host, command, cwd: str = "", session: str = "", turn: str =
         args["workdir"] = cwd  # explicit: the gate then never guesses the session's directory
     out = gate.on_pre_tool_call("terminal", args, task_id=session or "", session_id=session or "")
     return _decision(host, out)
+
+
+_LATER = ("Foreman cannot read this scheduled command (`%s`): it runs later, on a change that does not exist yet. "
+          "Approve only if it may run unread; otherwise the agent runs it when the change is ready, and Foreman reads it then.")
+
+
+def pre_scheduled(host: Host, command, cwd: str = "") -> Optional[dict]:
+    """Before the agent stores ``command`` to run by itself later, where the harness calls no hook when it runs: the
+    diff it will publish does not exist yet, so a command the gate would inspect is one it cannot read: the person
+    decides (docs/rules.md, rule 2). A merge is never the agent's (rule 18)."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    guard = _guard_command(host, command, cwd)
+    if guard or not looks_gated(command):
+        return guard
+    kinds = [a.kind for a in gate.parse_actions(command, cwd or os.getcwd())]
+    if not kinds:
+        return None
+    if "pr-merge" in kinds:
+        return {"action": BLOCK, "message": "Foreman blocked this scheduled command: merging is the user's decision."}
+    return {"action": ASK, "message": _LATER % " ".join(command.split())[:120]}
 
 
 def looks_gated(command) -> bool:
@@ -1265,8 +1302,14 @@ def person_subcommands(host: Host) -> dict:
     if host.board:
         from . import standin  # late: it loads the board
         out.update({name: standin.DOCS[name] for name in standin.DOCS if name in host.board})
+        out["later"] = "<pr> [--undo]  put off a ready pull request until it changes, or put it back (you only)"
+        out["trials"] = "[on|off] [--repo r]  a repository for trying things: apart, and in no number (you only)"
+        out["unfollow"] = "<owner/name>  stop following a repository GitHub does not find (you only)"
     out.update({name: doc for name, doc in PERSON_SUBCOMMANDS.items()
                 if host.fresh_session is not None or name not in REVIEW_SUBCOMMANDS})
+    if host.notices:
+        out["notify"] = "[on|off]  a notice on this computer when something new waits for you (off by default)"
+        out["help"] = out.pop("help")
     return out
 
 
@@ -1316,9 +1359,16 @@ def _hermes_subcommands() -> set:
 def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
                 answer: Optional[dict] = None) -> str:
     from foreman import commands  # late: it loads the board, the review and the notifications
+    if name in LIST_WRITES:
+        if (rest or name != "trials") and not host.attended():
+            return "Foreman: that is the user's decision, and nobody is attending this session."
+        if host.board:
+            from . import panel
+            return panel.later(host, rest, cwd, session) if name == "later" else panel.mark(host, name, rest, cwd, session)
     if name in host.board or (name == "status" and not rest and host.board):
         from . import standin  # the board as it is, on a stand-in for Hermes's context; `status` for the pinned one
-        return standin.run(host, name, rest, cwd, session, answer)
+        said = standin.run(host, name, rest, cwd, session, answer)
+        return said if name != "status" or host.panel else "%s\n\n%s" % (_inbox(host, cwd, session), said)
     if name == "status":
         path, problem = commands.status_path(rest)  # quotes read as in Hermes: `status "<path with spaces>"`
         if problem:
@@ -1337,6 +1387,9 @@ def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
         return commands.cmd_allow(rest)
     if name == "help":
         return _help(host)
+    if name == "notify" and host.notices:
+        from . import notice
+        return notice.configure(host, rest)
     if name in REVIEW_SUBCOMMANDS and host.fresh_session is not None:
         from . import reviewer  # late: it loads the review
         if name == "reviewer":
@@ -1354,6 +1407,16 @@ def _run_person(host: Host, name: str, rest: str, cwd: str, session: str = "",
                 "push or pull request, and an agent-run merge) plus `%s` and `%s`."
                 % (name, host.label, host.person("status"), host.person("allow")))
     return "Unknown subcommand `%s`.\n\n%s" % (name, _help(host))
+
+
+def _inbox(host: Host, cwd: str, session: str) -> str:
+    """What waits for the person, for a harness with no panel to show it: GitHub is asked, as when a panel is opened."""
+    from foreman import commands, reconcile, where
+    from . import standin
+    with standin._bound(host, standin._Context(host, cwd, None)):
+        root = where.target(cwd, standin._keys(session))[0]
+        reconcile.look([root] if root else [])
+        return commands.inbox_text()
 
 
 def _help(host: Host) -> str:

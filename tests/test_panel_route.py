@@ -26,6 +26,7 @@ class PanelRouteCase(unittest.TestCase):
         for folder, name in (("dashboard", "plugin_api.py"), ("foreman", "panel_api.py")):
             os.makedirs(os.path.join(self.tmp, folder))
             shutil.copy(os.path.join(PLUGIN_DIR, folder, name), os.path.join(self.tmp, folder, name))
+        shutil.copy(os.path.join(PLUGIN_DIR, "foreman", "inbox.py"), os.path.join(self.tmp, "foreman", "inbox.py"))
         self.reader = os.path.join(self.tmp, "foreman", "panel_api.py")
         with open(self.reader, encoding="utf-8") as fh:
             self.source = fh.read()
