@@ -1545,6 +1545,17 @@ class LocaleTokenizerSettings(unittest.TestCase):
         self.assertTrue(one('tok' + 'enizer = "' + real + '"', "app/config.py"))
         self.assertTrue(one('max_tok' + 'ens: "' + real + '"', "app/config.yaml"))
 
+    def test_a_password_of_letters_under_a_locale_folder_still_counts(self):
+        letters = "KqzTfWm" + "RbHxYpLdN"
+        self.assertTrue(one("spring.datasource.pass" + "word=" + letters, "services/translations/application.properties"))
+        self.assertTrue(one("pass" + 'word = "' + letters + '"', "services/i18n/settings.py"))
+
+    def test_a_translated_word_outside_a_locale_folder_still_counts(self):
+        self.assertTrue(one('  "pass' + 'word": "Passwort",', "app/de.json"))
+
+    def test_a_token_budget_in_a_config_file_is_not_a_secret(self):
+        self.assertFalse(one("max_tok" + "ens = 123456789", "app/config.toml"))
+
 
 if __name__ == "__main__":
     unittest.main()
