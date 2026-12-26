@@ -3069,10 +3069,11 @@ def _new_marker_lines(old_text: str, new_text: str, new_file: bool = False, path
     def counts(kind):
         return kind == "skip" or (kind == "conditional" and not new_file)
 
-    before = Counter(" ".join(l.split()) for l in (old_text or "").splitlines() if detector.skip_marker_at(l, path))
+    before = Counter(" ".join(l.split()) for l in detector.pieces(old_text or "", path)
+                     if detector.skip_marker_at(l, path))
     # every place a reader may break a line (a lone "\r" ends a line for Python): what the write would add is judged
     # piece by piece, as ``_read`` already reads the old side
-    lines = (new_text or "").splitlines()
+    lines = detector.pieces(new_text or "", path)
     added = []
     for i, l in enumerate(lines):
         if counts(detector.skip_marker_at(l, path)):

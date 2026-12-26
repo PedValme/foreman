@@ -1079,7 +1079,8 @@ class BreaksInsideALine(GitRepoCase):
             with self.subTest(sep=repr(sep)):
                 for path, (text, _rule) in self.SAME_LINE.items():
                     self.write(path, text.format(sep=sep))
-                want = sorted((rule, path) for path, (_text, rule) in self.SAME_LINE.items())
+                want = sorted((rule, path) for path, (_text, rule) in self.SAME_LINE.items()
+                              if sep == "\r" or not path.endswith(".py"))  # the only one Python ends a line at
                 self.assertEqual(self.scan(), want)  # untracked
                 self.git("add", "-A")
                 self.assertEqual(self.scan(), want)  # staged
@@ -1090,6 +1091,36 @@ class BreaksInsideALine(GitRepoCase):
                 report = detector.scan_range(detector.Repo(self.root), base)
                 self.assertIn(("secret-history", "config.yml"), [(f.rule, f.file) for f in report.blockers])
                 self.git("reset", "-q", "--hard", base)
+
+    def test_a_marker_after_a_character_that_ends_no_line_in_python_is_not_code(self):
+        from foreman import gate
+        self.write("README.md", "x\n")
+        self.commit("base")
+        for sep in INLINE_BREAKS:
+            text = 'HELP = "Use it like this:' + sep + SKIP.strip() + '"\n'
+            broken = sep == "\r"  # a lone "\r" ends the line, even inside a string
+            with self.subTest(sep=repr(sep)):
+                self.write("app.py", text)
+                want = [("test-skipped", "app.py")] if broken else []
+                self.assertEqual(self.scan(), want)  # untracked
+                self.git("add", "-A")
+                self.assertEqual(self.scan(), want)  # staged
+                self.git("reset", "-q")
+                self.assertEqual(bool(gate._new_marker_lines("", text, path="app.py")), broken)
+                self.assertEqual(detector.any_skip_marker(text, "app.py"), broken)
+
+    def test_a_skip_after_a_line_separator_in_javascript_is_found(self):
+        from foreman import gate
+        skip = "it." + "skip('adds', () => {})"
+        self.write("README.md", "x\n")
+        self.commit("base")
+        for sep in ("\r", "\u2028", "\u2029"):
+            with self.subTest(sep=repr(sep)):
+                for path in ("src/add.js", "tests/add.test.ts"):
+                    self.write(path, "// note" + sep + skip + "\n")
+                    self.assertEqual([l for l, _next in gate._new_marker_lines("", "// note" + sep + skip, path=path)],
+                                     [skip])
+                self.assertEqual(self.scan(), [("test-skipped", "src/add.js"), ("test-skipped", "tests/add.test.ts")])
 
     def test_a_write_that_puts_a_skip_after_a_lone_cr_is_refused(self):
         from foreman import gate

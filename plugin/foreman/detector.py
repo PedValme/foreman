@@ -297,11 +297,17 @@ def lines_of(text: Optional[str], keepends: bool = False) -> list:
     return [p[:-1] if p.endswith("\r") else p for p in pieces]
 
 
-def pieces(line: str) -> list:
-    """One line of a file (as git counts lines) cut wherever a reader might break it (``str.splitlines``: a lone
-    "\\r", "\\x0c", "\\x85"…), so a rule anchored at a line's start or a comment that runs to its end judges each
-    piece. The line itself when there is nothing to cut."""
-    return line.splitlines() or [line]
+_PY_LINE_END = re.compile(r"\r\n?|\n")
+
+
+def pieces(text: str, path: Optional[str]) -> list:
+    """``text`` of ``path`` cut wherever a reader might break it, so a rule anchored at a line's start or a comment
+    that runs to its end judges each piece. Python ends a line at "\\n", "\\r\\n" and a lone "\\r" only; for any other
+    file every break ``str.splitlines`` knows counts ("\\x0c", "\\x85", "\\u2028"…). The text itself when there is
+    nothing to cut."""
+    if path and PY_FILE.search(path):
+        return _PY_LINE_END.split(text)
+    return text.splitlines() or [text]
 
 
 def _norm(text: Optional[str]) -> str:
@@ -503,7 +509,7 @@ def _marker_in(text: str, path: Optional[str]) -> Optional[str]:
 
 
 def any_skip_marker(text: str, path: Optional[str]) -> bool:
-    return any(skip_marker_at(line, path) for line in (text or "").splitlines())
+    return any(skip_marker_at(line, path) for line in pieces(text or "", path))
 
 
 def weakens_check(text: str, path: Optional[str], before: Iterable[str] = (), after: Iterable[str] = (),
@@ -1433,7 +1439,8 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
             continue
         # a search for something wrong: the whole line, then its pieces (``_line_finding``); what is still
         # defined (``still_*`` above) stays whole lines
-        old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:])) if o), None)
+        old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:], path)) if o),
+                   None)
         if old:
             after = [r[2][1:] for r in rows[i + 1:i + 3] if r[0] == path]
             found.append(finding("test-skipped", path, line, "renamed from `%s`, so the runner no longer collects it"
@@ -1512,7 +1519,8 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
-    for candidate in [text] + [text[:1] + p for p in (pieces(text[1:]) if len(pieces(text[1:])) > 1 else [])]:
+    parts = pieces(text[1:], path)
+    for candidate in [text] + [text[:1] + p for p in (parts if len(parts) > 1 else [])]:
         f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above,
                               on_unresolved)
         if f:
