@@ -374,9 +374,33 @@ def _key_name(text: str, m) -> str:
     return text[start:m.end(1)] + _KEY_CHARS.match(text, m.end(1)).group(0)[:80]
 
 
+# Keys that contain a secret word but hold no credential (issue #146): a token count, a tokenizer's model name,
+# and a locale file's translation of the word "password" itself. Each exemption is tied to the value's shape, so
+# a real-looking value under the same key still counts.
+_TOKEN_COUNT_KEY = re.compile(
+    r"(?i)^(?:(?:max|min|num|total|input|output|prompt|completion)[_-]?)?tokens(?:[_-]?(?:count|limit|budget|max))?$"
+    r"|^token[_-]?(?:count|limit|budget)$")
+_TOKENIZER_KEY = re.compile(r"(?i)^tokeni[sz]er")
+_MODEL_NAME = re.compile(r"^[a-z0-9]+(?:[-_/][a-z0-9]+)+$")
+_LOCALE_PATH = re.compile(r"(?i)(^|/)(locales?|i18n|translations?)/")
+_LABEL_KEY = re.compile(r"(?i)^(password|passwd|secret|token)$")
+
+
+def _not_a_credential(key: str, value: str, path: Optional[str]) -> bool:
+    value = value.strip().rstrip(",;").strip("\"'")
+    if _TOKEN_COUNT_KEY.match(key) and re.fullmatch(r"[0-9][0-9_]*", value):
+        return True  # max_tokens: 123456789 is a budget, not a credential
+    if _TOKENIZER_KEY.match(key) and _MODEL_NAME.match(value):
+        return True  # tokenizer = "bert-base-uncased" names a model
+    # In a locale file the key is the word and the value its translation: "password": "Passwort".
+    return bool(path and _LOCALE_PATH.search(path) and _LABEL_KEY.match(key) and value.isalpha())
+
+
 def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None) -> bool:
     value = m.group("value")
     if not plausible_secret(value, allow_spaces):
+        return False
+    if _not_a_credential(_key_name(text, m), value, path):
         return False
     if not (path and IS_YAML.search(path)):
         return True  # the Kubernetes and Helm exemption is for their manifests and values files only
