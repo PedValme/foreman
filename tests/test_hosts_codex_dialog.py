@@ -91,6 +91,18 @@ class Inbox(GitRepoCase):
                 self.assertEqual(ask.call_args.args[1], dict(event="act", action=action, cwd=self.root, session=SESSION,
                                                             number=6, repo=self.root, head=row["head"]))
 
+    def test_the_dialog_names_the_repository_it_is_about(self):
+        from foreman import detector, pipeline
+        h, root = codex.host({}), detector.find_repo(self.root)
+        with mock.patch.object(codex_dialog, "is_there", return_value=True), mock.patch.object(codex_dialog, "ask", side_effect=["no", "yes", "yes"]) as dialog:
+            self.assertEqual(codex.person_reply(h, "foreman trials on", self.root, SESSION), codex.NOT_CONFIRMED)
+            self.assertIn(root, dialog.call_args.args[1])
+            self.assertEqual(pipeline.trials(), [])
+            self.assertIn("is for trials now", codex.person_reply(h, "foreman trials on", self.root, SESSION))
+            self.assertIn(root, pipeline.trials()[0])
+            self.assertIn("Nothing was changed", codex.person_reply(h, "foreman unfollow acme/gone", self.root, SESSION))
+            self.assertIn("acme/gone", dialog.call_args.args[1])
+
     def test_an_unreadable_store_cannot_start_a_notice_or_look_empty(self):
         from foreman import pipeline
         with open(pipeline._path(pipeline.PIPELINE_FILE), "w", encoding="utf-8") as fh:

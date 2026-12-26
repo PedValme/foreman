@@ -133,14 +133,20 @@ def _load(path: str) -> tuple:
 
 def read_asks(path: str) -> list:
     """The marked findings that wait for the person's yes or no, ``{"id", "root"}`` each. Never raises."""
-    return _asks(_load(path)[0]) or []
+    return [{"id": a["id"], "root": a["root"]} for a in _asks(_load(path)[0]) or []]
+
+
+def ask_id(key: Any) -> Optional[str]:
+    """How a view names one marked finding of the approvals' file."""
+    return text(key, 80)
 
 
 def _asks(data: Any) -> Optional[list]:
-    """``read_asks`` of the approvals' file, however many; None when it is not one."""
+    """``read_asks`` of the approvals' file, however many, each with its repository's ``slug``; None when it is not one."""
     try:
         now = time.time()
-        return [{"id": text(key, 80), "root": text(entry.get("repo"), MAX_TEXT)} for key, entry in data["pending"].items()
+        return [{"id": ask_id(key), "root": text(entry.get("repo"), MAX_TEXT), "slug": text(entry.get("slug"), MAX_SHORT)}
+                for key, entry in data["pending"].items()
                 if ":" in key and isinstance(entry, dict) and (_moment(entry.get("created")) or 0) + ASK_SECONDS > now]
     except (KeyError, TypeError, AttributeError):
         return None
@@ -162,17 +168,23 @@ _PROBLEMS = {"unreadable": "its file is damaged or cannot be opened", "too_large
 
 def gather(path: Optional[str] = None, now: Optional[float] = None, state: Optional[tuple] = None) -> dict:
     """What the count is made of, from the files beside ``pipeline.json``: ``{"cards": [as stored], "asks", "questions":
-    [(repository, number)], "choices", "repos", "problem": in words or None, "file": what ``read_pipeline`` says of
-    it}``. ``state``: the cards as the package read them, and its problem (``where.seen``). Never raises."""
+    [(repository, number)], "choices", "repos", "follow": what the person said of each repository, "problem": in words or
+    None, "file": what ``read_pipeline`` says of it}``. ``state``: the cards as the package read them, its problem and that
+    ``follow`` (``where.seen``). Never raises."""
     path = path or pipeline_path()
     directory = os.path.dirname(path)
     if state is None:
         data, problem = _load(path)
     else:
-        data, problem = {"version": SNAPSHOT_VERSION, "items": state[0]}, state[1]
+        data, problem = {"version": SNAPSHOT_VERSION, "items": state[0], "follow": state[2]}, state[1]
     cards, problem = _cards(data) if problem is None else ([], problem)
+    follow = data.get("follow") if problem is None and isinstance(data.get("follow"), dict) else {}
     given, unread = _load(os.path.join(directory, GRANTS_FILE))
     asks = [] if unread == "missing" else _asks(given)
+    slugs = {c.get("root"): c.get("repo") for c in cards}  # for one noted by a version that did not say whose it is
+    inbox = inbox_module()
+    for ask in asks or []:
+        ask["trials"] = inbox.followed_as(follow, ask.pop("slug") or slugs.get(ask["root"]), ask["root"]) == inbox.TRIALS
     words = _PROBLEMS.get(problem) if problem else "the file of its approvals is damaged" if asks is None else None
     meta, unread = _load(os.path.join(directory, META_FILE))
     repos = meta.get("repos") if isinstance(meta, dict) and isinstance(meta.get("repos"), dict) else {}
@@ -187,7 +199,7 @@ def gather(path: Optional[str] = None, now: Optional[float] = None, state: Optio
     return {"cards": cards, "asks": asks or [], "questions": questions,
             "choices": sum(c["state"] == "choose" for c in commands) + len(asked) - len(questions),
             "repos": {k: dict(v, at=_moment(v.get("at"))) for k, v in repos.items() if isinstance(v, dict)},
-            "problem": words, "file": problem}
+            "follow": follow, "problem": words, "file": problem}
 
 
 def count_up(seen: dict, cards: Optional[list] = None, asks: Optional[list] = None, choices: Optional[int] = None,
@@ -196,16 +208,19 @@ def count_up(seen: dict, cards: Optional[list] = None, asks: Optional[list] = No
     counts, however many a view shows, but a fork's: it has a place and never waits by itself. ``news``: the total without
     the ready ones that were already like this when GitHub first answered for their repository; what a notice compares."""
     cards, now, inbox = seen["cards"] if cards is None else cards, time.time() if now is None else now, inbox_module()
-    box = inbox.inbox([c for c in cards if not c.get("fork")], asks=len(seen["asks"] if asks is None else asks),
+    asks = seen["asks"] if asks is None else asks
+    apart = sum(a["trials"] for a in asks)
+    box = inbox.inbox([c for c in cards if not c.get("fork")], asks=len(asks) - apart, trial_asks=apart, follow=seen["follow"],
                       questions=seen["questions"], choices=seen["choices"] if choices is None else choices,
                       repos=seen["repos"], now=now, problem=seen["problem"])
     for card in cards:
         if card.get("fork"):
             view, why = inbox.place(card, now)
             view, why = (inbox.MOVING, "fork") if view == inbox.YOURS or why == "not_inspected" else (view, why)
-            box["rows"][card["id"]] = {"view": view, "why": why, "later": False}
-            box["counts"][view] += 1
-    old = sum(_is_old(c) and box["rows"][c["id"]] == {"view": inbox.YOURS, "why": "ready", "later": False} for c in cards)
+            apart = inbox.followed_as(seen["follow"], card.get("repo"), card.get("root")) == inbox.TRIALS
+            box["rows"][card["id"]] = {"view": view, "why": why, "later": False, "trials": apart}
+            box["counts"][inbox.TRIALS if apart else view] += 1
+    old = sum(_is_old(c) and box["rows"][c["id"]] == {"view": inbox.YOURS, "why": "ready", "later": False, "trials": False} for c in cards)
     box["news"] = box["total"] - old
     return box
 
@@ -220,25 +235,31 @@ def summary(box: dict, now: Optional[float] = None) -> dict:
     """What a surface shows of ``count_up``'s answer: the number, its sentence and what is not known. The age is counted
     here: the window may be on another machine, with another clock."""
     now = time.time() if now is None else now
-    return {"total": box["total"], "news": box["news"], "sentence": inbox_module().sentence(box, now), "counts": box["counts"], "asks": box["asks"],
+    big, small = inbox_module().headline(box, now)
+    return {"total": box["total"], "news": box["news"], "sentence": inbox_module().sentence(box, now), "headline": big, "detail": small,
+            "repos": box["repos"], "counts": box["counts"], "asks": box["asks"],
             "not_inspected": box["not_inspected"],
             "checked_age": None if box["checked"] is None else max(0, int(now - box["checked"])),
-            "unchecked": [{"repo": text(u["repo"], MAX_SHORT), "why": text(u["why"], MAX_SHORT)} for u in box["unchecked"][:MAX_ITEMS]],
+            "unchecked": [{"repo": text(u["repo"], MAX_SHORT), "why": text(u["why"], MAX_SHORT), "missing": u["missing"]} for u in box["unchecked"][:MAX_ITEMS]],
             "certain": box["certain"], "problem": box["problem"]}
 
 
 def placed(raw: dict, row: dict) -> dict:
-    """What a view shows of a card besides its own fields. ``head``: the commit "Not now" is held to. ``baseline``: ``_is_old``."""
-    github = raw.get("github") if isinstance(raw.get("github"), dict) else {}
-    head = inbox_module().head_of(raw)
-    return {"view": row["view"], "why": row["why"], "later": row["later"], "ci": text(github.get("ci"), MAX_SHORT),
+    """What a view shows of a card besides its own fields. ``said``: why it is there, in words. ``at``: when it ended, or last
+    moved. ``head``: the commit "Not now" is held to. ``baseline``: ``_is_old``."""
+    github, inbox = raw.get("github") if isinstance(raw.get("github"), dict) else {}, inbox_module()
+    head = inbox.head_of(raw)
+    return {"view": row["view"], "why": row["why"], "later": row["later"], "trials": row["trials"],
+            "said": text(inbox.say(raw, row["why"]), MAX_SHORT),
+            "at": text(inbox.ended(raw) if row["view"] == inbox.HISTORY else raw.get("updated"), 40), "ci": text(github.get("ci"), MAX_SHORT),
             "head": head if _SHA.match(head) else None,
             "baseline": _is_old(raw)}
 
 
 def in_order(cards: list, rows: dict) -> list:
-    """The active ones first, then the newest."""
-    newest = sorted(cards, key=lambda c: str(c.get("updated") or ""), reverse=True)
+    """The active ones first, then the newest: of what is finished, what ended last."""
+    ended = inbox_module().ended
+    newest = sorted(cards, key=lambda c: ended(c) if rows[c["id"]]["view"] == "history" else str(c.get("updated") or ""), reverse=True)
     return sorted(newest, key=lambda c: rows[c["id"]]["view"] == "history")
 
 
@@ -251,7 +272,8 @@ def read_snapshot(path: Optional[str] = None) -> dict:
     for raw in in_order(seen["cards"], box["rows"])[:MAX_ITEMS]:
         out["items"].append(dict(normalize_item(raw), **placed(raw, box["rows"][raw["id"]])))
     out["inbox"] = summary(box)
-    return {**out, "asks": seen["asks"][:MAX_ITEMS]} if seen["asks"] else out
+    asks = [{"id": a["id"], "root": a["root"]} for a in seen["asks"] if not a["trials"]][:MAX_ITEMS]
+    return {**out, "asks": asks} if asks else out
 
 
 def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:

@@ -237,12 +237,30 @@ def with_denials(findings: Iterable, repo: str) -> list:
             if f.allowed and denied and _key(f.fingerprint, repo) in denied else f for f in findings]
 
 
-def record_pending(findings: Iterable, repo: str = "") -> None:
-    """Remember marked findings so the user can list and allow them. One already decided does not wait again."""
+def _place(repo: str, branch: Optional[str]) -> tuple:
+    """(whose the finding is and on which branch, for ``end`` and for what the person says of a whole repository; the
+    branch checked out)."""
+    try:
+        from . import review
+        from .detector import Repo
+        git = Repo(repo, budget=5)
+        now = git.branch()
+        return {"slug": review.slug_of(git), "branch": now if branch is None else branch}, now
+    except Exception:  # noqa: BLE001 - without it the finding only waits until it is decided or too old
+        logger.debug("foreman: cannot place a finding", exc_info=True)
+        return {}, ""
+
+
+def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = None) -> None:
+    """Remember marked findings so the user can list and allow them. One already decided does not wait again. ``branch``: the
+    one a read found them on, None for the one checked out and "" when only a command showed them. A finding is one for all the
+    worktrees of a clone: found on two branches, in two folders, or by a command that may be about another branch, it is of
+    none of them (``several``) and no read ends it."""
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
     repo_tag(repo)  # it asks git, so before the lock: others wait less for it than git may take
+    place, now_on = _place(repo, branch) if repo else ({}, "")
     with _writing():
         data, now = _load(), time.time()
         _prune(data, now)
@@ -250,9 +268,35 @@ def record_pending(findings: Iterable, repo: str = "") -> None:
             key = _key(f.fingerprint, repo)
             if key in data["granted"] or key in data["denied"]:
                 continue
+            was, at = data["pending"].get(key, {}), dict(place)
+            if at.get("branch") == "" and was.get("branch") and was["branch"] == now_on:
+                at.update(branch=was["branch"])  # a push of the branch where a read found it
+            if at.get("branch") == "" or was.get("several") or (was.get("branch") and (was["branch"] != at.get("branch") or was.get("repo") != repo)):
+                at.update(branch="", several=True)
             data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
-                                    "message": f.message, "repo": repo, "created": now}
+                                    "message": f.message, "repo": repo, "created": now, **at}
         _save(data)
+
+
+def end(keys: Iterable) -> None:
+    """These findings wait for nobody any more: what was marked is not there. Nothing is allowed by it, and one that comes
+    back is asked about again."""
+    keys = set(keys)
+    with _writing():
+        data = _load()
+        if keys & set(data["pending"]):
+            data["pending"] = {k: v for k, v in data["pending"].items() if k not in keys}
+            _save(data)
+
+
+def end_missing(repo: str, branch: str, found: Iterable, since: float) -> None:
+    """``end`` for what waits on this branch of ``repo`` and was not in ``found``, the fingerprints of a whole read of it that
+    began at ``since``."""
+    found, here = set(found), os.path.normcase(os.path.realpath(repo))
+    gone = [e["key"] for e in pending() if e.get("branch") == branch and (e.get("created") or 0) < since
+            and e["key"].partition(":")[0] not in found and os.path.normcase(os.path.realpath(str(e.get("repo") or ""))) == here]
+    if gone:
+        end(gone)
 
 
 def _shown_ids(data: dict) -> dict:

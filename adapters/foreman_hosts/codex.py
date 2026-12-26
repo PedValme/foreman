@@ -266,7 +266,7 @@ def host(env=None, data=None) -> core.Host:
         is_config=lambda path: _is_config(path) or homes[0].is_file(path), config_off=_config_off,
         fresh_session=_fresh_session(env), efforts=EFFORTS, session=session, reviewer_caveat=REVIEWER_CAVEAT,
         turn_review=True,  # the Stop hook waits ten minutes (adapters/codex/hooks.json)
-        notices=True,
+        notices=True, panel=False,
         board=core.BOARD_READS, writes_elsewhere=True,  # merge and reject only once confirmed (``_decide``)
     )
 
@@ -435,7 +435,7 @@ _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
     r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
-    r"|later[ \t]+#?\d+(?:[ \t]+--undo)?"
+    r"|later[ \t]+#?\d+(?:[ \t]+--undo)?|trials(?:[ \t]+(?:on|off)(?:[ \t]+--repo[ \t]+(?:\"[^\"]+\"|\S+))?)?|unfollow[ \t]+[A-Za-z0-9][^\s/]*/[^\s/]+"
     r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help|notify(?:[ \t]+(?:on|off))?"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|choose|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"
@@ -463,7 +463,7 @@ def no_set_reviewer() -> str:
                 os.path.join(grants.store_dir(), "config.json"), "|".join(EFFORTS)))
 
 
-_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|later|merge|reject|reviewer|notify)\b[ \t]*(.*)")
+_DECIDES = re.compile(r"(?i)[ \t]*/?foreman[ \t]+(allow|later|trials|unfollow|merge|reject|reviewer|notify)\b[ \t]*(.*)")
 _YES_NO = [("no", "No"), ("yes", "Yes")]
 MAX_QUESTIONS = 3  # as neutral.py: a question can change between two runs, when what it is about did
 NOT_CONFIRMED = "Foreman: you did not confirm it, so nothing was done."
@@ -553,11 +553,14 @@ def _choose_reviewer(h: core.Host, cwd: str, session: str) -> str:
 
 
 def _decide(h: core.Host, name: str, rest: str, cwd: str, session: str) -> str:
-    """``allow <id>``, ``later``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
+    """``allow <id>``, ``later``, ``trials``, ``unfollow``, ``merge``, ``reject`` or a change of reviewer: done once the person accepts it in the dialog."""
     h = _deciding_host(h)
     if name == "later":
         from . import panel
         return typed_words(panel.later(h, rest, cwd, session, lambda q: codex_dialog.ask(session, q, _YES_NO) == "yes"))
+    if name in ("trials", "unfollow"):
+        from . import panel
+        return typed_words(panel.mark(h, name, rest, cwd, session, lambda q: codex_dialog.ask(session, q, _YES_NO) == "yes"))
     if name == "merge":  # its own question names the commit, the CI and the review's notes
         return _asked(h, "merge " + rest, cwd, session)
     if name == "reject":
@@ -599,7 +602,7 @@ def person_reply(h: core.Host, prompt, cwd: str = "", session: str = "") -> Opti
             return reply + ("\n`foreman reviewer choose` picks one from Codex's models." if name == "reviewer" else "")
         except codex_dialog.Nobody:
             return NO_WRITES % h.person(name or "use")
-    if name in core.BOARD_WRITES or name == "later":
+    if name in core.BOARD_WRITES or (name in core.LIST_WRITES and rest):
         return NO_WRITES % h.person(name)
     if _ALLOW_ID.fullmatch(prompt):
         return NO_ALLOW

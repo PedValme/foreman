@@ -15,6 +15,7 @@ the last answer stays, with its age, and the repository says why. GitHub's words
 """
 from __future__ import annotations
 
+import calendar
 import contextvars
 import copy
 import json
@@ -44,9 +45,12 @@ MAX_FIRST_SCANS = 30         # the same for the look in which a repository answe
 FIRST_SCAN_SECONDS = 40.0    # there appears at once, not a few at a time as if it were new
 RESCAN_SECONDS = 10 * 60.0   # one that could not be read whole in that time is tried again after this
 MAX_TITLE = 300
+RECHECK_SECONDS = 20.0       # for how long one look reads again the branches with exceptions that wait
+NO_SUCH = "GitHub shows no such repository to this login"
 
 _lock = threading.Lock()
 _busy: set = set()    # (data directory, host, repository) a look is asking about right now
+_reread: dict = {}    # (data directory, folder) -> when a look last read it for its exceptions
 _unread: dict = {}    # (data directory, card, head) -> when a scan of it did not end
 
 
@@ -62,7 +66,7 @@ def look(roots: Iterable = (), fresh: bool = False) -> None:
         logger.warning("foreman: cannot bring the changes up to date", exc_info=True)
 
 
-def _look(roots: list, fresh: bool) -> None:
+def _look(roots: list, fresh: bool, again: bool = True) -> None:
     data, problem = pipeline.state()
     if problem:
         return  # nothing could be saved: the views say that the state cannot be read
@@ -71,8 +75,10 @@ def _look(roots: list, fresh: bool) -> None:
     with pipeline._lock:
         known = pipeline._load_meta()["repos"]
     seen = {i["id"]: (i.get("root"), i.get("head")) for i in data["items"]}
-    asked, mine, waiting = [], [], []
+    asked, mine, waiting, answers = [], [], [], []
     for group in sorted(places.groups.values(), key=lambda g: (not g.cards, _last(known, g)["tried"])):
+        if inbox.followed_as(data["follow"], group.name) == inbox.LEFT:
+            continue
         if len(asked) >= MAX_REPOS:
             waiting += [] if _last(known, group)["tried"] else [group.name]
         elif _due(_last(known, group), now, fresh):
@@ -92,6 +98,48 @@ def _look(roots: list, fresh: bool) -> None:
     finally:
         with _lock:
             _busy.difference_update(mine)
+    if again and any(a.moved_to for a in answers):
+        return _look(roots, fresh, again=False)  # their cards have the new name now: it is asked by that one
+    _end_exceptions(places)
+
+
+def _end_exceptions(places: "_Places") -> None:
+    """The marked findings that wait and are not there to decide any more: their pull request ended, or a whole read of their
+    branch, where it is checked out, does not find them. One that cannot be read now goes on waiting."""
+    waiting = [e for e in grants.pending() if e.get("branch") and all(isinstance(e.get(k), str) for k in ("branch", "repo"))]
+    if not waiting:
+        return
+    there = board._probe_all(sorted({e["repo"] for e in waiting if os.path.isabs(e["repo"])}))
+    now = {r: Repo(r, budget=5).try_git("symbolic-ref", "--short", "-q", "HEAD") for r in there if there[r][0]}
+    data, over = pipeline.snapshot(), []
+    for e in waiting:
+        if now.get(e["repo"]) == e["branch"]:
+            continue  # checked out: what is there decides, whatever became of a pull request
+        prs = pipeline._prs_of(data, str(e.get("slug") or ""), e["branch"])
+        own = pipeline._branch_card(data, str(e.get("slug") or ""), e["branch"])
+        ends = [_epoch(inbox.ended(i)) for i in prs if pipeline._over(i)]
+        if prs and len(ends) == len(prs) and (own is None or pipeline._over(own)) and max(ends) > e["created"]:
+            over.append(e["key"])
+    if over:
+        grants.end(over)
+    from . import commands
+    store, began = grants.store_dir(), time.monotonic()
+    here = {e["repo"] for e in waiting if now.get(e["repo"]) == e["branch"]}
+    for root in sorted(here, key=lambda r: _reread.get((store, r), 0.0)):  # the one read longest ago first
+        left = began + RECHECK_SECONDS - time.monotonic()
+        if left <= 0 or time.monotonic() - _reread.get((store, root), -EVERY_SECONDS) < EVERY_SECONDS:
+            break
+        if len(_reread) > 500:
+            _reread.clear()
+        _reread[(store, root)] = time.monotonic()
+        commands.verdict(root, record=False, settle=True, budget=left)
+
+
+def _epoch(iso: str) -> float:
+    try:
+        return float(calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ")))
+    except ValueError:
+        return 0.0
 
 
 def _last(known: dict, group: "_Group") -> dict:
@@ -146,6 +194,12 @@ class _Group:
         self.host, self.name, self.key = host, name, name.lower()
         self.cards, self.roots, self.own = [], [], []  # own: the folders whose ``origin`` it is
         self.guessed = False  # no folder and no pull request's address say that it is this one: only its name does
+
+    @property
+    def called(self) -> str:
+        """What GitHub called it last, when its name there is another one than here: the old one may be somebody else's by now."""
+        said = [c["github"]["repo"] for c in self.cards if isinstance(c.get("github"), dict) and isinstance(c["github"].get("repo"), str)]
+        return next((n for n in said if re.fullmatch(_NAME, n)), self.name)
 
     def names(self) -> list:
         """How its cards write it: what is known of a repository is looked up by that."""
@@ -249,14 +303,15 @@ class _Places:
 def _host_of(item: dict) -> Optional[str]:
     """The host a pull request's own address names."""
     m = _PULL.fullmatch(str(item["target"].get("url") or ""))
-    return m.group(1).lower() if m and m.group(2).lower() == str(item.get("repo") or "").lower() else None
+    names = (item.get("repo"), item["github"].get("repo") if isinstance(item.get("github"), dict) else None)
+    return m.group(1).lower() if m and m.group(2).lower() in [str(n or "").lower() for n in names] else None
 
 
 # ─── One request ─────────────────────────────────────────────────────────────
 
 _FRAGMENT = """
 fragment change on PullRequest {
-  number title url state isDraft mergeable updatedAt isCrossRepository headRefName headRefOid baseRefName baseRefOid
+  number title url state isDraft mergeable updatedAt closedAt isCrossRepository headRefName headRefOid baseRefName baseRefOid
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes {
     __typename ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }
 }"""
@@ -279,7 +334,7 @@ def _request(group: _Group) -> tuple:
     numbers, branches = (sorted(asked, key=asked.get) for asked in (number, branch))  # what waits longest goes first
     left = [number[n] for n in numbers[MAX_NUMBERS:]] + [branch[b] for b in branches[MAX_BRANCHES:]] + [0] * unsure
     numbers, branches = numbers[:MAX_NUMBERS], branches[:MAX_BRANCHES]
-    owner, _, name = group.name.partition("/")
+    owner, _, name = group.called.partition("/")
     given = ["$owner: String!", "$name: String!"] + ["$n%d: Int!" % i for i in range(len(numbers))] \
         + ["$b%d: String!" % i for i in range(len(branches))]
     alone = branches if not group.roots else []  # with no folder here, only GitHub can say whether a branch is still there
@@ -323,6 +378,9 @@ class _Answer:
         self.joins: dict = {}    # branch card -> (the head it had, the pull request it is)
         self.deleted: set = set()  # the branches asked for that GitHub does not have
         self.gone: dict = {}     # branch card -> whether nothing of it is left
+        self.missing = False     # GitHub shows no repository by this name
+        self.renamed: Optional[str] = None   # what GitHub calls it, when that is another name
+        self.moved_to: Optional[str] = None  # the same, when no folder here uses the old one: its cards take it
 
 
 def _ask_all(groups: list, places: _Places, now: float, known: dict) -> list:
@@ -338,7 +396,7 @@ def _ask_all(groups: list, places: _Places, now: float, known: dict) -> list:
         except board.GhError as e:
             # Nobody ever saw a pull request on that host, and gh has no login there: it is some other forge.
             other = e.missing and _last(known, group)["at"] is None and not group.cards and group.host not in ("github.com", *places.hosts.values())
-            answer.why = None if other else e.reason
+            answer.why, answer.missing = None if other else e.reason, not other and e.reason == NO_SUCH
         except Exception as e:  # one repository's trouble is not the others'
             logger.warning("foreman: cannot read what GitHub said of a repository", exc_info=True)
             answer.answered, answer.why = False, "Foreman failed: %s" % type(e).__name__
@@ -359,8 +417,11 @@ def _ask(answer: _Answer) -> None:
     repo, why, errors = _repository(out)
     if repo is None:
         raise board.GhError(why or "GitHub's answer could not be read")
-    if str(repo.get("nameWithOwner") or "").lower() != group.key:
-        raise board.GhError("GitHub calls this repository %s now" % detector.one_line(repo.get("nameWithOwner") or "something else", 80))
+    name = str(repo.get("nameWithOwner") or "")
+    if name.lower() != group.key:  # GitHub answers for the old name of one that was renamed or moved
+        if not re.fullmatch(_NAME, name):
+            raise board.GhError("GitHub calls this repository %s now" % detector.one_line(name or "something else", 80))
+        answer.renamed = name
     checks_read = not any("statusCheckRollup" in (e.get("path") or ()) for e in errors
                           if isinstance(e, dict) and isinstance(e.get("path"), list))
     listed, missed = _nodes(repo.get("open")), left.count(0)  # one left out that was answered before has its turn again
@@ -402,7 +463,7 @@ def _repository(out: str) -> tuple:
         return repo, None, errors
     first = next((e for e in errors if isinstance(e, dict)), {})
     if first.get("type") == "NOT_FOUND":
-        return None, "GitHub shows no such repository to this login", errors
+        return None, NO_SUCH, errors
     return None, detector.one_line(first.get("message"), 160) if isinstance(first.get("message"), str) else None, errors
 
 
@@ -427,6 +488,10 @@ def _keep(answer: _Answer, node: Any, checks_read: bool) -> Optional[dict]:
           "github": {"state": node["state"], "head": node["headRefOid"], "base": word("baseRefName"),
                      "base_oid": word("baseRefOid"), "draft": node.get("isDraft") is True, "mergeable": mergeable,
                      "ci": _ci(node.get("commits"), checks_read, mergeable == "CONFLICTING"), "at": answer.at}}
+    if node["state"] != "OPEN" and _ISO.fullmatch(word("closedAt")):
+        pr["github"]["ended"] = word("closedAt")
+    if answer.renamed:
+        pr["github"]["repo"] = answer.renamed
     answer.prs[pr["number"]] = pr
     return pr
 
@@ -454,6 +519,8 @@ def _settle(answer: _Answer, places: _Places) -> None:
             answer.why = answer.why or "it has an open pull request that may be this change, and no folder here to tell"
         answer.prs.clear()
         return
+    if answer.renamed and not any(group.key in there for _origin, there in places.remotes.values()):
+        answer.moved_to = answer.renamed
     for pr in answer.prs.values():
         if pr["own"] and pr["github"]["state"] == "OPEN":
             root = next((r for r in group.own if pr["branch"] in (places.refs(r) or ({},))[0]), None)
@@ -514,7 +581,8 @@ def _without_github(places: _Places, known: dict, now: float, waiting: list) -> 
             if left != (card.get("gone") is True):
                 gone[card["id"]] = left
     names = {str(c.get("repo") or "") for c in places.elsewhere}
-    repos = {n: why for n in names if "/" in n and not n.startswith("local/") and known.get(n, {}).get("why") != why}
+    repos = {n: why for n in names if "/" in n and not n.startswith("local/")
+             and (known.get(n, {}).get("why") != why or not known[n].get("missing"))}
     waiting = [n for n in waiting if n not in known]
     here = {key for _host, key in places.groups} | {n.lower() for n in names}
     forget = [n for n, last in known.items() if last["why"] and n.lower() not in here
@@ -532,8 +600,11 @@ def _save(data: dict, meta: dict, answers: list, without: dict, scans: Iterable 
     for card in data["items"]:
         if card["id"] in without.get("gone", {}) and card["id"] not in moved:
             _set_gone(card, without["gone"][card["id"]])
+    moved_names = {a.group.key for a in answers if a.moved_to}
     for name, why in without.get("repos", {}).items():
-        meta["repos"][name] = {"at": None, "why": why, "tried": without["at"], "fails": 0}
+        if name.lower() in moved_names:
+            continue  # its cards have another name now
+        meta["repos"][name] = {"at": None, "why": why, "tried": without["at"], "fails": 0, "missing": True}
     for name in without.get("waiting", ()):
         meta["repos"].setdefault(name, {"at": None, "why": "not asked yet", "tried": 0, "fails": 0})
     for name in without.get("forget", ()):
@@ -555,11 +626,15 @@ def _save_answer(data: dict, meta: dict, answer: _Answer, moved: Iterable = ()) 
     group, last = answer.group, _last(meta["repos"], answer.group)
     if last["tried"] > answer.at or (last["at"] or 0) > answer.at:
         return  # a later look answered first
+    if answer.moved_to:
+        return _rename(data, meta, group.name, answer.moved_to)
     for name in [n for n in meta["repos"] if n.lower() == group.key]:
         del meta["repos"][name]  # also as a card that is gone wrote it
     for name in group.names():
         meta["repos"][name] = {"at": answer.since if answer.answered else last["at"], "why": answer.why, "tried": answer.at,
                                "fails": 0 if answer.answered else last["fails"] + 1}
+        if answer.missing:
+            meta["repos"][name]["missing"] = True
     if not answer.answered:
         return
     here = {}
@@ -593,8 +668,29 @@ def _save_answer(data: dict, meta: dict, answer: _Answer, moved: Iterable = ()) 
             _set_facts(card, pr, first=last["at"] is None)
 
 
+def _rename(data: dict, meta: dict, old: str, new: str) -> None:
+    """The cards of a repository that GitHub calls otherwise now, and that no folder here knows by the old name."""
+    for card in [c for c in data["items"] if pipeline._same_repo(c.get("repo"), old)]:
+        target, was = card["target"], card["id"]
+        ref = target.get("number") if target.get("kind") == "pr" else target.get("branch")
+        card["repo"], card["id"] = new, pipeline.item_id(new, str(target.get("kind")), ref)
+        there = next((c for c in data["items"] if c is not card and c["id"].lower() == card["id"].lower()), None)
+        if there is not None:  # one was made under the new name already
+            pipeline._absorb(there, card, max(int(c.get("bounces") or 0) for c in (there, card)))
+            data["items"][:] = [c for c in data["items"] if c is not card]
+        pipeline._rekey(meta, was, (there or card)["id"])
+    for name in [n for n in meta["repos"] if n.lower() == old.lower()]:
+        del meta["repos"][name]
+    said = data["follow"].pop(inbox.repo_key(old), None)
+    if said is not None:
+        data["follow"].setdefault(inbox.repo_key(new), dict(inbox._dict(said), repo=new))
+
+
+_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+
 def _iso(value: str) -> str:
-    return value if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value) else pipeline.now_iso()
+    return value if _ISO.fullmatch(value) else pipeline.now_iso()
 
 
 def _set_facts(card: dict, pr: dict, first: bool) -> None:
@@ -603,6 +699,7 @@ def _set_facts(card: dict, pr: dict, first: bool) -> None:
         return
     was = card["github"] if isinstance(card.get("github"), dict) else {}
     card["github"] = dict(pr["github"])
+    card.pop("left", None)
     if (first and not pr["github"]["draft"]) or (was.get("baseline") is True and was.get("head") == pr["github"]["head"]):
         card["github"]["baseline"] = True
     target = card["target"]
@@ -627,7 +724,7 @@ def _inspect(places: _Places, answers: list, without: dict) -> list:
     ``answers`` are saved."""
     with pipeline._lock:
         meta = pipeline._load_meta()
-    data = copy.deepcopy(pipeline.snapshot())
+    data = copy.deepcopy(pipeline.state()[0])
     first = any(a.answered and _last(meta["repos"], a.group)["at"] is None for a in answers)
     _save(data, meta, answers, without)
     now, store, found, tries = pipeline.CLOCK(), grants.store_dir(), [], 0

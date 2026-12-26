@@ -9,15 +9,15 @@
  *
  * No import beyond types, so that every runtime loads it as it is (pi's, OpenCode's, and node's in the tests).
  */
-import type { Change, Question, Reason, Rejection, Repository, Station } from "../claude-code/types/index.d.ts"
-import type { Inbox as Waiting, Row } from "../claude-code/panel/inbox.ts"
+import type { Allow, Change, Question, Reason, Rejection, Repository, Station } from "../claude-code/types/index.d.ts"
+import type { Inbox as Waiting, Listed, Row } from "../claude-code/panel/inbox.ts"
 
 export type Tone = "accent" | "dim" | "ok" | "warn" | "bad"
 export type Span = { text: string; tone?: Tone; bold?: boolean }
 export type Line = Span[]
 export type Action = { key: string; label: string; run: () => void }
-/** One part of the panel. With an `id` it can be selected, and `actions` are its own. */
-export type Block = { id?: string; heading?: { title: string; count?: number }; lines: Line[]; actions: Action[] }
+/** One part of the panel. With an `id` it can be selected, and `actions` are its own. `isPlain`: a line of a list, not a card. */
+export type Block = { id?: string; isPlain?: boolean; heading?: { title: string; count?: number }; lines: Line[]; actions: Action[] }
 export type View = { title: string; lines: Line[]; blocks: Block[]; actions: Action[]; selected?: string }
 export type Where = { cwd: string; session: string; model?: string; effort?: string }
 
@@ -49,8 +49,19 @@ type Screen =
 const VIEW_MS = 90_000 // a verdict has 60 seconds, and gh its own time
 const ACT_MS = 720_000 // neutral.py: twelve minutes for a command that can merge, so gh is never stopped half way
 const SHOWN = 6
+const LISTED = 20 // of a list the person unfolded
+const TOLD = 3 // repositories GitHub did not answer for
 const MAX_QUESTIONS = 3 // neutral.py: at most three questions for one command
 const HOME: Screen = { at: "home" }
+
+/** What is not the person's turn, one folded line each. */
+const FOLDS: { id: "later" | "blocked" | "moving" | "history" | "trials"; title: string; note?: string }[] = [
+  { id: "later", title: "Put off" },
+  { id: "blocked", title: "Blocked", note: "the agent's turn" },
+  { id: "moving", title: "In progress" },
+  { id: "history", title: "History" },
+  { id: "trials", title: "Trials", note: "not counted" },
+]
 
 const MARK: Record<string, [string, Tone]> = {
   pass: ["✓", "ok"],
@@ -362,6 +373,52 @@ export function createPanel(host: Host) {
       { action: back ? "now" : "later", number, repo, head })) }]
   }
 
+  const unfolded = new Set<string>()
+  function fold(id: string, title: string, count: number, note = ""): Block {
+    const isOpen = unfolded.has(id)
+    return { id: `fold:${id}`, isPlain: true, lines: [[span(isOpen ? "▾ " : "▸ ", "dim"), span(title, undefined, true), span(` ${count}`, "dim"), ...(note ? [span(` · ${note}`, "dim")] : [])]],
+      actions: [{ key: "enter", label: isOpen ? "fold" : "unfold", run: () => { if (!unfolded.delete(id)) unfolded.add(id); host.changed() } }] }
+  }
+
+  const ago = (s: number | null) => (s === null ? "" : s < 60 ? " · just now" : s < 3600 ? ` · ${Math.floor(s / 60)} min ago` : s < 86400 ? ` · ${Math.floor(s / 3600)} h ago` : ` · ${Math.floor(s / 86400)} d ago`)
+
+  /** One that is not the person's turn: what it is, why it is there, and its repository as one for trials or not. */
+  function listed(c: Listed, of: string): Block {
+    const repo = c.path || c.slug
+    const on = of !== "trials"
+    return { id: `row:${of}:${c.slug}#${c.number ?? c.branch}`, isPlain: true,
+      lines: [[span(`  ${c.repository} `, "dim"), span(c.number === null ? c.branch : `#${c.number}`, undefined, true), span(c.title && c.title !== c.branch ? ` ${c.title}` : "")], line(`  ${c.said}${ago(c.age)}`, "dim")],
+      actions: [...(repo ? [{ key: "enter", label: "open", run: go_(() => openChange({ repo, ...(c.number === null ? { branch: c.branch } : { number: c.number }) })) }] : []),
+        ...(repo && job === null ? [{ key: "t", label: on ? "for trials" : "not for trials", run: go_(() => act(`${on ? "For trials" : "Not for trials"}: ${c.repository}`,
+          on ? `Is ${c.slug} a repository for trials?\nIts changes go apart, count nowhere and tell you nothing. The gate blocks there as always.` : `Count what waits for you in ${c.slug} again?`,
+          on ? "It is for trials" : "Count it again", { action: "trials", on, repo })) }] : [])] }
+  }
+
+  function exception(a: Allow): Block {
+    const at = place(a.file, a.line)
+    const shown = [`${a.current ? "" : `${a.repository} · `}${at} ${a.label}`, a.marked_line?.trim(), a.covers].filter(Boolean).join("\n")
+    const decide = (action: "allow" | "deny", question: string, yes: string, label: string) =>
+      go_(() => act(label, `${question}\n${shown}`, yes, { action, id: a.id, path: a.path }))
+    return {
+      id: `allow:${a.path}#${a.id}`,
+      lines: [line("An exception the agent asked for", "warn"), [span(`${a.current ? "" : `${a.repository} · `}${at} `), span(a.label, "dim")],
+        ...(a.marked_line ? [line(a.marked_line.trim(), "dim")] : []), ...(a.covers ? [line(a.covers, "dim")] : [])],
+      actions: job === null ? [{ key: "a", label: "allow for 24 h", run: decide("allow", "Allow this for 24 hours?", "Allow for 24 h", `Allow ${a.id}`) },
+        { key: "n", label: "do not allow", run: decide("deny", "Say no to this exception?", "Do not allow", `Not allow ${a.id}`) }] : [],
+    }
+  }
+
+  /** The repositories GitHub did not answer for. One it does not find, the person may leave. */
+  function unanswered(): Block[] {
+    const all = (waiting?.inbox?.unchecked ?? []).filter((u) => u.missing || u.why !== "not asked yet").sort((a, b) => Number(b.missing === true) - Number(a.missing === true))
+    return [...all.slice(0, TOLD).map((u): Block => ({
+      ...(u.missing ? { id: `repo:${u.repo}` } : {}),
+      lines: [[span("? ", "warn"), span(u.repo, undefined, true), span(u.missing ? " not found" : " not checked", "warn")], line(`${u.why}${u.missing ? ": deleted, or out of this login's reach" : ""}`, "dim")],
+      actions: u.missing && job === null ? [{ key: "f", label: "stop following", run: go_(() => act(`Stop following ${u.repo}`,
+        `Stop following ${u.repo}?\nIts changes go to the history. It is followed again when an agent works there. The gate does not change.`, "Stop following", { action: "unfollow", repo: u.repo })) }] : [],
+    })), ...(all.length > TOLD ? [{ lines: [line(`and ${all.length - TOLD} more repositories not checked`, "dim")], actions: [] }] : [])]
+  }
+
   const factsOf = (c: Row): Span[] => [
     ...(c.why ? [span(` · ${c.why}`)] : []),
     ...(c.ci ? [span(` · ${c.ci}`, /fail/i.test(c.ci) ? "warn" : "dim")] : []),
@@ -380,7 +437,8 @@ export function createPanel(host: Host) {
     if (waiting === null || trouble.waiting) head.lines.push(unread("waiting", "Reading…"))
     const sentence = waiting?.problem || waiting?.sentence || waiting?.inbox?.sentence || waiting?.inbox?.problem
     if (!sentence && waiting && !trouble.waiting && count() === 0) head.lines.push(line("Nothing waits for you.", "dim"))
-    blocks.push(head)
+    const big = trouble.waiting || waiting?.problem ? undefined : waiting?.inbox?.headline
+    if (!big) blocks.push(head) // else the first line has said it
     for (const c of (waiting?.changes ?? []).slice(0, SHOWN)) {
       const pr = c.path === repository?.path ? prs.find((p) => p.number === c.number) : undefined
       const open = { repo: c.path, ...(c.number === null ? { branch: c.branch } : { number: c.number }) }
@@ -393,40 +451,38 @@ export function createPanel(host: Host) {
           ...(isFree && c.number !== null ? [mergeAction(c.number, c.path), rejectAction(c.number, c.path)] : []), ...decision(c, false)],
       })
     }
-    for (const a of (waiting?.allows ?? []).slice(0, SHOWN)) {
-      const at = place(a.file, a.line)
-      const shown = [`${a.current ? "" : `${a.repository} · `}${at} ${a.label}`, a.marked_line?.trim(), a.covers].filter(Boolean).join("\n")
-      const decide = (action: "allow" | "deny", question: string, yes: string, label: string) =>
-        go_(() => act(label, `${question}\n${shown}`, yes, { action, id: a.id, path: a.path }))
-      blocks.push({
-        id: `allow:${a.path}#${a.id}`,
-        lines: [line("An exception the agent asked for", "warn"), [span(`${a.current ? "" : `${a.repository} · `}${at} `), span(a.label, "dim")],
-          ...(a.marked_line ? [line(a.marked_line.trim(), "dim")] : []), ...(a.covers ? [line(a.covers, "dim")] : [])],
-        actions: isFree ? [{ key: "a", label: "allow for 24 h", run: decide("allow", "Allow this for 24 hours?", "Allow for 24 h", `Allow ${a.id}`) },
-          { key: "n", label: "do not allow", run: decide("deny", "Say no to this exception?", "Do not allow", `Not allow ${a.id}`) }] : [],
-      })
-    }
+    blocks.push(...(waiting?.allows ?? []).slice(0, SHOWN).map(exception))
     const shown = Math.min(SHOWN, waiting?.changes?.length ?? 0) + Math.min(SHOWN, waiting?.allows?.length ?? 0)
     if (count() > shown) blocks.push({ lines: [line(`and ${count() - shown} more`, "dim")], actions: [] })
+    blocks.push(...unanswered())
     const later = waiting?.put_off ?? []
-    if (later.length) blocks.push({ heading: { title: "PUT OFF" }, lines: [], actions: [] })
-    for (const c of later.slice(0, SHOWN)) {
-      blocks.push({ id: `later:${c.path}#${c.number}`,
-        lines: [[span(`${c.repository} #${c.number} ${c.title}`), ...factsOf(c)]], actions: decision(c, true) })
+    const rows = Object.values(waiting?.lists ?? {}).flatMap((l) => l?.rows ?? [])
+    for (const f of FOLDS) {
+      const list = f.id === "later" ? undefined : waiting?.lists?.[f.id]
+      const apart = list?.allows ?? []
+      const drawn = f.id === "later" ? later.map((c): Block => ({ id: `later:${c.path}#${c.number}`, isPlain: true, lines: [[span(`  ${c.repository} #${c.number} ${c.title}`), ...factsOf(c)]], actions: decision(c, true) }))
+        : [...apart.map(exception), ...(list?.rows ?? []).map((c) => listed(c, f.id))]
+      const total = Math.max(waiting?.inbox?.counts?.[f.id] ?? 0, drawn.length)
+      if (!total) continue
+      blocks.push(fold(f.id, f.title, total, f.note))
+      if (!unfolded.has(f.id)) continue
+      blocks.push(...drawn.slice(0, LISTED))
+      if (total > Math.min(LISTED, drawn.length)) blocks.push({ lines: [line(`  and ${total - Math.min(LISTED, drawn.length)} more`, "dim")], actions: [] })
     }
-    blocks.push(...more(later.length))
-    const mine = new Set([...(waiting?.changes ?? []), ...later].map((c) => `${c.path}#${c.number}`))
+    const mine = new Set([...(waiting?.changes ?? []), ...later, ...rows].map((c) => `${c.path}#${c.number}`))
     const path = repository?.path ?? ""
     const others = prs.filter((p) => !mine.has(`${path}#${p.number}`))
-    if (others.length) blocks.push({ heading: { title: "OTHER PULL REQUESTS", count: others.length }, lines: [], actions: [] })
-    for (const p of others.slice(0, SHOWN)) {
-      blocks.push({ id: `pr:${path}#${p.number}`, lines: [[span(`#${p.number}`, undefined, true), span(` ${p.title}`)], ...stations(p.line?.stages, p.line?.stale === true)],
+    if (others.length) blocks.push(fold("others", "Other pull requests here", others.length))
+    for (const p of unfolded.has("others") ? others.slice(0, LISTED) : []) {
+      blocks.push({ id: `pr:${path}#${p.number}`, isPlain: true, lines: [[span(`  #${p.number}`, undefined, true), span(` ${p.title}`)], ...stations(p.line?.stages, p.line?.stale === true)],
         actions: [{ key: "enter", label: "open", run: go_(() => openChange({ repo: path, number: p.number })) }] })
     }
-    blocks.push(...more(others.length))
+    if (unfolded.has("others") && others.length > LISTED) blocks.push({ lines: [line(`  and ${others.length - LISTED} more`, "dim")], actions: [] })
     if (repository?.github) blocks.push({ lines: [line(`GitHub: ${repository.github}`, "dim")], actions: [] })
     const intro: Line[] = []
-    if (sentence && !trouble.waiting) intro.push(line(sentence, waiting?.inbox?.certain === false ? "warn" : undefined, true))
+    const isSure = waiting?.inbox?.certain !== false
+    if (big) intro.push(line(big, !isSure ? "warn" : count() === 0 ? "ok" : undefined, true), ...(waiting?.inbox?.detail ? [line(waiting.inbox.detail, "dim")] : []))
+    else if (sentence && !trouble.waiting) intro.push(line(sentence, isSure ? undefined : "warn", true))
     if (repository || trouble.repository || !sentence) intro.push(where_())
     return {
       title: "Foreman",

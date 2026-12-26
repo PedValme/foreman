@@ -141,7 +141,7 @@ class Panel(GitRepoCase):
             out = claude_code.answer({"hook_event_name": "PreToolUse", "tool_name": name, "session_id": "s1", "cwd": self.root,
                                       "tool_input": given}, {})
             return out and out["hookSpecificOutput"]["permissionDecision"]
-        for text in ("/foreman later 7", "/foreman later 7 --undo", "/foreman merge 7 --yes", "/foreman reject 7 no", "/foreman merge"):
+        for text in ("/foreman trials on", "/foreman trials --repo a/b on", "/foreman unfollow a/b", "/foreman later 7", "/foreman later 7 --undo", "/foreman merge 7 --yes", "/foreman reject 7 no", "/foreman merge"):
             self.assertEqual(tool("Bash", command='claude "%s"' % text), "deny", text)
             self.assertEqual(tool("CronCreate", prompt=text), "deny", text)
         for text in ("/foreman verdict 7", "tell the user to type /foreman merge 7"):

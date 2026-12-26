@@ -34,10 +34,12 @@ def _dedupe(findings: list) -> list:
     return out
 
 
-def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = None, record: bool = True) -> dict:
+def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = None, record: bool = True,
+            settle: Optional[bool] = None, budget: Optional[float] = None) -> dict:
     """The verdict for the repository that contains ``path`` (default: the session's directory): the branch against
     its base plus the uncommitted changes. ``chosen_from`` says how the repository was found. Without ``record`` the
-    marked findings are not noted as waiting for the person: nothing is written."""
+    marked findings are not noted as waiting for the person: nothing is written. ``settle`` (as ``record``, unless given): the
+    ones that waited on this branch and are not there any more stop waiting."""
     if path and os.path.isabs(os.path.expanduser(path)):
         where, how = os.path.expanduser(path), "given"
     else:
@@ -57,7 +59,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
         return {"verdict": "NO_REPOSITORY", "path": where, "chosen_from": how,
                 "message": "%s (%s) is not inside a git repository. Give a path: `/foreman status <path>`."
                            % (where, HOW.get(how, how))}
-    repo = Repo(root, budget=STATUS_BUDGET_SECONDS)
+    repo, began = Repo(root, budget=budget or STATUS_BUDGET_SECONDS), time.time()
     try:
         branch = detector.scan_branch(repo)
         worktree = detector.scan_worktree(repo)
@@ -77,6 +79,13 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
             grants.record_pending(marked, root)
         except Exception:
             logger.warning("foreman: cannot record pending findings", exc_info=True)
+    name = repo.branch()
+    # A whole read only: with errors, or with no base but the branch itself, something of it was not looked at.
+    if (record if settle is None else settle) and not errors and not repo.timed_out and branch.base and name not in ("HEAD", branch.base_label):
+        try:
+            grants.end_missing(root, name, [f.fingerprint for f in findings], began)
+        except Exception:
+            logger.warning("foreman: cannot end the findings that are gone", exc_info=True)
     ahead = None
     if branch.base:
         count = repo.try_git("rev-list", "--count", "%s..HEAD" % branch.base)
@@ -86,7 +95,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
         "verdict": verdict_of(blockers, errors, marked),
         "repo": root,
         "chosen_from": how,
-        "branch": repo.branch(),
+        "branch": name,
         "base": branch.base_label,
         "base_sha": branch.base,
         "commits_ahead": ahead,
@@ -314,38 +323,99 @@ def _covers(rule: str) -> str:
 
 # ─── What waits, on the board and on the pipeline ────────────────────────────
 
-_WHY = {"ready": "ready for your decision", "question": "its merge waits for your answer", "stuck": "the agent is stuck: it needs you",
-        "gate": "blocked by the gate", "review": "blocked by the review", "conflicts": "blocked: it conflicts with its base",
-        "rejected": "you rejected it", "draft": "a draft", "waits": "waits for an exception, or could not be inspected",
-        "not_inspected": "its present commit was not inspected", "not_checked": "not checked on GitHub yet",
-        "branch": "in progress, no pull request", "fork": "a fork's: it does not count as yours", "merged": "merged", "closed": "closed", "gone": "its branch is gone"}
+def decision_lines(limit: int = 20) -> list:
+    """What waits for the person, in every repository, one line each; none when nothing does."""
+    from . import inbox
+    seen = where.seen()
+    rows = panel_api.count_up(seen)["rows"]
+    out = []
+    for c in panel_api.in_order(seen["cards"], rows):
+        row = rows[c["id"]]
+        if row["view"] == "yours" and not row["later"] and not row["trials"]:
+            facts = [inbox.say(c, row["why"]) if row["why"] != "ready" else "", (c.get("github") or {}).get("ci") or ""]
+            out.append(" · ".join([_ref(c)] + [_one(f, 80) for f in facts if f]))
+    apart = {a["id"] for a in seen["asks"] if a["trials"]}
+    out += ["%s · an exception: %s (`/foreman allow %s`)" % (_one(os.path.basename(e.get("repo") or "") or "?", 40), _one(e.get("location", "?"), 80), _one(e["id"], 20))
+            for e in grants.pending() if panel_api.ask_id(e["key"]) not in apart]
+    return ["  " + _one(line, 200) for line in out[:limit]] + (["  ... and %d more" % (len(out) - limit)] if len(out) > limit else [])
 
 
-def inbox_lines(slug: str, root: str, limit: int = 6, finished: bool = False, without: Optional[str] = None) -> tuple:
+def _ref(card: dict) -> str:
+    t = card["target"]
+    ref = "#%s" % t.get("number") if t.get("kind") == "pr" else _one(t.get("branch") or "?", 40)
+    title = " " + _one(t["title"], 60) if t.get("title") and t["title"] != t.get("branch") else ""
+    return "%s %s%s" % (_one(card.get("repo") or "?", 60), ref, title)
+
+
+def inbox_text() -> str:
+    """The inbox as text, where no panel can draw it: the sentence, what waits, and how many are in each other list."""
+    first, _flow = inbox_lines("", "", 0)
+    return "\n".join([first] + decision_lines() + _elsewhere(panel_api.count_up(where.seen()))[1:])
+
+
+def inbox_lines(slug: str, root: str, limit: int = 6, finished: bool = False, without: Optional[str] = None, waiting: bool = True) -> tuple:
     """(the first line of every view: how many things wait for the person, in every repository; the changes of this one
     under way, the ones that wait first, and how many finished, or those too with ``finished``). ``without``: a change
-    shown apart."""
-    from . import pipeline
+    shown apart; without ``waiting``, the ones that wait for the person are too (``decision_lines``)."""
+    from . import inbox, pipeline
     box = panel_api.count_up(where.seen())
-    rows, mine = box["rows"], [i for i in pipeline.items_for(slug, root) if i["id"] in box["rows"] and i["id"] != without]
+    rows = box["rows"]
+    mine = [i for i in pipeline.items_for(slug, root) if i["id"] in box["rows"] and i["id"] != without
+            and (waiting or rows[i["id"]]["view"] != "yours" or rows[i["id"]]["later"] or rows[i["id"]]["trials"])]
     active = sorted((i for i in mine if rows[i["id"]]["view"] != "history"),
                     key=lambda i: rows[i["id"]]["view"] != "yours" or rows[i["id"]]["later"])
     done = [i for i in mine if rows[i["id"]]["view"] == "history"]
     out = []
     if active:
-        out.append("%s under way (%d):" % ("Changes" if without is None else "Other changes", len(active)))
+        out.append("%s under way (%d):" % ("Changes" if without is None and waiting else "Other changes", len(active)))
         for item in active[:limit]:
             row = rows[item["id"]]
-            out += _change_lines(item, "put off until it changes" if row["later"] else _WHY.get(row["why"], row["why"]))
+            out += _change_lines(item, ("put off until it changes" if row["later"] else inbox.say(item, row["why"])) + (" (for trials)" if row["trials"] else ""))
         if len(active) > limit:
             out.append("  ... and %d more (`/foreman pipeline`)" % (len(active) - limit))
     if done and finished:
         out.append("Finished (%d):" % len(done))
         for item in done[:200]:
-            out += _change_lines(item, _WHY.get(rows[item["id"]]["why"], ""))[:1]
+            out += _change_lines(item, inbox.say(item, rows[item["id"]]["why"]))[:1]
     elif done:
         out.append("Finished: %d (`/foreman pipeline all` shows them)." % len(done))
+    out += _elsewhere(box)
     return _board.wrap(panel_api.inbox_module().sentence(box, time.time())), out
+
+
+LISTS = {"blocked": ("Blocked", "the agent's turn"), "moving": ("In progress", ""), "later": ("Put off", ""), "history": ("History", ""),
+         "trials": ("Trials", "not counted")}  # what is not the person's turn, by the word that lists it
+MAX_LISTED = 40
+
+
+def _elsewhere(box: dict) -> list:
+    """How many are in each of the other views, in every repository, and how to list one."""
+    counts = [(word, name, note, box["counts"][word]) for word, (name, note) in LISTS.items() if box["counts"][word]]
+    if not counts:
+        return []
+    said = " · ".join("%s %d%s" % (name, n, " (%s)" % note if note == "not counted" else "") for _word, name, note, n in counts)
+    return ["", _board.wrap("In all: " + said), _board.wrap("`/foreman pipeline <%s>` lists one." % "|".join(w for w, *_rest in counts))]
+
+
+def listed(word: str) -> str:
+    """One view of every repository: the person's, or one of ``LISTS``."""
+    from . import inbox
+    seen = where.seen()
+    box = panel_api.count_up(seen)
+    rows = box["rows"]
+
+    def here(row: dict) -> bool:
+        return row["trials"] if word == "trials" else not row["trials"] and (row["later"] if word == "later" else row["view"] == word)
+    cards = [c for c in panel_api.in_order(seen["cards"], rows) if here(rows[c["id"]])]
+    name, note = LISTS[word]
+    asks = [e for e in grants.pending() if any(a["trials"] and a["id"] == panel_api.ask_id(e["key"]) for a in seen["asks"])] if word == "trials" else []
+    out = [_board.wrap(inbox.sentence(box, time.time())), "", "%s (%d%s):" % (name, len(cards) + len(asks), ", " + note if note else "")]
+    out += [_waiting_line(e) for e in asks[:MAX_LISTED]]
+    for c in cards[:MAX_LISTED]:
+        out += ["  " + _board.trim(_ref(c), _board.WIDTH - 2), "    " + _one(inbox.say(c, rows[c["id"]]["why"]), _board.WIDTH - 4)]
+    if len(cards) > MAX_LISTED:
+        out.append("  ... and %d more" % (len(cards) - MAX_LISTED))
+    return "\n".join(out if cards or asks else out[:1] + ["", "%s: nothing." % name])
 
 
 def _change_lines(item: dict, why: str) -> list:
@@ -402,12 +472,71 @@ def put_off(root: str, number: int, head: str = "", undo: bool = False) -> str:
                 name, at[:7] or "not known", head[:7])
         view, why = inbox.place(item, now, any(n == number and r.lower() == str(item.get("repo") or "").lower() for r, n in asked))
         if (view, why) != (inbox.YOURS, "ready"):
-            return "Foreman: %s is not one that waits for your decision (%s), so there is nothing to put off." % (name, _WHY.get(why, why))
+            return "Foreman: %s is not one that waits for your decision (%s), so there is nothing to put off." % (name, inbox.say(item, why))
         github = item["github"]
         item["later"] = {"head": at, "base": github["base"] if isinstance(github.get("base"), str) else "", "at": now}
         return ("Foreman: not now. %s no longer counts among what waits for you; it is back on the list when the pull request "
                 "changes, or with `/foreman later %d --undo`. Nothing was done to the pull request." % (name, number))
     return pipeline._mutate(apply) or "Foreman: it could not be saved, so nothing was changed."
+
+
+TRIALS_USAGE = "Usage: /foreman trials [on|off] [--repo <owner/name or path>]. Nothing was changed."
+
+
+def trials_target(args: str, keys: tuple = (), platform: Optional[str] = None) -> tuple:
+    """(name, folder, None) of the repository ``trials`` is about, or (None, None, why not). One with changes here counts by
+    its name or its folder, though that folder is not there any more."""
+    from . import pipeline
+    _words, named, _problem = _board.take_repo_option(args or "")
+    card = next((i for i in pipeline.snapshot()["items"] if named and named in (i.get("root"), i.get("repo"))), None)
+    if card is not None:
+        return card["repo"], card["root"], None
+    _words, root, problem = _board.root_for(args, keys, platform)
+    return (None, None, problem) if problem else (review.slug_of(Repo(root, budget=5)), root, None)
+
+
+def _named(slug: str, root: str) -> str:
+    return _one(os.path.basename(root) if slug.startswith("local/") else slug, 120)
+
+
+def cmd_trials(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
+    """A repository for trying things: what waits there is told apart and is in no number. The gate is the same there."""
+    from . import inbox, pipeline
+    words, _repo, _problem = _board.take_repo_option(args or "")
+    if not words and _repo is None and _problem is None:
+        names = [_one(n, 120) for n in pipeline.trials()]
+        return "\n".join(["Foreman: repositories for trials (their changes are apart and count nowhere):"] + ["  " + n for n in names]
+                         if names else ["Foreman: no repository is marked as for trials. `/foreman trials on` marks this one."])
+    if len(words) != 1 or words[0].lower() not in ("on", "off"):
+        return _problem or TRIALS_USAGE
+    slug, root, problem = trials_target(args, keys, platform)
+    if problem:
+        return problem
+    on, name = words[0].lower() == "on", _named(slug, root)
+    changed = pipeline.set_trials(slug, root, on)
+    if changed is None:
+        return "Foreman: it could not be saved, so nothing was changed."
+    if not changed:
+        return "Foreman: %s was %s for trials." % (name, "already" if on else "not")
+    if on:
+        return ("Foreman: %s is for trials now. Its changes and exceptions are listed apart, under Trials, and count nowhere. The "
+                "gate blocks there as everywhere." % name)
+    return "Foreman: %s is like any other repository again: what waits for you there counts." % name
+
+
+def cmd_unfollow(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
+    """The person leaves a repository that GitHub does not find: deleted, renamed before Foreman saw it, or out of their reach."""
+    from . import pipeline
+    words = args.split()
+    if len(words) != 1:
+        return "Usage: /foreman unfollow <owner/name>. Nothing was changed."
+    name, done = _one(words[0], 120), pipeline.stop_following(words[0])
+    if done is None:
+        return "Foreman: it could not be saved, so nothing was changed."
+    if isinstance(done, str):
+        return "Foreman: %s. Nothing was changed." % done
+    return ("Foreman: you stopped following %s. %s It is followed again when an agent works there; the gate does not change."
+            % (name, "Its %d change%s went to the history." % (done, "" if done == 1 else "s") if done else "It had no change under way."))
 
 
 def cmd_help(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
@@ -429,6 +558,8 @@ SUBCOMMANDS: dict = {
     "status": (cmd_status, "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)"),
     "allow": (cmd_allow, "[[--deny] <id>]  list findings the agent marked, allow one, or say no to it (you only)"),
     "later": (cmd_later, "<pr> [--undo]  not now: it stops counting as waiting for you until it changes (you only)"),
+    "trials": (cmd_trials, "[on|off] [--repo r]  a repository for trying things: apart, and in no number (you only)"),
+    "unfollow": (cmd_unfollow, "<owner/name>  stop following a repository GitHub does not find (you only)"),
     **review.SUBCOMMANDS,
     "help": (cmd_help, "this help"),
 }

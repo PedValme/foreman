@@ -64,7 +64,9 @@ SHOTS = [
     ("13-first-use-light", "s=1&theme=light&w=380", 1000, 700),
     ("15-nothing-waits-light", "s=12&step=0&theme=light&w=380", 1000, 500),
     ("15-not-known-dark", "s=12&step=1&theme=dark&w=380", 1000, 900),
-    ("12-menu-light", "s=11&theme=light&w=380&click=Another", 1000, 700),
+    ("12-menu-light", "s=11&theme=light&w=380&click=Repository|Another", 1000, 700),
+    ("16-lists-light", "s=4&theme=light&w=380&click=Blocked|In%20progress|History", 1000, 1200),
+    ("16-lists-dark", "s=4&theme=dark&w=380&click=Blocked|In%20progress|History", 1000, 1200),
     # Mid-animation: the snapshot changes at 1.5 s and the shot is taken about 0.3 s later.
     ("06-motion-bounce-midway-light", "s=3&step=1&go=2&delay=1500&theme=light&w=400", 1000, 700, 1850),
     ("06-motion-to-owner-midway-dark", "s=3&step=3&go=4&delay=1500&theme=dark&w=400", 1000, 700, 1800),

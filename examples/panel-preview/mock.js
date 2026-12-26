@@ -46,27 +46,31 @@
 
   function snap(items, problem, more) {
     more = more || {}
-    var counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0 }
+    var counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0, trials: 0 }
+    var SAID = { merged: 'merged by you, from Foreman', rejected: 'closed on GitHub, not merged', gate: 'blocked by the gate', review: 'blocked by the review', branch: 'no pull request yet',
+      ready: 'ready for your decision', not_inspected: 'its present commit was not inspected' }
     var unread = 0
     items.forEach(function (i) {
       var at = place(i)
       i.view = at[0]; i.why = at[1]; i.later = at[1] === 'ready' && (more.later || []).indexOf(i.target.number) >= 0
       if (i.target.kind === 'pr' && !i.ci) i.ci = 'CI passing'
-      counts[i.later ? 'later' : i.view] += 1
+      i.trials = (more.trials || []).indexOf(i.repo) >= 0
+      i.said = SAID[i.why]; i.at = i.updated
+      counts[i.trials ? 'trials' : i.later ? 'later' : i.view] += 1
       if (i.why === 'not_inspected') unread += 1
     })
     var asks = more.asks || []
     var unchecked = more.unchecked || []
     var total = counts.yours + asks.length + (more.choices || 0)
     var sure = !problem && !unread && !unchecked.length
-    var said = total ? total + (total === 1 ? ' thing needs' : ' things need') + ' your decision' : 'Nothing needs you' + (sure ? '' : ' as far as Foreman knows')
+    var said = total ? total + (total === 1 ? ' thing needs' : ' things need') + ' your decision' : 'Nothing needs your decision' + (sure ? '' : ' as far as Foreman knows')
     if (problem && problem !== 'missing') said = 'Foreman cannot read its own state (' + problem + '): it does not know what waits for you'
     else if (sure) said += ' \u00b7 checked just now'
     else {
       if (unread) said += ' \u00b7 ' + unread + ' open pull request' + (unread === 1 ? '' : 's') + ' not inspected'
       if (unchecked.length) said += ' \u00b7 ' + unchecked.length + (unchecked.length === 1 ? ' repository' : ' repositories') + ' not checked on GitHub'
     }
-    var out = { version: 1, items: items, problem: problem || null, inbox: { total: total, sentence: said, counts: counts, asks: asks.length, not_inspected: unread,
+    var out = { version: 1, items: items, problem: problem || null, inbox: { total: total, sentence: said, headline: said.split(' \u00b7 ')[0], detail: said.split(' \u00b7 ').slice(1).join(' \u00b7 '), counts: counts, asks: asks.length, not_inspected: unread,
       checked_age: sure ? 20 : null, unchecked: unchecked, certain: sure, problem: problem && problem !== 'missing' ? problem : null } }
     if (asks.length) out.asks = asks
     return out
@@ -237,7 +241,7 @@
     if (asked.what === 'waiting') return { what: 'waiting', problem: null, age: 0, more: 0, changes: [], allows: [
       { id: 'bf281514', rule: 'test-skipped', label: 'test skipped or isolated', file: 'tests/test_sync.py', line: 41, message: '', marked_line: '@skip("needs a live gateway")  # foreman:' + 'allow',
         covers: 'It covers that marked line above that same test only: the line changed, or copied above another test, is checked again.', repository: 'app', slug: 'acme/app', path: '/home/dev/app', age: 360, current: true }] }
-    if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, read_at: now,
+    if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, trials: false, read_at: now,
       branch: { name: 'feat/tz', base: 'origin/main', commits: 3, uncommitted: 1, verdict: 'CLEAN', reasons: [], more: 0, problem: null },
       prs: [{ number: 12, title: 'Store every schedule in UTC', branch: 'feat/tz', url: 'https://github.com/acme/app/pull/12', draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#8'], line: { stage: 'ready', text: '', stale: false } },
         { number: 9, title: 'Clean up the checkout', branch: 'chore/checkout', url: 'https://github.com/acme/app/pull/9', draft: false, mergeable: 'MERGEABLE', ci: 'CI failing (1 of 3)', closes: [], line: { stage: 'gate', text: '', stale: false, stages: [station('gate', 'fail', '2 blockers', 3)] } },

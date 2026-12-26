@@ -1593,6 +1593,7 @@ class Outcome:
     lasting: bool = False
     # what was read of a whole change, from where it leaves its base to the commit it publishes (``_whole_change``)
     whole: list = field(default_factory=list)
+    here: bool = False  # what was read is this folder's own tree and index, on the branch checked out (a commit)
 
 
 _MAX_MESSAGE_BYTES = 64 * 1024
@@ -2503,9 +2504,11 @@ def _once() -> str:
     return "once " + os.urandom(8).hex()
 
 
-def split_marked(findings: Iterable, repo: str = "") -> tuple:
+def split_marked(findings: Iterable, repo: str = "", here: bool = False) -> tuple:
     """(blocking findings, marked ones still waiting for a person). Marked findings the user already allowed are
-    dropped, the ones they did not allow block; the others are recorded as pending."""
+    dropped, the ones they did not allow block; the others are recorded as pending. ``here``: they are in ``repo``'s working
+    tree, so a later read of its branch knows when they are gone. Not those of a message nobody committed yet, of a push (it may be
+    of another branch) or of an edit that was refused: no read of the branch would find them."""
     blocking, waiting = [], []
     for f in grants.with_denials(_dedupe(findings), repo):
         if not f.allowed:
@@ -2514,14 +2517,16 @@ def split_marked(findings: Iterable, repo: str = "") -> tuple:
             waiting.append(f)
     if waiting:
         try:
-            grants.record_pending(waiting, repo)
+            in_tree = [f for f in waiting if here and f.file != "commit message"]
+            grants.record_pending(in_tree, repo)
+            grants.record_pending([f for f in waiting if f not in in_tree], repo, "")
         except Exception:
             logger.warning("foreman: cannot record pending findings", exc_info=True)
     return blocking, waiting
 
 
 def directive(what: str, outcome: Outcome) -> Optional[dict]:
-    blocking, waiting = split_marked(outcome.findings, outcome.repos[0] if outcome.repos else "")
+    blocking, waiting = split_marked(outcome.findings, outcome.repos[0] if outcome.repos else "", outcome.here)
     if outcome.reasons or blocking or waiting:
         parts = ["Foreman blocked %s." % what] + outcome.reasons
         if blocking or waiting:
@@ -2918,7 +2923,7 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.repos += o.repos
         total.whole += o.whole
         total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
-    total.lasting = not passing
+    total.lasting, total.here = not passing, all(a.kind == "commit" for a in actions)
     if not (total.errors and total.lasting):
         # The message is shown cleaned (one line per quoted value), so two commands that differ only in what the
         # cleaning folds (a line break, a zero-width character, where one argument ends) could share it: an
@@ -3407,7 +3412,7 @@ def _scan_changed(changed_paths: list, deadline: float, session_id: str = "", un
             unread[root] = GitError(repo.timed_out)
         elif report.errors:
             unread[root] = report.errors[0]
-        denied, marked = split_marked(report.allowed, root)
+        denied, marked = split_marked(report.allowed, root, here=True)
         blockers += [(root, f) for f in report.blockers + denied]
         if marked:
             waiting[root] = marked

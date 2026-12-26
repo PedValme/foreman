@@ -300,6 +300,17 @@ class PersonCommands(CodexCase):
         self.assertIn("Foreman board: repo", self.prompt("foreman")["reason"])  # alone, the board, as in Hermes
         self.assertIn("Foreman: CLEAN", self.prompt("  /foreman status")["reason"])
 
+    def test_status_says_what_waits_first(self):  # nothing in Codex can draw the panel
+        self.assertRegex(out := self.prompt("foreman status")["reason"], r"\ANothing needs your decision")
+        self.assertLess(out.index("Nothing needs"), out.index("Foreman: CLEAN"))
+
+    def test_what_changes_the_persons_list_needs_the_dialog(self):
+        for command in ("trials on", "trials off --repo a/b", "unfollow acme/gone"):
+            self.assertIn("needs your confirmation in a dialog", self.prompt("foreman " + command)["reason"], command)
+        self.assertIn("no repository is marked", self.prompt("foreman trials")["reason"])
+        for words in ("foreman trials are slow", "foreman unfollow", "foreman unfollow ../x", "foreman trials on please"):
+            self.assertFalse(self.prompt(words), words)  # for the model
+
     def test_help_names_the_commands_as_typed_in_codex(self):
         reason = self.prompt("foreman help")["reason"]
         self.assertIn("In Codex:", reason)

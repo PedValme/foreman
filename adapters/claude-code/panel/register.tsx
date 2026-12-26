@@ -11,14 +11,25 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import { CHECK, CHECK_MS, checkAnswer } from '../../shared/check'
-import type { Change, Job, Question, Reason, Rejection, Repository, Said, Screen, Station } from '../types'
-import type { Inbox as Waiting, Row } from './inbox'
+import type { Allow, Change, Job, Question, Reason, Rejection, Repository, Said, Screen, Station } from '../types'
+import type { Inbox as Waiting, Listed, Row } from './inbox'
 
 const PANE = 'foreman'
 const HOME: Screen = { at: 'home' }
 const VIEW_MS = 90_000 // a verdict has 60 seconds, and gh its own time
 const ACT_MS = 600_000 // the most Claude Code gives a program: a review (seven minutes) and gh
 const SHOWN = 6
+const LISTED = 20 // of a list the person unfolded
+const TOLD = 3 // repositories GitHub did not answer for
+
+/** What is not the person's turn, one folded line each. */
+const FOLDS = [
+  { id: 'later', title: 'Put off', note: '' },
+  { id: 'blocked', title: 'Blocked', note: ' · the agent’s turn' },
+  { id: 'moving', title: 'In progress', note: '' },
+  { id: 'history', title: 'History', note: '' },
+  { id: 'trials', title: 'Trials', note: ' · not counted' },
+] as const
 
 const screen = atom({ plugin: 'foreman', key: 'screen' } as const, HOME, { shape: 'screen-1' })
 const waiting = atom({ plugin: 'foreman', key: 'waiting' } as const, null, { shape: 'waiting-1' })
@@ -33,6 +44,7 @@ const note = atom({ plugin: 'foreman', key: 'note' } as const, '')
 const isClosing = atom({ plugin: 'foreman', key: 'isClosing' } as const, false)
 const isOpen = atom({ plugin: 'foreman', key: 'isOpen' } as const, false)
 const tick = atom({ plugin: 'foreman', key: 'tick' } as const, 0)
+const unfolded = atom({ plugin: 'foreman', key: 'unfolded' } as const, '')
 const reviewer = atom({ plugin: 'foreman', key: 'reviewer' } as const, '')
 
 type Answer = { reply?: string; refused?: string; problem?: string | null; question?: Question; error?: string }
@@ -221,6 +233,9 @@ async function setReviewer($: EngineInterface, args: string) {
   }
 }
 
+const age = (s: number | null) =>
+  s === null ? '' : s < 60 ? ' · just now' : s < 3600 ? ` · ${Math.floor(s / 60)} min ago` : s < 86400 ? ` · ${Math.floor(s / 3600)} h ago` : ` · ${Math.floor(s / 86400)} d ago`
+
 const MARK: Record<string, [string, string]> = {
   pass: ['✓', 'success'],
   notes: ['✓', 'success'],
@@ -249,7 +264,7 @@ export const register: Register = (hook, options) => {
     await $.command.register({
       name: 'foreman',
       description: 'Foreman: the panel, and what waits for you',
-      argumentHint: '[status|verdict|review|merge|reject|allow|later|pipeline|use|help]',
+      argumentHint: '[status|verdict|review|merge|reject|allow|later|trials|pipeline|use|help]',
       immediate: true,
     })
     try {
@@ -614,12 +629,101 @@ export const register: Register = (hook, options) => {
     const facts = (c: Row) => (
       <Text color={c.ci && /fail/i.test(c.ci) ? 'warning' : undefined}>{[c.why, c.ci, c.head?.slice(0, 8)].filter(Boolean).join(' · ')}</Text>
     )
-    const mine = new Set([...(w?.changes ?? []), ...later].map(c => `${c.path}#${c.number}`))
+    const open = (await read($, unfolded)).split(' ')
+    const isUnfolded = (id: string) => open.includes(id)
+    const fold = (id: string, title: string, n: number, note = '') => (
+      <Button
+        key={`fold:${id}`}
+        plain
+        label={`${isUnfolded(id) ? '▾' : '▸'} ${title} ${n}${note}`}
+        onPress={() => update($, unfolded, all => (all.split(' ').includes(id) ? all.split(' ').filter(x => x !== id) : [...all.split(' '), id]).filter(Boolean).join(' '))}
+      />
+    )
+    const forTrials = (path: string, name: string, isOn: boolean) =>
+      isBusy || path === '' ? null : (
+        <Button
+          key={`trials:${path}`}
+          label={isOn ? 'not for trials' : 'for trials'}
+          onPress={() => act($, `${isOn ? 'Not for trials' : 'For trials'}: ${name}`, { action: 'trials', on: !isOn, repo: path })}
+        />
+      )
+    const listed = (c: Listed, of: string) => (
+      <Box flexDirection="column" paddingLeft={2}>
+        <Button
+          key={`row:${of}:${c.slug}#${c.number ?? c.branch}`}
+          plain
+          label={`${c.repository} ${c.number === null ? c.branch : `#${c.number}`}${c.title && c.title !== c.branch ? ` ${c.title}` : ''}`}
+          onPress={() => openChange($, { repo: c.path || c.slug, ...(c.number === null ? { branch: c.branch } : { number: c.number }) })}
+        />
+        <Text dimColor>
+          {c.said}
+          {age(c.age)}
+        </Text>
+      </Box>
+    )
+    const exception = (a: Allow) => (
+      <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={1}>
+        <Text bold color="warning">
+          An exception the agent asked for
+        </Text>
+        <Text>
+          {a.current ? '' : `${a.repository} · `}
+          {place(a.file, a.line)} <Text dimColor>{a.label}</Text>
+        </Text>
+        {a.marked_line !== null && <Text dimColor>{a.marked_line.trim()}</Text>}
+        {a.covers !== null && <Text dimColor>{a.covers}</Text>}
+        {!isBusy && (
+          <Box gap={2} flexWrap="wrap">
+            <Button
+              key={`allow:${a.path}#${a.id}`}
+              label="allow for 24 h"
+              onPress={() => act($, `Allow ${a.id}`, { action: 'allow', id: a.id, path: a.path })}
+            />
+            <Button key={`deny:${a.path}#${a.id}`} label="do not allow" onPress={() => act($, `Not allow ${a.id}`, { action: 'deny', id: a.id, path: a.path })} />
+          </Box>
+        )}
+      </Box>
+    )
+    const lists = FOLDS.flatMap(f => {
+      const list = f.id === 'later' ? undefined : w?.lists?.[f.id]
+      const drawn =
+        f.id === 'later'
+          ? later.map(c => (
+              <Box flexDirection="column" paddingLeft={2}>
+                <Text>{c.repository} #{c.number} {c.title}</Text>
+                {facts(c)}
+                {timeButton(c, true)}
+              </Box>
+            ))
+          : [...(list?.allows ?? []).map(exception), ...(list?.rows ?? []).map(c => listed(c, f.id))]
+      const total = Math.max(w?.inbox?.counts?.[f.id] ?? 0, drawn.length)
+      if (total === 0) return []
+      const left = total - Math.min(LISTED, drawn.length)
+      return [
+        fold(f.id, f.title, total, f.note),
+        ...(isUnfolded(f.id) ? [...drawn.slice(0, LISTED), left > 0 ? <Text dimColor>  and {left} more</Text> : null] : []),
+      ]
+    })
+    // One GitHub does not find comes first: only the person knows whether it was deleted.
+    const unanswered = (w?.inbox?.unchecked ?? [])
+      .filter(u => u.missing || u.why !== 'not asked yet')
+      .sort((a, b) => Number(b.missing === true) - Number(a.missing === true))
+    const headline = failed.waiting || w?.problem ? undefined : w?.inbox?.headline
+    const isSure = w?.inbox?.certain !== false
+    const rows = Object.values(w?.lists ?? {}).flatMap(l => l?.rows ?? [])
+    const mine = new Set([...(w?.changes ?? []), ...later, ...rows].map(c => `${c.path}#${c.number}`))
     const others = (repo?.prs ?? []).filter(p => !mine.has(`${repo?.path}#${p.number}`))
     return page(
       <Box flexDirection="column">
-        {w === null || failed.waiting ? unread('waiting', 'Reading…') : <Text bold>{w.problem || w.sentence || w.inbox?.sentence || w.inbox?.problem || (count(w) ? `${count(w)} waiting for you` : 'Nothing waits for you.')}</Text>}
         {heading('Foreman', true)}
+        {w === null || failed.waiting ? unread('waiting', 'Reading…') : headline !== undefined ? (
+          <Box flexDirection="column">
+            <Text bold color={!isSure ? 'warning' : count(w) === 0 ? 'success' : undefined}>
+              {headline}
+            </Text>
+            {w.inbox?.detail ? <Text dimColor>{w.inbox.detail}</Text> : null}
+          </Box>
+        ) : <Text bold>{w.problem || w.sentence || w.inbox?.sentence || w.inbox?.problem || (count(w) ? `${count(w)} waiting for you` : 'Nothing waits for you.')}</Text>}
       </Box>,
       repo === null || repo.problem !== null ? (
         repo?.problem ? <Text dimColor>{repo.problem}</Text> : unread('repository', 'Reading the repository…')
@@ -633,10 +737,11 @@ export const register: Register = (hook, options) => {
           </Text>
           <Box gap={2} flexWrap="wrap">
             <Button key="branch" label="this branch" onPress={() => openChange($, { repo: repo.path })} />
+            {forTrials(repo.path, repo.name, repo.trials === true)}
           </Box>
         </Box>
       ),
-      section('WAITING FOR YOU', w === null ? undefined : count(w)),
+      headline !== undefined ? null : section('WAITING FOR YOU', w === null ? undefined : count(w)),
       ...(w?.changes ?? []).slice(0, SHOWN).map((c, i) => (
         <Box flexDirection="column" borderStyle="round" borderColor={i === 0 ? 'suggestion' : 'promptBorder'} paddingX={1}>
           <Text>
@@ -674,47 +779,32 @@ export const register: Register = (hook, options) => {
           </Box>
         </Box>
       )),
-      ...(w?.allows ?? []).slice(0, SHOWN).map(a => (
-        <Box flexDirection="column" borderStyle="round" borderColor="promptBorder" paddingX={1}>
-          <Text bold color="warning">
-            An exception the agent asked for
-          </Text>
-          <Text>
-            {a.current ? '' : `${a.repository} · `}
-            {place(a.file, a.line)} <Text dimColor>{a.label}</Text>
-          </Text>
-          {a.marked_line !== null && <Text dimColor>{a.marked_line.trim()}</Text>}
-          {a.covers !== null && <Text dimColor>{a.covers}</Text>}
-          {!isBusy && (
-            <Box gap={2} flexWrap="wrap">
-              <Button
-                key={`allow:${a.path}#${a.id}`}
-                label="allow for 24 h"
-                onPress={() => act($, `Allow ${a.id}`, { action: 'allow', id: a.id, path: a.path })}
-              />
-              <Button key={`deny:${a.path}#${a.id}`} label="do not allow" onPress={() => act($, `Not allow ${a.id}`, { action: 'deny', id: a.id, path: a.path })} />
-            </Box>
-          )}
-        </Box>
-      )),
+      ...(w?.allows ?? []).slice(0, SHOWN).map(exception),
       count(w) > shown ? <Text dimColor>and {count(w) - shown} more</Text> : null,
-      later.length ? section('PUT OFF') : null,
-      ...later.slice(0, SHOWN).map(c => (
+      ...unanswered.slice(0, TOLD).map(u => (
         <Box flexDirection="column">
-          <Text>{c.repository} #{c.number} {c.title}</Text>
-          {facts(c)}
-          {timeButton(c, true)}
+          <Text>
+            <Text bold>{u.repo}</Text> <Text color="warning">{u.missing ? 'not found' : 'not checked'}</Text>
+          </Text>
+          <Text dimColor>
+            {u.why}
+            {u.missing ? ': deleted, or out of this login’s reach. Left, its changes go to the history, and it is followed again when an agent works there.' : ''}
+          </Text>
+          {u.missing && !isBusy ? (
+            <Button key={`unfollow:${u.repo}`} label="stop following" onPress={() => act($, `Stop following ${u.repo}`, { action: 'unfollow', repo: u.repo })} />
+          ) : null}
         </Box>
       )),
-      later.length > SHOWN ? <Text dimColor>and {later.length - SHOWN} more put off</Text> : null,
-      others.length === 0 ? null : section('OTHER PULL REQUESTS', others.length),
-      ...others.slice(0, SHOWN).map(p => (
-        <Box flexDirection="column">
+      unanswered.length > TOLD ? <Text dimColor>and {unanswered.length - TOLD} more repositories not checked</Text> : null,
+      ...lists,
+      others.length === 0 ? null : fold('others', 'Other pull requests here', others.length),
+      ...(isUnfolded('others') ? others.slice(0, LISTED) : []).map(p => (
+        <Box flexDirection="column" paddingLeft={2}>
           <Button key={`pr-${p.number}`} plain label={`#${p.number} ${p.title}`} onPress={() => openChange($, { repo: repo?.path ?? '', number: p.number })} />
           {stations(p.line?.stages, p.line?.stale === true)}
         </Box>
       )),
-      more(others.length),
+      isUnfolded('others') && others.length > LISTED ? <Text dimColor>  and {others.length - LISTED} more</Text> : null,
       repo?.github ? <Text dimColor>GitHub: {repo.github}</Text> : null,
     )
   })

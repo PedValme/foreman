@@ -280,9 +280,9 @@ class NotAnswered(LookCase):
         self.hub.fail = (1, "", "no network")
         self.assertEqual(self.unchanged("no network")["at"], at)
 
-    def test_a_renamed_repository_is_not_this_one(self):
+    def test_a_name_that_cannot_be_a_repositorys_is_not_this_one(self):
         def renamed(name, said):
-            said["data"]["repository"]["nameWithOwner"] = "acme/store"
+            said["data"]["repository"]["nameWithOwner"] = "acme/store/../x"
             return 0, said, ""
         self.hub.repos[SHOP], self.hub.edit = [pull(1, state="CLOSED")], renamed
         self.unchanged("acme/store")
@@ -339,11 +339,11 @@ class NoCardYet(LookCase):
     def test_a_request_that_failed_is_said(self):
         self.hub.fail = (4, "", "run: gh auth login")
         self.look()
-        self.assertEqual(self.sentence(), "Nothing needs you as far as Foreman knows · 1 repository not checked on GitHub")
+        self.assertEqual(self.sentence(), "Nothing needs your decision as far as Foreman knows · 1 repository not checked on GitHub")
         self.hub.fail = None
         self.later(3600)
         self.look()
-        self.assertEqual(self.sentence(), "Nothing needs you")
+        self.assertEqual(self.sentence(), "Nothing needs your decision · checked just now")
 
     def test_what_did_not_fit_in_a_look_is_said(self):
         other = os.path.join(self.tmp, "demo")
@@ -362,7 +362,7 @@ class NoCardYet(LookCase):
         self.git("remote", "set-url", "origin", "https://gitlab.com/acme/shop.git")
         self.hub.fail = (4, "", "run: gh auth login --hostname gitlab.com")
         self.look()
-        self.assertEqual(self.sentence(), "Nothing needs you")
+        self.assertEqual(self.sentence(), "Nothing needs your decision")
         self.look()
         self.assertEqual(len(self.hub.calls), 1)
 
@@ -374,7 +374,7 @@ class NoCardYet(LookCase):
         self.assertFalse(self.box()["certain"])  # another view may still have it
         self.later(reconcile.FORGET_SECONDS + 1)
         self.look()
-        self.assertEqual((self.repos(), self.sentence()), ({}, "Nothing needs you"))
+        self.assertEqual((self.repos(), self.sentence()), ({}, "Nothing needs your decision"))
 
     def test_and_not_while_a_folder_does_not_answer(self):
         self.hub.fail = (1, "", "no network")
@@ -604,7 +604,7 @@ class WithoutItsFolder(LookCase):
         self.later()
         self.look()
         self.assertEqual({self.view(i) for i in self.cards()}, {("history", "merged"), ("history", "closed")})
-        self.assertEqual(inbox.sentence(self.box(), self.now), "Nothing needs you")
+        self.assertEqual(inbox.sentence(self.box(), self.now), "Nothing needs your decision · checked just now")
 
     def test_the_host_is_the_one_any_of_its_cards_names(self):
         target = {"kind": "pr", "number": 9, "branch": "z", "title": "", "url": "https://ghe.acme.test/acme/demo/pull/9"}

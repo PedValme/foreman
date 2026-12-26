@@ -165,11 +165,50 @@ test('the inbox shows the full total and keeps both decisions on the displayed c
   expect(await ui.find({ type: 'Text', text: /19 things need your decision/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /ready · CI failing/ })).toBeDefined()
   expect(await ui.find({ key: 'merge:/r#6' })).toBeDefined()
+  expect(await ui.find({ key: 'now:/r#7' })).toBe(undefined)
+  await ui.press({ key: 'fold:later' })
   for (const [action, number] of [['later', 6], ['now', 7]] as const) {
     await ui.press({ key: `${action}:/r#${number}` })
     await settle()
     expect(sent.find(r => r.action === action)).toEqual({ cwd: '/r', session: 's1', attended: true, event: 'act', action, number, repo: '/r', head })
   }
+  await ui.unmount()
+})
+
+const LISTED = { branch: 'x', title: 'T', repository: 'web', slug: 'acme/web', path: '/w', current: false, age: 7200, view: 'x' }
+
+test('what is not the person’s turn is one folded line each, and says why once unfolded', async ($, on) => {
+  const { sent, settle } = engine(on, undefined, r => r.what === 'waiting' ? {
+    ...WAITING, changes: [], allows: [], total: 0,
+    inbox: { total: 0, sentence: 'x', headline: 'Nothing needs your decision', detail: 'checked 2 min ago', certain: false, counts: { blocked: 1, moving: 0, history: 200, later: 0, trials: 2 },
+      unchecked: [{ repo: 'acme/slow', why: 'timeout', missing: false }, { repo: 'acme/gone', why: 'no such repository', missing: true }, { repo: 'acme/new', why: 'not asked yet', missing: false }] },
+    lists: { blocked: { rows: [{ ...LISTED, number: 9, said: 'conflicts with main' }], more: 0 }, moving: { rows: [], more: 0 },
+      history: { rows: Array.from({ length: 50 }, (_, i) => ({ ...LISTED, number: 100 + i, said: 'merged on GitHub' })), more: 150 },
+      trials: { rows: [{ ...LISTED, number: 3, path: '/t', said: 'a draft' }], more: 0, allows: [WAITING.allows[0]] } },
+  } : r.what === 'repository' ? { ...REPOSITORY, trials: false } : undefined)
+  await $.command.run({ ...TYPED, args: '' })
+  await settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Nothing needs your decision/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /checked 2 min ago/ })).toBeDefined()
+  expect(await ui.find({ key: 'fold:moving' })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /conflicts with main/ })).toBe(undefined)
+  for (const id of ['blocked', 'history', 'trials']) await ui.press({ key: `fold:${id}` })
+  expect(await ui.find({ type: 'Text', text: /conflicts with main · 2 h ago/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /and 180 more/ })).toBeDefined()
+  expect(await ui.find({ key: 'allow:/o#3f2a3f2a' })).toBeDefined()
+  await ui.press({ key: 'fold:history' })
+  expect(await ui.find({ type: 'Text', text: /and 180 more/ })).toBe(undefined)
+  expect(await ui.find({ type: 'Text', text: /acme.new/ })).toBe(undefined)
+  expect(await ui.find({ key: 'unfollow:acme/slow' })).toBe(undefined)
+  await ui.press({ key: 'unfollow:acme/gone' })
+  await settle()
+  await ui.press({ key: 'trials:/r' })
+  await settle()
+  expect(sent.filter(r => r.event === 'act').map(r => [r.action, r.repo, (r as { on?: boolean }).on, r.attended])).toEqual([['unfollow', 'acme/gone', undefined, true], ['trials', '/r', true, true]])
+  await ui.press({ key: 'row:blocked:acme/web#9' })
+  await settle()
+  expect(sent.find(r => r.what === 'change')?.number).toBe(9)
   await ui.unmount()
 })
 

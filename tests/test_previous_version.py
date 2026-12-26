@@ -97,6 +97,12 @@ class WithTheVersionBefore(PipelineCase):
         self.tick(pipeline.QUESTION_SECONDS)
         self.assertEqual(self.item()["stage"], "ready")  # the question it carried along ended all the same
 
+    def test_it_forgets_what_the_person_said_of_a_repository_and_nothing_else(self):
+        self.ready()
+        self.assertTrue(pipeline.set_trials("acme/widgets", self.root, True))
+        self.before(("record_event", self.pr(), ["from before"]))
+        self.assertEqual((pipeline.trials(), self.place()), ([], ("yours", "ready")))  # it counts again: never hidden by mistake
+
     def test_another_commit_it_saw_is_not_ready(self):
         self.ready()
         self.before(("record_gate", self.pr(B), ["pass", "CLEAN", "gate"]),

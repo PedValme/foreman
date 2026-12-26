@@ -862,7 +862,7 @@ def _local_has_github(root: str) -> Optional[str]:
 
 # ─── Verdicts ────────────────────────────────────────────────────────────────
 
-def _split(findings: list, repo_root: str, record: bool = True) -> tuple:
+def _split(findings: list, repo_root: str, record: bool = True, branch: str = "") -> tuple:
     """(blockers, marked and waiting for a person, allowed by the person) as dicts; waiting ones are recorded, unless
     ``record`` is False (what the pane reads writes nothing)."""
     findings = grants.with_denials(gate._dedupe(findings), repo_root)
@@ -871,7 +871,7 @@ def _split(findings: list, repo_root: str, record: bool = True) -> tuple:
     granted = [f for f in findings if f.allowed and grants.is_granted(f.fingerprint, repo_root)]
     if marked and record:
         try:
-            grants.record_pending(marked, repo_root)
+            grants.record_pending(marked, repo_root, branch)
         except Exception:
             logger.warning("foreman: cannot record pending findings", exc_info=True)
     return ([f.to_dict() for f in blockers], [f.to_dict() for f in marked], [f.to_dict() for f in granted])
@@ -1057,7 +1057,7 @@ def branch_verdict(root: str, branch: str, keys: tuple = (), record: bool = True
     count = repo.try_git("rev-list", "--count", "%s..%s" % (base, rev))
     v.update(base=label, commits_ahead=int(count) if count and count.isdigit() else None, check=report.check,
              head_oid=repo.try_git("rev-parse", "--verify", "-q", rev + "^{commit}") or "")
-    v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record)
+    v["blockers"], v["marked"], v["allowed_by_user"] = _split(report.findings, root, record, branch)
     v["errors"] = list(dict.fromkeys(report.errors))
     v["sarif_notes"] = [n.to_dict() for n in report.notes]
     v["verdict"] = verdict_of(v["blockers"], v["errors"], v["marked"])
@@ -2359,9 +2359,14 @@ def _nothing_there(slug: str) -> str:
 
 
 def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
-    """``/foreman pipeline [<pr>|<branch>|all]``: one change's stages and its last events; without an argument, what
-    waits for the person, the current branch's change and the others under way; ``all`` lists the finished ones too."""
+    """``/foreman pipeline [<pr>|<branch>|all|<view>]``: one change's stages and its last events; without an argument, what
+    waits for the person, the current branch's change and the others under way; ``all`` lists the finished ones too, and a view (``commands.LISTS``) is
+    listed whole, of every repository."""
     from . import commands, pipeline, reconcile, review
+    if args.strip().lower() in commands.LISTS:
+        root, _how_ = resolve(keys, platform)
+        reconcile.look([root] if root else [])
+        return commands.listed(args.strip().lower())
     words, root, problem = root_for(args, keys, platform)
     if problem:
         return problem
@@ -2371,8 +2376,8 @@ def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = Non
     if arg in ("", "all"):
         reconcile.look([root])
         current = next((i for i in pipeline.items_for(slug, root) if not arg and i["target"].get("branch") == repo.branch()), None)
-        first, flow = commands.inbox_lines(slug, root, limit=20, finished=bool(arg), without=current and current["id"])
-        return "\n".join([first] + ([pipeline.format_item(current, WIDTH)] if current else [])
+        first, flow = commands.inbox_lines(slug, root, limit=20, finished=bool(arg), without=current and current["id"], waiting=bool(arg))
+        return "\n".join([first] + (commands.decision_lines() if not arg else []) + ([pipeline.format_item(current, WIDTH)] if current else [])
                          + (flow or ([] if current else [_nothing_there(slug)])))
     items = pipeline.items_for(slug, root)
     number = _pr_number(arg) if arg else None
@@ -2388,7 +2393,7 @@ def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = Non
 
 SUBCOMMANDS: dict = {
     "board": (cmd_board, "branch, open PRs, issues they close (the default)"),
-    "pipeline": (cmd_pipeline, "[pr|branch|all] [--repo r]  the changes under way, or one's stages: gate, review, owner, merge"),
+    "pipeline": (cmd_pipeline, "[pr|branch|all|blocked|moving|history|trials] [--repo r]  the changes under way, a list, or one's stages: gate, review, owner, merge"),
     "use": (cmd_use, "[path|n]  pin the repository for this session"),
     "prs": (cmd_prs, "open PRs: head, CI, the issues each one closes"),
     "issues": (cmd_issues, "open issues and the PR that closes each"),

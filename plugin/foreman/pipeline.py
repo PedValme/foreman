@@ -21,7 +21,9 @@ panel::
       "bounces": 1, "max_bounces": 3, "updated": "<ISO UTC>",
       "events": [{"at": "...", "text": "..."}]}]}            # newest last, at most 50
 
-An item may also carry what ``inbox.py`` documents (``github``, ``evidence``, ``later``, ``stuck``, ``gone``) and::
+Beside ``items``, ``follow`` is what the person said of whole repositories (``inbox.py``): of trials, or not followed any more.
+
+An item may also carry what ``inbox.py`` documents (``github``, ``evidence``, ``later``, ``stuck``, ``gone``, ``left``) and::
 
       "question": {"until": <epoch>, "pid": 123 | null, "back": "ready"}  # the merge question open now: when it ends at the
                    # latest, the process that holds it (null: a harness asks it itself) and the stage it returns to
@@ -58,6 +60,7 @@ MAX_EVENTS = 50
 MAX_NOTIFIED = 2000
 MAX_PENDING = 100
 MAX_REPOS = 50  # what GitHub answered per repository, past those with a change here
+MAX_FOLLOW = 500  # repositories the person said something of
 MAX_SEND_PER_CALL = 3
 QUESTION_SECONDS = 30 * 60  # as long as Desktop's card can be answered (running.CHOICE_SECONDS)
 STAGES = ("gate", "review", "bounced", "ready", "awaiting_owner", "merged", "rejected")
@@ -187,7 +190,7 @@ def _load() -> tuple:
     """(the state, None, the file's own content); or (an empty one, "unreadable" | "unsupported", {}) when there is a
     file that cannot be used."""
     data, problem = _read_file(PIPELINE_FILE)
-    empty = {"version": VERSION, "items": []}
+    empty = {"version": VERSION, "items": [], "follow": {}}
     if problem == "missing":
         return empty, None, {}
     if problem or not isinstance(data, dict):
@@ -196,13 +199,16 @@ def _load() -> tuple:
         return empty, "unsupported", {}
     if not isinstance(data.get("items"), list):
         return empty, "unreadable", {}
-    return {"version": VERSION, "items": [i for i in data["items"] if _valid_item(i)]}, None, data
+    return {"version": VERSION, "items": [i for i in data["items"] if _valid_item(i)],
+            "follow": dict(inbox._dict(data.get("follow")))}, None, data
 
 
 def _whole_file(data: dict, was: dict) -> dict:
     """What is written: ``data``, and what the file had that is not understood here, as it was: a card without the
     documented shape does not count, and is not thrown away either."""
-    return dict(was, version=VERSION, items=data["items"] + [i for i in was.get("items", []) if not _valid_item(i)])
+    whole = dict(was, version=VERSION, items=data["items"] + [i for i in was.get("items", []) if not _valid_item(i)])
+    whole.pop("follow", None)
+    return dict(whole, follow=data["follow"]) if data["follow"] else whole
 
 
 def _meta_usable() -> bool:
@@ -241,11 +247,13 @@ def _load_meta() -> dict:
 
 def _repos(raw: Any) -> dict:
     """What GitHub last answered per repository (``reconcile``): ``{"owner/name": {"at": <epoch of the last answer>,
-    "why": None | "why the last try failed", "tried": <epoch>, "fails": how many in a row}}``."""
+    "why": None | "why the last try failed", "tried": <epoch>, "fails": how many in a row, "missing": true}}``, the last one only
+    when GitHub shows no repository by that name."""
     def moment(value):
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e12 else None
-    return {k: {"at": moment(v.get("at")), "why": v["why"] if isinstance(v.get("why"), str) and v["why"] else None,
-                "tried": moment(v.get("tried")) or 0, "fails": int(moment(v.get("fails")) or 0)}
+    return {k: dict({"at": moment(v.get("at")), "why": v["why"] if isinstance(v.get("why"), str) and v["why"] else None,
+                     "tried": moment(v.get("tried")) or 0, "fails": int(moment(v.get("fails")) or 0)},
+                    **{"missing": True} if v.get("missing") is True else {})
             for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
@@ -327,7 +335,7 @@ def state() -> tuple:
 
 def snapshot() -> dict:
     """The whole state, in the contract's shape (``state`` also says whether it could be read)."""
-    return state()[0]
+    return {k: v for k, v in state()[0].items() if k != "follow"}
 
 
 @contextlib.contextmanager
@@ -364,7 +372,8 @@ def _mutate(fn: Callable[[dict, dict], Any]) -> Any:
                     _event(item, "The merge question is no longer open; nobody answered it", now_iso())
             meta["_outbox"] = []
             result = fn(data, meta)
-            outbox = meta.pop("_outbox")
+            outbox = [e for e in meta.pop("_outbox")  # a repository for trials tells nothing
+                      if inbox.followed_as(data["follow"], e.get("repo"), e.get("root")) != inbox.TRIALS]
             if in_hook():  # queued, sent later from outside the hook (each event was de-duplicated when queued)
                 meta["pending_notifications"].extend(outbox)
                 outbox = []
@@ -533,6 +542,7 @@ def join(data: dict, repo: str, branch: str, number: int, meta: Optional[dict] =
         was, own["id"] = own["id"], item_id(own["repo"], "pr", number)
         own["target"].update(kind="pr", number=number, url=None)
         own.pop("gone", None)
+        own.pop("left", None)
         _rekey(meta, was, own["id"])
         return own
     if not pr["target"].get("branch"):
@@ -594,14 +604,17 @@ def _absorb(pr: dict, own: dict, bounces: int) -> None:
     if isinstance(own.get("stuck"), dict) and not pr.get("stuck") and not _over(pr):
         pr["stuck"] = dict(own["stuck"], head=inbox.head_of(pr) or None, local=own["stuck"].get("head"))
     for key, value in own.items():  # what another version keeps on a card
-        if key not in ("gone", "question", "stuck"):
+        if key not in ("gone", "left", "question", "stuck"):
             pr.setdefault(key, value)
     if newer:
         pr["updated"] = own["updated"]
 
 
 def _ensure(data: dict, ref: Ref, at: str, meta: Optional[dict] = None) -> dict:
-    """The item for ``ref``, made when there is none, as it is at ``ref``'s head."""
+    """The item for ``ref``, made when there is none, as it is at ``ref``'s head. Something is recorded there: a repository the
+    person had stopped following is followed again, with this change; the others it had come back when GitHub says that they are open."""
+    if inbox.followed_as(data.get("follow"), ref.slug, ref.root) == inbox.LEFT:
+        del data["follow"][inbox.repo_key(ref.slug, ref.root)]
     if ref.kind == "pr" and ref.branch and not ref.fork:
         item = join(data, ref.slug, ref.branch, ref.number, meta, ref.head if ref.over else None)
     else:
@@ -624,7 +637,7 @@ def _ensure(data: dict, ref: Ref, at: str, meta: Optional[dict] = None) -> dict:
         fresh = _new_item(ref, at)
         fresh["events"] = item["events"]
         for key, value in item.items():  # what is told by its own commit, or by GitHub, still holds
-            if key not in ("stuck", "question", "gone"):
+            if key not in ("stuck", "question", "gone", "left"):
                 fresh.setdefault(key, value)
         item.clear()
         item.update(fresh)
@@ -650,6 +663,7 @@ def _ensure(data: dict, ref: Ref, at: str, meta: Optional[dict] = None) -> dict:
     if ref.kind == "pr" and ref.fork:
         item["fork"] = True
     item.pop("gone", None)
+    item.pop("left", None)
     if moved:
         _gate_says(item, at)
     item["max_bounces"] = max_bounces()
@@ -694,6 +708,57 @@ def _stage_given(item: dict) -> str:
     if stage_of(item, "gate").get("status") != "pass":
         return "gate"
     return "ready" if stage_of(item, "review").get("status") in ("pass", "notes") else "review"
+
+
+# ─── What the person says of a whole repository ──────────────────────────────
+
+def set_trials(slug: str, root: str, on: bool) -> Optional[bool]:
+    """This repository is for trials, or no longer is: whether that changed anything, None when it could not be saved."""
+    at = _same_path(root)
+
+    def apply(data, meta):
+        # One with no remote goes by its folder, which its cards may have written in another way (a symbolic link).
+        roots = {root} | {str(i.get("root") or "") for i in data["items"] if i.get("repo") == slug and _same_path(str(i.get("root") or "")) == at}
+        keys = {inbox.repo_key(slug, r) for r in roots}
+        was = any(inbox._dict(data["follow"].get(k)).get("as") == inbox.TRIALS for k in keys)
+        if on:
+            data["follow"].update({k: {"as": inbox.TRIALS, "at": CLOCK(), "repo": slug, "root": root} for k in keys})
+            oldest = sorted(data["follow"], key=lambda k: inbox._number(inbox._dict(data["follow"][k]).get("at")) or 0)
+            for old in oldest[:max(0, len(oldest) - MAX_FOLLOW)]:
+                del data["follow"][old]
+        elif was:
+            data["follow"] = {k: v for k, v in data["follow"].items() if k not in keys}
+        return was != on
+    return _mutate(apply)
+
+
+def trials() -> list:
+    """The repositories for trials, by the name to show."""
+    marked = [dict(v, repo=str(v.get("repo") or k)) for k, v in state()[0]["follow"].items()
+              if isinstance(v, dict) and v.get("as") == inbox.TRIALS]
+    return sorted({"%s (%s)" % (v["repo"], v.get("root")) if v["repo"].startswith("local/") else v["repo"] for v in marked})
+
+
+def stop_following(name: str) -> Any:
+    """The person leaves a repository that GitHub does not find: how many changes went to the history, None when it could not be
+    saved, or why not. Only such a one: what GitHub does answer for is never put away whole."""
+    def apply(data, meta):
+        key = inbox.repo_key(name)
+        known = [k for k in meta["repos"] if k.lower() == key]
+        if not any(meta["repos"][k].get("missing") for k in known):
+            return "%s is not a repository that GitHub fails to find, so Foreman goes on following it" % _one_line(name, 120)
+        now, count = CLOCK(), 0
+        for item in data["items"]:
+            if inbox.repo_key(item.get("repo")) == key and inbox.place(item, now)[0] != inbox.HISTORY:
+                item["left"] = True
+                item.pop("question", None)
+                _event(item, "You stopped following its repository", now_iso())
+                count += 1
+        for k in known:
+            del meta["repos"][k]
+        data["follow"][key] = {"as": inbox.LEFT, "at": now, "repo": known[0]}
+        return count
+    return _mutate(apply)
 
 
 # ─── Evidence: a scan of the whole change ────────────────────────────────────
