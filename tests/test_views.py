@@ -312,6 +312,37 @@ class ExceptionsThatAreGone(LookCase):
         self.gate("git commit -m 'uses ghp_%s %s'" % ("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", commands.MARKER))
         self.assertEqual((len(grants.pending()), self.waits()), (2, 2))
 
+    def test_one_the_gate_found_in_a_commit_ends_when_it_leaves_the_code(self):
+        for item in grants.pending():
+            grants.end([item["key"]])
+        self.git("add", "-A")
+        self.gate("git commit -m x")
+        self.assertEqual(([e["branch"] for e in grants.pending()], self.waits()), (["feat/x"], 1))
+        self.clean()
+        self.assertEqual(self.waits(), 0)
+
+    def test_a_push_of_another_branch_leaves_it_to_the_person(self):
+        self.commit("marked")
+        self.git("branch", "feat/z")
+        self.git("checkout", "-q", "main")
+        self.gate("git push origin feat/z")  # the same mark, there too
+        self.git("checkout", "-q", "feat/x")
+        self.clean()
+        self.commit("fixed")
+        self.assertEqual(self.waits(), 1)
+
+    def test_a_read_does_not_claim_what_a_push_of_another_branch_showed(self):
+        self.commit("marked")
+        self.git("branch", "feat/y")
+        for item in grants.pending():
+            grants.end([item["key"]])
+        self.git("checkout", "-q", "feat/y")
+        self.gate("git push origin feat/x")
+        commands.verdict(self.root)
+        self.clean()
+        self.commit("fixed")
+        self.assertEqual(self.waits(), 1)
+
     def test_the_gate_does_not_forget_where_a_read_found_it(self):
         self.commit("marked")
         self.gate("git push origin feat/x")

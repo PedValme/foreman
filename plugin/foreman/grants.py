@@ -237,27 +237,30 @@ def with_denials(findings: Iterable, repo: str) -> list:
             if f.allowed and denied and _key(f.fingerprint, repo) in denied else f for f in findings]
 
 
-def _place(repo: str, branch: Optional[str]) -> dict:
-    """Whose the finding is and on which branch, for ``end`` and for what the person says of a whole repository."""
+def _place(repo: str, branch: Optional[str]) -> tuple:
+    """(whose the finding is and on which branch, for ``end`` and for what the person says of a whole repository; the
+    branch checked out)."""
     try:
         from . import review
         from .detector import Repo
         git = Repo(repo, budget=5)
-        return {"slug": review.slug_of(git), "branch": git.branch() if branch is None else branch}
+        now = git.branch()
+        return {"slug": review.slug_of(git), "branch": now if branch is None else branch}, now
     except Exception:  # noqa: BLE001 - without it the finding only waits until it is decided or too old
         logger.debug("foreman: cannot place a finding", exc_info=True)
-        return {}
+        return {}, ""
 
 
 def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = None) -> None:
     """Remember marked findings so the user can list and allow them. One already decided does not wait again. ``branch``: the
-    one a read found them on, None for the one checked out and "" when that is not known here. A finding is one for all the
-    worktrees of a clone: found on two branches, or in two folders, it is of neither (``several``) and no read ends it."""
+    one a read found them on, None for the one checked out and "" when only a command showed them. A finding is one for all the
+    worktrees of a clone: found on two branches, in two folders, or by a command that may be about another branch, it is of
+    none of them (``several``) and no read ends it."""
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
     repo_tag(repo)  # it asks git, so before the lock: others wait less for it than git may take
-    place = _place(repo, branch) if repo else {}
+    place, now_on = _place(repo, branch) if repo else ({}, "")
     with _writing():
         data, now = _load(), time.time()
         _prune(data, now)
@@ -266,9 +269,9 @@ def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = N
             if key in data["granted"] or key in data["denied"]:
                 continue
             was, at = data["pending"].get(key, {}), dict(place)
-            if was.get("branch") and not at.get("branch"):
-                at.update(branch=was["branch"])
-            if was.get("several") or (was.get("branch") and (was["branch"] != at.get("branch") or was.get("repo") != repo)):
+            if at.get("branch") == "" and was.get("branch") and was["branch"] == now_on:
+                at.update(branch=was["branch"])  # a push of the branch where a read found it
+            if at.get("branch") == "" or was.get("several") or (was.get("branch") and (was["branch"] != at.get("branch") or was.get("repo") != repo)):
                 at.update(branch="", several=True)
             data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
                                     "message": f.message, "repo": repo, "created": now, **at}

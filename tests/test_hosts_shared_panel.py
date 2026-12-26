@@ -210,7 +210,8 @@ class Route(base.OpenCodeCase):
             for action in ("trials", "unfollow"):
                 self.assertIn("nobody is attending", self.answer(dialect, event="act", action=action, on=True, repo="a/b", attended=False)["refused"])
             for args in ("later 3", "later 3 --undo", "trials on", "trials off --repo a/b", "trials --repo a/b on", "trials --repo=a/b  off",
-                         "trials     on", "unfollow a/b"):
+                         "trials     on", "trials\non", "trials --repo a/b\non", "trials --repo a/b \\\n on",
+                         "unfollow a/b"):
                 self.assertIn("nobody is attending", self.answer(dialect, event="command", args=args)["reply"])
                 command = '%s "/foreman %s"' % (dialect.host({}).cli[0], args)
                 for event in ("shell", "scheduled"):
