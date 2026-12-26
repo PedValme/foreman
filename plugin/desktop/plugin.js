@@ -92,8 +92,7 @@ const WHY_PILL = new Map([['ready', 'Ready for you'], ['question', 'Asks to merg
   ['review', 'Review failed'], ['conflicts', 'Conflicts'], ['rejected', 'Rejected'], ['draft', 'Draft'], ['waits', 'Waits at the gate'],
   ['not_inspected', 'Not inspected yet'], ['not_checked', 'Not checked on GitHub'], ['merged', 'Merged'], ['closed', 'Closed'], ['gone', 'Branch gone'],
   ['left', 'Not followed'], ['fork', 'From a fork']])
-const WHY_YOURS = new Map([['ready', 'Open and clean at its present commit: merge it, reject it or leave it for later.'],
-  ['question', 'A merge waits for you to confirm it.'], ['stuck', 'The agent could not get past the review by itself.']])
+const WHY_YOURS = new Map([['question', 'A merge waits for you to confirm it.'], ['stuck', 'The agent could not get past the review by itself.']])
 
 function stationsOf(item) {
   const out = {}
@@ -672,14 +671,17 @@ async function putOff(ctx, action, item) {
   if (id) $puts.set(Object.fromEntries([...Object.entries($puts.get()), [id, { id: item.id, off: action.puts, ref: refOf(item) }]].slice(-20)))
 }
 
-// Why it waits for the person, and what GitHub says of its checks: shown, never what decides.
+// What GitHub says of its checks: shown, never what decides.
+const CI_TITLE = 'GitHub’s checks are shown; they do not decide whether it waits for you.'
+const isFailing = item => /^CI failing/.test(item.ci)
+
+// Why it waits for the person, when that is not just that it is ready, and checks that fail.
 function Waits({ item }) {
   const why = WHY_YOURS.get(item.why)
-  const failing = /^CI failing/.test(item.ci)
-  if (!why && !item.ci) return null
+  if (!why && !isFailing(item)) return null
   return h('div', { className: 'fm-waits-why' },
     why ? h('p', { className: 'fm-reason-why' }, why) : null,
-    item.ci ? h('p', { className: failing ? 'fm-confirm-warn' : 'fm-reason-why', title: 'GitHub’s checks are shown; they do not decide whether it waits for you.' }, item.ci) : null)
+    isFailing(item) ? h('p', { className: 'fm-confirm-warn', title: CI_TITLE }, `${item.ci}. You decide.`) : null)
 }
 
 function Actions({ ctx, item, st, group, oneRepo }) {
@@ -687,8 +689,7 @@ function Actions({ ctx, item, st, group, oneRepo }) {
   const url = (item.target || {}).url
   const blind = !actions.length && !oneRepo && group !== 'done' && argOf(item)
   if (!actions.length && !url && !blind) return null
-  const hint = blind ? 'Several repositories are on the line: pick this one in the chat with /foreman use, then run /foreman there.'
-    : actions.find(a => a.primary)?.hint
+  const hint = blind ? 'Several repositories are on the line: pick this one in the chat with /foreman use, then run /foreman there.' : ''
   return h('div', { className: 'fm-actions-wrap' },
     h('div', { className: 'fm-actions' },
       actions.map(a => h(Button, {
@@ -698,7 +699,7 @@ function Actions({ ctx, item, st, group, oneRepo }) {
         onClick: () => void ('puts' in a ? putOff(ctx, a, item) : a.act ? perform(ctx, a)
           : a.form && canRead() ? openChange(item.target.number, '', repoOf(item.repo, item.root), true) : sendCommand(ctx, a))
       }, a.label)),
-      url ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
+      url && !canRead() ? h(Button, { key: 'open', size: 'sm', variant: 'ghost', title: url, 'aria-label': `Open ${refOf(item)} in the browser`,
         onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'Open ↗') : null),
     hint ? h('p', { className: 'fm-hint' }, hint) : null)
 }
@@ -712,7 +713,8 @@ function Card({ ctx, row, oneRepo }) {
     h('div', { className: 'fm-meta' },
       h('span', { className: 'fm-repo', title: item.repo || '' }, item.repo || 'local repository'),
       ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null,
-      h('span', { key: item.stage, className: 'fm-pill', 'data-tone': tone }, pillText(item, st))),
+      placed(item) && item.why === 'ready' && group === 'owner' ? (item.ci && !isFailing(item) ? h('span', { className: 'fm-ci', title: CI_TITLE }, item.ci) : null)
+        : h('span', { key: item.stage, className: 'fm-pill', 'data-tone': tone }, pillText(item, st))),
     h('h3', { id: titleId, className: 'fm-name', title: titleOf(item) },
       ref && str(hostState('focusedSessionId').get()) && typeof host.request === 'function'
         ? h('button', { type: 'button', className: 'fm-name-open', onClick: () => openChange((item.target || {}).number, (item.target || {}).branch, repoOf(item.repo, item.root)) }, titleOf(item))
@@ -748,12 +750,13 @@ function Fold({ label, count, note, open, onToggle }) {
 function Unanswered({ ctx, repo, why, missing, read, again }) {
   const held = read ? hold(read.pending, false) : null
   const act = SAFE_REPO.test(repo) && !repo.includes('..') ? { action: 'unfollow', repo } : null
+  const said = /^gh\b/.test(why) ? why : capital(why) // the program's own name
   return h('article', { className: 'fm-box', 'aria-label': repo },
     h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title', title: repo }, repo), h(Pill, { tone: 'bounced' }, missing ? 'Not found' : 'Not checked')),
-    h('p', { className: 'fm-reason-why' }, missing ? `${capital(why)}: it may be deleted, or out of this login’s reach.` : `${capital(why)}. What is shown of it is the last that was known.`),
+    h('p', { className: 'fm-reason-why' }, missing ? `${said}: it may be deleted, or out of this login’s reach.` : `${said}. What is shown of it is the last that was known.`),
     h('div', { className: 'fm-actions' },
       missing && act ? h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Stop following ${repo}`, onClick: () => void perform(ctx, { command: `/foreman unfollow ${repo}`, act, quiet: true }) }, 'Stop following') : null,
-      read ? h('button', { type: 'button', ...held, className: `fm-run-show ${held.className || ''}`.trim(), 'aria-label': `Try ${repo} again`, onClick: () => { if (!read.pending) again() } }, 'Try again') : null),
+      read ? h(Button, { ...held, size: 'sm', variant: 'outline', 'aria-label': `Try ${repo} again`, onClick: () => { if (!read.pending) again() } }, 'Try again') : null),
     missing && act ? h('p', { className: 'fm-hint' }, 'Its changes go to the history. It is followed again when an agent works there. The gate does not change.') : null)
 }
 
@@ -1936,6 +1939,7 @@ const CSS = `
 .fm-repo{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10.5px}
 .fm-ref{flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10.5px;color:var(--ui-text-secondary)}
 .fm-pill{flex-shrink:0;margin-left:auto;padding:1px 8px;border-radius:999px;font-size:10.5px;font-weight:600;line-height:16px;white-space:nowrap;color:var(--fm-tone);background:color-mix(in srgb,var(--fm-tone) 12%,transparent);border:1px solid color-mix(in srgb,var(--fm-tone) 28%,transparent);animation:fm-pop .45s ease-out both}
+.fm-ci{flex-shrink:0;margin-left:auto;font-size:11px;color:var(--ui-text-tertiary)}
 .fm-ref[data-pr=true]{flex-shrink:0;max-width:none}
 .fm-name{margin:4px 0 0;font-size:13px;font-weight:500;line-height:1.35;color:var(--ui-text-primary);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .fm-line{position:relative;margin:10px -4px 0;padding-top:24px}

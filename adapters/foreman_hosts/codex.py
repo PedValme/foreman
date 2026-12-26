@@ -435,7 +435,7 @@ _MODEL_WORD = r"[A-Za-z0-9][A-Za-z0-9._:/@#+-]{0,119}"
 _MODEL_LIKE = r"(?=[^\s]*[-._:/@0-9])" + _MODEL_WORD
 _PERSON_COMMAND = re.compile(
     r"[ \t]*/?foreman(?:[ \t]+(?:board|prs|issues|(?:verdict|pipeline)(?:[ \t]+[^\s-]\S*)?|use(?:[ \t]+(?:\"[^\"]+\"|\S+))?"
-    r"|later[ \t]+#?\d+(?:[ \t]+--undo)?|trials(?:[ \t]+(?:on|off)(?:[ \t]+--repo[ \t]+(?:\"[^\"]+\"|\S+))?)?|unfollow[ \t]+[^\s/-][^\s/]*/[^\s/]+"
+    r"|later[ \t]+#?\d+(?:[ \t]+--undo)?|trials(?:[ \t]+(?:on|off)(?:[ \t]+--repo[ \t]+(?:\"[^\"]+\"|\S+))?)?|unfollow[ \t]+[A-Za-z0-9][^\s/]*/[^\s/]+"
     r"|merge(?:[ \t]+#?\d+)?(?:[ \t]+--(?:merge|rebase))?|reject[ \t]+#?\d+(?:[ \t]+--close)?(?:[ \t]+[^\s-].*)?|status(?:[ \t]+\S+)?|allow(?:[ \t]+\S+|[ \t]+--deny[ \t]+\S+|[ \t]+\S+[ \t]+--deny)?|help|notify(?:[ \t]+(?:on|off))?"
     r"|review(?:[ \t]+--fresh(?:[ \t]+[^\s-]\S*)?|[ \t]+[^\s-]\S*(?:[ \t]+--fresh)?)?"
     r"|reviewer(?:[ \t]+(?:default|choose|every-turn(?:[ \t]+(?:on|off))?|%s|%s(?:[ \t]+%s)?))?))?[ \t]*"

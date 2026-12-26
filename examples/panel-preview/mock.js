@@ -241,7 +241,7 @@
     if (asked.what === 'waiting') return { what: 'waiting', problem: null, age: 0, more: 0, changes: [], allows: [
       { id: 'bf281514', rule: 'test-skipped', label: 'test skipped or isolated', file: 'tests/test_sync.py', line: 41, message: '', marked_line: '@skip("needs a live gateway")  # foreman:' + 'allow',
         covers: 'It covers that marked line above that same test only: the line changed, or copied above another test, is checked again.', repository: 'app', slug: 'acme/app', path: '/home/dev/app', age: 360, current: true }] }
-    if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, read_at: now,
+    if (asked.what === 'repository') return { what: 'repository', problem: null, age: 0, name: 'app', slug: 'acme/app', path: '/home/dev/app', github: null, trials: false, read_at: now,
       branch: { name: 'feat/tz', base: 'origin/main', commits: 3, uncommitted: 1, verdict: 'CLEAN', reasons: [], more: 0, problem: null },
       prs: [{ number: 12, title: 'Store every schedule in UTC', branch: 'feat/tz', url: 'https://github.com/acme/app/pull/12', draft: false, mergeable: 'MERGEABLE', ci: 'CI passing', closes: ['#8'], line: { stage: 'ready', text: '', stale: false } },
         { number: 9, title: 'Clean up the checkout', branch: 'chore/checkout', url: 'https://github.com/acme/app/pull/9', draft: false, mergeable: 'MERGEABLE', ci: 'CI failing (1 of 3)', closes: [], line: { stage: 'gate', text: '', stale: false, stages: [station('gate', 'fail', '2 blockers', 3)] } },

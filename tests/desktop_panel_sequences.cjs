@@ -1141,9 +1141,9 @@ async function drawsWhatForemanDecides() {
   m.buttons('Trials')[0].click()
   await sleep(50)
   const rowOf = n => [...m.paneEl.querySelectorAll('.fm-row')].find(r => r.textContent.includes(`Change ${n}`))
-  check('inbox: why, with CI that fails in a warning tone and does not hold it', cardOf(1).textContent.includes('Ready for you') && cardOf(1).textContent.includes('clean at its present commit') &&
-    cardOf(1).querySelector('.fm-confirm-warn').textContent === 'CI failing (1 of 2)' + evil && cardOf(1).querySelector('button.pv-btn-default').textContent === 'Merge #1', cardOf(1).textContent)
-  check('inbox: CI that passes is no warning', cardOf(3).textContent.includes('CI passing') && !cardOf(3).querySelector('.fm-confirm-warn'))
+  check('inbox: why, with CI that fails in a warning tone and does not hold it', !cardOf(1).querySelector('.fm-pill') &&
+    cardOf(1).querySelector('.fm-confirm-warn').textContent === 'CI failing (1 of 2)' + evil + '. You decide.' && cardOf(1).querySelector('button.pv-btn-default').textContent === 'Merge #1', cardOf(1).textContent)
+  check('inbox: CI that passes is no warning', cardOf(3).textContent.includes('Asks to merge') && !cardOf(3).querySelector('.fm-confirm-warn'))
   check('inbox: a stage that says ready is not the person\'s turn', rowOf(2).textContent.includes('Not inspected yet') && rowOf(2).textContent.includes('Why 2') && !m.text().includes('Merge #2'), rowOf(2).textContent)
   check('trials: apart, with their exceptions, and nothing to merge in the list', rowOf(8).textContent.includes('Ready for you') && !m.text().includes('Merge #8') && m.buttons('Allow for').length === 1, m.text())
   check('inbox: only what is ready can be put off', m.buttons('Not now').length === 1, String(m.buttons('Not now').length))
