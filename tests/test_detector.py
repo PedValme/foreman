@@ -1585,6 +1585,9 @@ class LocaleTokenizerSettings(unittest.TestCase):
     def test_a_translated_word_outside_a_locale_folder_still_counts(self):
         self.assertTrue(one('  "pass' + 'word": "Passwort",', "app/de.json"))
 
+    def test_a_translated_word_in_a_config_file_of_a_locale_folder_is_not_a_secret(self):
+        self.assertFalse(one("pass" + "word=Passwort", "i18n/messages_de.properties"))
+
     def test_a_token_budget_in_a_config_file_is_not_a_secret(self):
         self.assertFalse(one("max_tok" + "ens = 123456789", "app/config.toml"))
 
