@@ -6,7 +6,7 @@ person would type, started without a chat box on screen, its progress and its re
 - A closed list: what ``act`` does not name does not exist, and each value is read into a number, an id or a name before
   it becomes an argument; nothing the interface sends is read as a command's text. A rejection's note is the one free
   text, and it goes to ``board.reject`` as the note, never through the words of a command. A setting is one of three
-  keys, each with the values it takes (``SETTINGS``).
+  keys, each with the values it takes (``SETTINGS``), or the reviewer picked in Hermes's own model menu (``_reviewer``).
 - Who may: Hermes gives a plugin method the permission of a plugin's command (``session:control``) and, since the call
   names its chat, that chat's own authorization. No tool and no REST route leads here, so the agent has no way in.
 - The call answers at once, with the id of the command's record; the work goes on in its thread (``running.start``).
@@ -20,9 +20,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from typing import Any, Callable, Optional
 
-from . import board, detector, gate, notify, pipeline, running, where
+from . import board, detector, gate, notify, pipeline, review, running, where
 
 logger = logging.getLogger(__name__)
 
@@ -231,8 +232,8 @@ def _choose(params: dict, keys: tuple) -> tuple:
     return work, choice.typed or "use"
 
 
-# The settings the interface may change, and what each one takes. Where notices go and which model reviews are text a
-# person types, in Hermes's own form or with ``/foreman notify``: never from here.
+# The settings the interface may change, and what each one takes. Where notices go is text a person types, in Hermes's own
+# form or with ``/foreman notify``: never from here. Which model reviews has an action of its own (``_reviewer``).
 SETTINGS: dict = {
     "auto_review": lambda v: isinstance(v, str) and v in pipeline.LEVELS,
     "max_bounces": lambda v: type(v) is int and 1 <= v <= pipeline.MOST_BOUNCES,  # not True, which is an int too
@@ -269,6 +270,45 @@ def _set(params: dict, keys: tuple) -> tuple:
     return _typed("notify " + value, keys), "notify " + value
 
 
+MAX_MODEL = 200
+_saving = threading.Lock()  # two windows' choices are saved one after the other
+
+
+def _named(value: Any) -> bool:
+    """A provider's or a model's id as Hermes lists it, or "": one printable line."""
+    return isinstance(value, str) and len(value) <= MAX_MODEL and value == value.strip() and \
+        detector.printable(value) == value == detector.one_line(value)
+
+
+def _save_reviewer(provider: str, model: str) -> str:
+    # The model goes first out and last in: a review that starts meanwhile, or a write that fails, finds no choice of
+    # Foreman's own (Hermes's pick counts), never one provider with another's model.
+    with _saving:
+        for done, (key, value) in enumerate([("reviewer_model", ""), ("reviewer_provider", provider)]
+                                            + ([("reviewer_model", model)] if model else [])):
+            problem = notify._set(key, value)
+            if problem is not None:
+                return notify.not_saved(problem) + (". Until you choose again, Hermes's own pick reviews." if done else "")
+    who = review.reviewer_now(board._CTX)
+    same = " It is the same model that writes the code: another one finds more." if who["same_model"] else ""
+    if not model:
+        return "Foreman: Hermes's own pick reviews again: %s.%s" % (who["name"] or "there is none now", same)
+    return "Foreman: %s reviews from now on.%s" % (review._label(provider, model), same)
+
+
+def _reviewer(params: dict) -> tuple:
+    """The model picked in the settings page's menu; with both empty, back to the one picked in Hermes."""
+    provider, model = params.get("provider"), params.get("model")
+    if not _named(provider) or not _named(model) or bool(provider) != bool(model):
+        raise Refused("Foreman: that is not a model Hermes lists. Nothing was changed.")
+    # A choice that Hermes would refuse at the review is not saved.
+    refused = review.may_ask(board._CTX, review.hermes_config(), provider, model)[1] if model else ""
+    if refused:
+        raise Refused("Foreman: it cannot ask for %s: %s. You can also choose the reviewer in Settings → Models → Auxiliary "
+                      "→ Foreman review. Nothing was changed." % (review._label(provider, model), refused))
+    return (lambda: _save_reviewer(provider, model)), "reviewer %s" % (review._label(provider, model) if model else "Hermes's pick")
+
+
 def act(params: Any, sid: str) -> dict:
     params = params if isinstance(params, dict) else {}
     action, cwd = params.get("action"), params.get("cwd")
@@ -290,6 +330,8 @@ def act(params: Any, sid: str) -> dict:
         work, typed = _decide(params, keys)
     elif action == "set":
         work, typed = _set(params, keys)
+    elif action == "reviewer":
+        work, typed = _reviewer(params)
     elif isinstance(action, str) and action in ACTIONS:
         typed = ACTIONS[action](params)
         if running.open_choice(keys) is not None:
@@ -300,11 +342,12 @@ def act(params: Any, sid: str) -> dict:
     # The chat's own id goes last, as a typed command leaves it: the pane answers a card there (and reads four of them).
     sessions = [k for k in keys if k != sid][:3] + [sid]
     # The same words in another folder may be about another repository: not the same run.
-    at = params["path"] if action in ("allow", "deny") else None if action in ("set", "notify_test") else \
+    setting = action in ("set", "reviewer")
+    at = params["path"] if action in ("allow", "deny") else None if setting or action == "notify_test" else \
         cwd if params.get("repo") is None and params.get("id") is None else None
-    command = ("Setting: " if action == "set" else "/foreman ") + typed  # a setting has no command to type
+    command = ("Setting: " if setting else "/foreman ") + typed  # a setting has no command to type
     return {"id": running.start(work, typed.split(None, 1)[0], command, sessions, board._CTX, at,
-                                setting=action == "set")}
+                                setting=setting)}
 
 
 def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> dict:

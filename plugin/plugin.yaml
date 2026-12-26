@@ -22,12 +22,12 @@ config_schema:
     type: str
     default: ""
     label: "Reviewer model (optional)"
-    description: "Leave empty and pick the reviewer from your configured models in Hermes's auxiliary models: Desktop → Settings → Models → Auxiliary → Foreman review (CLI: hermes model → Configure auxiliary models). By default it is your first Hermes fallback model, and it needs no extra permission. A model typed here overrides that pick and needs the llm.model_override capability."
+    description: "Leave empty and pick the reviewer from your configured models in Hermes's auxiliary models: Desktop → Settings → Models → Auxiliary → Foreman review (CLI: hermes model → Configure auxiliary models). By default it is your first Hermes fallback model, and it needs no extra permission. A model typed here, or picked in Foreman's settings page in Desktop, overrides that pick and needs the llm.model_override capability."
   reviewer_provider:
     type: str
     default: ""
     label: "Reviewer provider (optional)"
-    description: "Only with a Reviewer model typed above: its Hermes provider id when it is not your active provider (e.g. openrouter). Needs the llm.provider_override capability."
+    description: "Only with a Reviewer model above: its Hermes provider id when it is not your active provider (e.g. openrouter). Needs the llm.provider_override capability."
   auto_review:
     type: str
     choices: [merge, finish, "off"]

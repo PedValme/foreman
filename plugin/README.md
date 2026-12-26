@@ -282,8 +282,8 @@ None". The review sent it back with one blocking finding, the agent restored the
 and `/foreman pipeline` showed `gate ok > review ok > bounced 1/3 > owner - > merge -`. Nothing was committed or merged
 by the loop.
 
-- **Which model.** The `reviewer_model` setting, if you typed one (with `reviewer_provider` when it is on another
-  provider); otherwise the model picked for **Foreman review** in Hermes's auxiliary models, by default the first
+- **Which model.** The `reviewer_model` setting, if you picked one in Foreman's settings page or typed it (with
+  `reviewer_provider` when it is on another provider) and Hermes granted Foreman to use it; otherwise the model picked for **Foreman review** in Hermes's auxiliary models, by default the first
   model of your Hermes fallback chain (`fallback_providers`); without either, your active model. On a Hermes that
   cannot route a plugin's own auxiliary task, the fallback needs the two capabilities, as before. The output
   names the model that reviewed, and says so when it is the same one that wrote the code.
@@ -423,7 +423,9 @@ It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Deskt
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
 a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
-of the chat you have open; the reviewer's model and where notices go stay in Hermes's own forms. **Notify me on this
+of the chat you have open; where notices go stays in Hermes's own form. **Choose a model…** opens Hermes's model menu to pick the
+reviewer, once Hermes lets Foreman use another model (`hermes plugins enable foreman`), and **Use Hermes's pick** goes back to the one
+in Hermes's auxiliary models. **Notify me on this
 computer** is off until you turn it on, for that computer only: one system notice when something new waits for your
 decision while you are not looking at Hermes, without naming the repository. In the chat list, a number says how many
 decisions wait in the repository of that chat, and a dot that Foreman is working there; a chat you have not opened since
@@ -526,7 +528,7 @@ review, or a ruleset): a pull request runs its own copy of the workflow, so an u
 | | `sarif_scope` | `changed` | `changed` or `all` |
 | plugin settings | `auto_review` | `merge` | `merge`, `finish` or `off` (see *Second-model review*) |
 | | `max_bounces` | `3` | how often a change goes back to the agent with `finish` |
-| | `reviewer_model` | empty | optional: a reviewer model typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
+| | `reviewer_model` | empty | optional: a reviewer model picked in Foreman's settings page or typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
 | | `reviewer_provider` | empty | its Hermes provider id, when not your active one |
 | | `notify` | `off` | `on` or `off` |
 | | `notify_to` | empty | a `hermes send` target |
@@ -556,7 +558,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   the session's directories to find git repositories.
 - **Reads Hermes's config** through Hermes's own APIs: its plugin settings (`ctx.get_config`: `auto_review`,
   `max_bounces`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
-  (`load_config_readonly`) your main model and provider, the first fallback's provider and model names (from
+  (`load_config_readonly`) your main model and provider, the models and providers you let this plugin ask for
+  (`plugins.entries.foreman.llm.allowed_models` and `allowed_providers`), the first fallback's provider and model names (from
   `fallback_providers` or the older `fallback_model`, and whether an entry sets a `base_url`, whose value is not
   used), the provider and model picked for **Foreman review** (`auxiliary.foreman_review`), `agent.max_verify_nudges`, and `plugins.disabled`, to know whether you turned Foreman off; nothing else of it.
 - **Other parts of Hermes it imports**, each guarded, beyond the ones named here: `gateway.session_context` (which
@@ -565,8 +568,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Desktop panel that its data changed).
 - **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
   and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
-  (`merge`, `finish`, `off`), `max_bounces` (1 to 10) and `notify` (`on` only with a destination already set), and no
-  other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
+  (`merge`, `finish`, `off`), `max_bounces` (1 to 10), `notify` (`on` only with a destination already set), and
+  `reviewer_model` with `reviewer_provider` (the model you pick, only if Hermes granted it, or both empty), and no other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
   `config.yaml`). No other command changes your config.
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
   temporary copy of a SARIF report (below):
@@ -619,7 +622,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   and keeps its answers in memory only. It writes one thing: when the pane asks what waits for you, what GitHub said of your
   changes, and what Foreman found reading their commits in your clone, are saved in `pipeline.json`. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
   review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, "not now" and back for the commit that was shown, choose a
-  repository) exactly as its command does. The settings page uses it for three settings and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
+  repository) exactly as its command does. The settings page uses it for three settings, the reviewer and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **Keeps in Desktop's own storage for the plugin** (`ctx.storage`, on that computer): the view you left open, whether
   "History" and "Put off" are open, the ids of the last 100 commands you read or dismissed, whether notices of this computer are on,
@@ -857,6 +860,10 @@ The detail, version by version:
 - **What is not your turn is out of the way.** The panel opens with your decisions; put off, blocked, in progress and history are one
   folded line each, of every repository, and each row says why it is there. A repository for trials (`/foreman trials on`)
   counts nowhere, with the same gate, and one that GitHub does not find can be left. A renamed one is followed.
+- **You can pick the reviewer in Foreman's settings page**, in Hermes's own model menu. And a `reviewer_model` that Hermes did not
+  let Foreman use no longer sends the review to the chat's own model: Hermes's pick for Foreman review does it.
+- **A review says which model really answered.** When the reviewer you set had no quota left and Hermes answered with another
+  model, the review was still shown as the one you set. A reviewer of the chat's own provider is now asked for by its provider too.
 - **An exception that left the code stops waiting for you**, once its branch was read whole without it or its pull request ended.
 - **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
   `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file

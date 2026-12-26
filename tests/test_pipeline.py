@@ -27,7 +27,7 @@ class FakeLlm:
         if self.exc:
             raise self.exc
         return types.SimpleNamespace(text=json.dumps(self.parsed), parsed=self.parsed, provider="mainprov",
-                                     model="main-model")
+                                     model=kw.get("model") or "main-model")  # the one asked for, as Hermes answers
 
 
 class FakeCtx:

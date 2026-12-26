@@ -1763,6 +1763,29 @@ function Toggle({ label, checked, onChange, disabled }) {
   return h('input', { type: 'checkbox', 'aria-label': label, checked, disabled, onChange: e => onChange(e.target.checked) })
 }
 
+// Hermes's own model menu, the one of the chat box: it lists what is configured, and a choice is Foreman's to save.
+const MENU = ['DropdownMenu', 'DropdownMenuTrigger', 'DropdownMenuContent', 'ModelCatalogMenu', 'ModelMenuCloseContext']
+const hasModelMenu = () => MENU.every(name => sdk[name])
+
+function ReviewerMenu({ sid, profile, who, off, disabled, onPick }) {
+  const [open, setOpen] = useState(false)
+  const shell = typeof sdk.usePortalShell === 'function' ? sdk.usePortalShell() : false
+  const controller = {
+    allowSpeed: false,
+    // Hermes's menu does nothing on the row it marks: its own pick is not marked, so that it can be chosen here too.
+    current: { effort: '', fast: false, model: who.source === 'setting' ? str(who.model) : '', provider: who.source === 'setting' ? str(who.provider) : '' },
+    presetFor: () => ({}),
+    applyPreset: () => {},
+    select: (model, provider) => { onPick(str(provider), str(model)) },
+    setOptions: () => notify('Foreman’s review has no effort of its own: only the model is chosen here.')
+  }
+  return h(sdk.DropdownMenu, { modal: !shell, open, onOpenChange: next => setOpen(next && !off) },
+    h(sdk.DropdownMenuTrigger, { asChild: true }, h(Button, { size: 'sm', variant: 'outline', ...hold(off, disabled) }, 'Choose a model…')),
+    h(sdk.DropdownMenuContent, { align: 'end', className: 'w-72 p-0' },
+      h(sdk.ModelMenuCloseContext.Provider, { value: () => setOpen(false) },
+        h(sdk.ModelCatalogMenu, { controller, request: (method, params) => host.request(method, params), sessionId: sid, ...(profile ? { profile } : {}) }))))
+}
+
 function SettingsPage({ ctx, store }) {
   const sid = useValue(hostState('focusedSessionId')) || null
   const read = useRead(sid, { what: 'settings' }, '', false)
@@ -1800,6 +1823,13 @@ function SettingsPage({ ctx, store }) {
   const b = d.max_bounces
   const who = d.reviewer
   const n = d.notify
+  const pick = who.pick || {} // not there: a Foreman from before it could be chosen here
+  const choose = Boolean(pick.model && hasModelMenu())
+  const inHermes = 'Settings → Models → Auxiliary → Foreman review'
+  const how = choose ? (who.source === 'setting' ? 'Chosen here.' : `Hermes’s own pick, from ${inHermes}.`)
+    : pick.model === false && hasModelMenu() ? `Choose it in ${inHermes}. To choose it here, let Foreman use another model: hermes plugins enable foreman, in a terminal.`
+      : `Choose it with Hermes’s other models: ${inHermes}.`
+  const setReviewer = (provider, model) => start('the change of the reviewer', { action: 'reviewer', provider, model })
   const reviewer = !who.name ? 'There is none now.' : `Now: ${who.name}${who.same_model === true ? ', the same model that writes the code: another one finds more' : who.same_model === false ? ', not the one that writes the code' : ''}.`
   return h('div', { className: 'fm fm-page' },
     h('p', { className: 'fm-note' }, `These are the settings of the profile of the chat you have open${profile ? `: ${profile}` : ''}.`),
@@ -1812,7 +1842,10 @@ function SettingsPage({ ctx, store }) {
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
-    h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), 'Choose it with Hermes’s other models: Settings → Models → Auxiliary → Foreman review.'].join(' ') }),
+    h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), how].join(' '),
+      action: choose || pick.chosen ? h('div', { className: 'fm-actions' },
+        pick.chosen ? h(Button, { size: 'sm', variant: 'outline', ...hold(off, fixed), onClick: () => void setReviewer('', '') }, 'Use Hermes’s pick') : null,
+        choose ? h(ReviewerMenu, { sid, profile, who, off, disabled: fixed, onPick: (provider, model) => void setReviewer(provider, model) }) : null) : undefined }),
     local,
     h(Row, { title: 'Notify me on my phone', description: [n.valid ? `A message from your Hermes bot to ${n.destination} when a pull request waits for you, is merged or is rejected.`
       : 'A message from your Hermes bot. First say where: type /foreman notify on telegram in a chat, or fill in “Notify where” in this plugin’s agent settings.',
