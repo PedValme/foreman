@@ -1772,7 +1772,8 @@ function ReviewerMenu({ sid, profile, who, off, disabled, onPick }) {
   const shell = typeof sdk.usePortalShell === 'function' ? sdk.usePortalShell() : false
   const controller = {
     allowSpeed: false,
-    current: { effort: '', fast: false, model: str(who.model), provider: str(who.provider) },
+    // Hermes's menu does nothing on the row it marks: its own pick is not marked, so that it can be chosen here too.
+    current: { effort: '', fast: false, model: who.source === 'setting' ? str(who.model) : '', provider: who.source === 'setting' ? str(who.provider) : '' },
     presetFor: () => ({}),
     applyPreset: () => {},
     select: (model, provider) => { onPick(str(provider), str(model)) },
@@ -1825,7 +1826,7 @@ function SettingsPage({ ctx, store }) {
   const pick = who.pick || {} // not there: a Foreman from before it could be chosen here
   const choose = Boolean(pick.model && hasModelMenu())
   const inHermes = 'Settings → Models → Auxiliary → Foreman review'
-  const how = choose ? (pick.chosen ? 'Chosen here.' : `Hermes’s own pick, from ${inHermes}.`)
+  const how = choose ? (who.source === 'setting' ? 'Chosen here.' : `Hermes’s own pick, from ${inHermes}.`)
     : pick.model === false && hasModelMenu() ? `Choose it in ${inHermes}. To choose it here, let Foreman use another model: hermes plugins enable foreman, in a terminal.`
       : `Choose it with Hermes’s other models: ${inHermes}.`
   const setReviewer = (provider, model) => start('the change of the reviewer', { action: 'reviewer', provider, model })

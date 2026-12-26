@@ -621,6 +621,41 @@ class ModelChoice(ReviewCase):
         self.assertIs(r["model"]["same_as_author"], False)
         self.assertIn("using Hermes's pick for Foreman review", review.format_review(r))
 
+    BOTH = {"llm.model_override", "llm.provider_override"}
+
+    def test_the_active_provider_is_named_in_the_call(self):
+        # Without it Hermes routes by itself: to a provider the chat was switched to, or back to the chat's model.
+        picked = {"reviewer_model": "org/judge", "reviewer_provider": "mainprov"}
+        for caps, provider in ((self.BOTH, "mainprov"), ({"llm.model_override"}, None)):
+            llm = FakeLlm(parsed=answer())
+            self.review(FakeCtx(llm, caps=caps, settings=picked), fresh=True)
+            self.assertEqual((llm.calls[0].get("provider"), llm.calls[0]["model"]), (provider, "org/judge"))
+
+    def test_another_model_that_answered_is_the_one_named(self):
+        class Falls(FakeLlm):
+            def complete_structured(self, **kw):
+                got = super().complete_structured(**kw)
+                got.model = self.model
+                return got
+        picked = {"reviewer_model": "judge-9", "reviewer_provider": "busy"}
+        for ran, same, said in (("main-model", True, review.SAME_MODEL), ("third-model", None, review.ROUTED_MODEL)):
+            ctx = FakeCtx(Falls(parsed=answer(), model=ran), caps=self.BOTH, settings=picked)
+            for r in (self.review(ctx, fresh=True), self.review(ctx)):  # and the stored one says it too
+                self.assertIs(r["model"]["same_as_author"], same)
+                text = review.format_review(r)
+                self.assertIn(said, text)
+                self.assertIn("Hermes answered with %s, not with busy / judge-9" % ran, text)
+                self.assertNotIn("the reviewer_model setting)", text)
+        r = self.review(FakeCtx(Falls(parsed=answer(), model="judge-9-20260101"), caps=self.BOTH, settings=picked), fresh=True)
+        self.assertIs(r["model"]["same_as_author"], False)  # a dated id of the same model
+
+    def test_a_stored_review_says_todays_reason_for_its_reviewer(self):
+        with mock.patch.object(review, "_TASK_REGISTERED", True), mock.patch.object(review, "_TASK_DEFAULTS", {}):
+            self.review(FakeCtx(FakeLlm(parsed=answer()), settings={"reviewer_model": "judge-9"}))
+            r = self.review(FakeCtx(FakeLlm(parsed=answer())))
+        self.assertTrue(r["cached"])
+        self.assertNotIn("judge-9", review.format_review(r))
+
     def test_hermes_refusal_retries_once_on_host_model(self):
         llm = FakeLlm(parsed=answer(), refuse_overrides=True)
         ctx = FakeCtx(llm, caps={"llm.model_override"}, settings={"reviewer_model": "judge-model"})

@@ -1009,7 +1009,7 @@ async function settingsBadgesAndNotices() {
   check('reviewer: Hermes’s pick has nothing to give back', press('Choose a model…') && !press('Use Hermes’s pick') && page.textContent.includes('Hermes’s own pick'), page.textContent)
   press('Choose a model…').click()
   await sleep(50)
-  check('reviewer: the menu is of this chat, through Hermes', S.preview.modelMenu.sessionId === 'chat-1' && typeof S.preview.modelMenu.request === 'function' && S.preview.modelMenu.controller.current.model === 'reader')
+  check('reviewer: the menu is of this chat, through Hermes', S.preview.modelMenu.sessionId === 'chat-1' && typeof S.preview.modelMenu.request === 'function' && S.preview.modelMenu.controller.current.model === '')
   const picks = kinds('did').length
   S.preview.modelMenu.controller.setOptions({ effort: 'high' }, {})
   check('reviewer: an effort is said, not saved', kinds('did').length === picks && toasts().includes('no effort of its own'), toasts())

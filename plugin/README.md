@@ -558,7 +558,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   the session's directories to find git repositories.
 - **Reads Hermes's config** through Hermes's own APIs: its plugin settings (`ctx.get_config`: `auto_review`,
   `max_bounces`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
-  (`load_config_readonly`) your main model and provider, the first fallback's provider and model names (from
+  (`load_config_readonly`) your main model and provider, the models and providers you let this plugin ask for
+  (`plugins.entries.foreman.llm.allowed_models` and `allowed_providers`), the first fallback's provider and model names (from
   `fallback_providers` or the older `fallback_model`, and whether an entry sets a `base_url`, whose value is not
   used), the provider and model picked for **Foreman review** (`auxiliary.foreman_review`), `agent.max_verify_nudges`, and `plugins.disabled`, to know whether you turned Foreman off; nothing else of it.
 - **Other parts of Hermes it imports**, each guarded, beyond the ones named here: `gateway.session_context` (which
@@ -861,6 +862,8 @@ The detail, version by version:
   counts nowhere, with the same gate, and one that GitHub does not find can be left. A renamed one is followed.
 - **You can pick the reviewer in Foreman's settings page**, in Hermes's own model menu. And a `reviewer_model` that Hermes did not
   let Foreman use no longer sends the review to the chat's own model: Hermes's pick for Foreman review does it.
+- **A review says which model really answered.** When the reviewer you set had no quota left and Hermes answered with another
+  model, the review was still shown as the one you set. A reviewer of the chat's own provider is now asked for by its provider too.
 - **An exception that left the code stops waiting for you**, once its branch was read whole without it or its pull request ended.
 - **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
   `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file

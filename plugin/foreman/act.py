@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from typing import Any, Callable, Optional
 
 from . import board, detector, gate, notify, pipeline, review, running, where
@@ -270,6 +271,7 @@ def _set(params: dict, keys: tuple) -> tuple:
 
 
 MAX_MODEL = 200
+_saving = threading.Lock()  # two windows' choices are saved one after the other
 
 
 def _named(value: Any) -> bool:
@@ -281,11 +283,12 @@ def _named(value: Any) -> bool:
 def _save_reviewer(provider: str, model: str) -> str:
     # The model goes first out and last in: a review that starts meanwhile, or a write that fails, finds no choice of
     # Foreman's own (Hermes's pick counts), never one provider with another's model.
-    for done, (key, value) in enumerate([("reviewer_model", ""), ("reviewer_provider", provider)]
-                                        + ([("reviewer_model", model)] if model else [])):
-        problem = notify._set(key, value)
-        if problem is not None:
-            return notify.not_saved(problem) + (". Until you choose again, Hermes's own pick reviews." if done else "")
+    with _saving:
+        for done, (key, value) in enumerate([("reviewer_model", ""), ("reviewer_provider", provider)]
+                                            + ([("reviewer_model", model)] if model else [])):
+            problem = notify._set(key, value)
+            if problem is not None:
+                return notify.not_saved(problem) + (". Until you choose again, Hermes's own pick reviews." if done else "")
     who = review.reviewer_now(board._CTX)
     same = " It is the same model that writes the code: another one finds more." if who["same_model"] else ""
     if not model:
@@ -298,12 +301,11 @@ def _reviewer(params: dict) -> tuple:
     provider, model = params.get("provider"), params.get("model")
     if not _named(provider) or not _named(model) or bool(provider) != bool(model):
         raise Refused("Foreman: that is not a model Hermes lists. Nothing was changed.")
-    # Without the grant Hermes would refuse the model at the review: a choice that cannot count is not saved.
-    missing = review.missing_grants(board._CTX, review.hermes_config(), provider) if model else []
-    if missing:
-        raise Refused("Foreman: Hermes has not granted Foreman %s, which %s needs. Run `hermes plugins enable foreman` in "
-                      "a terminal, or choose it in Settings → Models → Auxiliary → Foreman review. Nothing was changed."
-                      % (" and ".join("`%s`" % c for c in missing), review._label(provider, model)))
+    # A choice that Hermes would refuse at the review is not saved.
+    refused = review.may_ask(board._CTX, review.hermes_config(), provider, model)[1] if model else ""
+    if refused:
+        raise Refused("Foreman: it cannot ask for %s: %s. You can also choose the reviewer in Settings → Models → Auxiliary "
+                      "→ Foreman review. Nothing was changed." % (review._label(provider, model), refused))
     return (lambda: _save_reviewer(provider, model)), "reviewer %s" % (review._label(provider, model) if model else "Hermes's pick")
 
 

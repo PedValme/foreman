@@ -205,7 +205,7 @@ class Changing(SettingsCase):
         self.ctx.has_capability = lambda name: name in granted
         self.assertIn("`llm.model_override` and `llm.provider_override`", self.refused("reviewer", provider="third", model="big-3"))
         granted.add("llm.model_override")
-        self.assertIn("not granted Foreman `llm.provider_override`, which", self.refused("reviewer", provider="third", model="big-3"))
+        self.assertIn("was not granted `llm.provider_override` (run", self.refused("reviewer", provider="third", model="big-3"))
         self.assertEqual((self.ctx.saved, running.records()), ([], []))
         self.pick("acme", "writer-2")  # of the active provider: it needs no other grant
         self.assertEqual(self.ctx.saved[-1], ("reviewer_model", "writer-2"))
@@ -213,6 +213,19 @@ class Changing(SettingsCase):
         self.assertEqual(self.ask()["reviewer"]["pick"], {"chosen": True, "model": False, "provider": False})
         self.pick("", "")  # to give it back needs none
         self.assertEqual(self.ctx.settings["reviewer_model"], "")
+
+    def test_a_reviewer_hermes_does_not_list_is_not_saved(self):
+        llm = {}
+        self.config["plugins"] = {"entries": {"foreman": {"llm": llm}}}
+        for lists in ({"allowed_models": ["other-1"]}, {"allowed_providers": ["other"]}, {"allowed_models": []}):
+            llm.clear()
+            llm.update(lists)
+            self.assertIn("does not list it", self.refused("reviewer", provider="third", model="big-3"))
+        self.assertEqual(self.ctx.saved, [])
+        llm.clear()
+        llm.update(allowed_models=[" BIG-3 "], allowed_providers=["*"])
+        self.pick("third", "big-3")
+        self.assertEqual(self.ctx.settings["reviewer_model"], "big-3")
 
     def test_only_a_provider_and_a_model(self):
         for provider, model in (("third", ""), ("", "big-3"), (None, None), ("third", None), ("third", 3), ("third", ["big-3"]),

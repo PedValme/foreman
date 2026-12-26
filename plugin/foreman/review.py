@@ -571,8 +571,8 @@ def task_route(cfg: dict) -> tuple:
 
 
 def hermes_config() -> dict:
-    """Hermes's config through its documented reader; {} when unavailable. Only the main model and the fallback
-    chain's provider and model names are used from it."""
+    """Hermes's config through its documented reader; {} when unavailable. Only the main model, the fallback chain's
+    provider and model names, and the lists of what this plugin may ask for are used from it."""
     try:
         from hermes_cli.config import load_config_readonly
         cfg = load_config_readonly() or {}
@@ -655,12 +655,32 @@ def same_model_id(a: str, b: str) -> bool:
     return bool(ka and kb) and (ka == kb or ka.startswith(kb + "-") or kb.startswith(ka + "-"))
 
 
-def missing_grants(ctx: Any, cfg: dict, provider: str) -> list:
-    """The capabilities Hermes has not granted Foreman to review with a model of ``provider`` ("" is the active one)."""
+def _listed(cfg: dict, kind: str, value: str) -> bool:
+    """Whether Hermes's own list for this plugin (``plugins.entries.foreman.llm.allowed_models`` or ``allowed_providers``)
+    lets it ask for ``value``; no list allows all, as in Hermes."""
+    at: Any = cfg
+    for key in ("plugins", "entries", "foreman", "llm", "allowed_%ss" % kind):
+        at = at.get(key) if isinstance(at, dict) else None
+    allowed = [v.strip().lower() for v in at if isinstance(v, str)] if isinstance(at, list) else ["*"]
+    return "*" in allowed or value.strip().lower() in allowed
+
+
+def may_ask(ctx: Any, cfg: dict, provider: str, model: str) -> tuple:
+    """(the provider to name in the call, why Hermes would refuse that call or ""). The active provider is named too when
+    Foreman may: without it Hermes routes the call by itself, to the chat's provider, or back to the chat's model."""
     main_provider, _model = main_route(cfg)
-    another = provider and not (main_provider and provider.lower() == main_provider)
-    needed = ["llm.model_override"] + (["llm.provider_override"] if another else [])
-    return [c for c in needed if not _granted(ctx, c)]
+    if provider and main_provider and provider.lower() == main_provider \
+            and not (_granted(ctx, "llm.provider_override") and _listed(cfg, "provider", provider)):
+        provider = ""
+    needed = ["llm.model_override"] + (["llm.provider_override"] if provider else [])
+    missing = [c for c in needed if not _granted(ctx, c)]
+    if missing:
+        return provider, "Foreman was not granted %s (run `hermes plugins enable foreman` to review the grant)" \
+            % " and ".join("`%s`" % c for c in missing)
+    for kind, value in (("provider", provider), ("model", model)):
+        if value and not _listed(cfg, kind, value):
+            return provider, "Hermes's `plugins.entries.foreman.llm.allowed_%ss` does not list it" % kind
+    return provider, ""
 
 
 def choose_model(ctx: Any, cfg: dict) -> Choice:
@@ -678,17 +698,14 @@ def choose_model(ctx: Any, cfg: dict) -> Choice:
         notes = ["Your Hermes fallback runs on a custom endpoint, which plugins cannot select; set `reviewer_model` "
                  "for an independent review."] if source == "fallback" and _has_custom_fallback(cfg) else []
         return Choice(None, None, "default", notes)
-    if provider and main_provider and provider.lower() == main_provider:
-        provider = ""  # same provider: only the model changes
-    missing = missing_grants(ctx, cfg, provider)
-    if missing:
+    asked = _label(provider, model)
+    provider, refused = may_ask(ctx, cfg, provider, model)
+    if refused:
         # Hermes's own pick needs no grant: a setting that cannot count never makes the review fall to the chat's model.
         task = TASK if source == "setting" and _TASK_REGISTERED else None
         where = "the `reviewer_model` setting" if source == "setting" else "your Hermes fallback model"
-        return Choice(None, None, "task" if task else "default", [
-            "%s asks for %s, but Foreman was not granted %s (run `hermes plugins enable foreman` to review the grant); "
-            "using %s." % (where.capitalize(), _label(provider, model), " and ".join("`%s`" % c for c in missing),
-                           "Hermes's pick for Foreman review" if task else "the host's model")], task=task)
+        return Choice(None, None, "task" if task else "default", ["%s asks for %s, but %s; using %s." % (
+            where.capitalize(), asked, refused, "Hermes's pick for Foreman review" if task else "the host's model")], task=task)
     return Choice(provider or None, model, source)
 
 
@@ -1177,6 +1194,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     b = bounded(target.diff, target.omitted)
     cfg = hermes_config()
     choice = choose_model(ctx, cfg)
+    chosen_with = list(choice.notes)  # why this reviewer: said of today's choice, also with a stored review
     key = cache_key(target.diff, reviewer_key(choice, cfg))
     deterministic = {"blocked": target.det_blocked, "findings": target.deterministic, "note": target.det_note,
                      "verdict": target.det_verdict, "errors": target.det_errors}
@@ -1190,6 +1208,9 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
         # stored review was reviewed by nobody, and one removed since is missing from nothing.
         stored["coverage"] = b.to_dict()
         stored["verdict"] = _final_verdict(stored, target.det_blocked, b.complete)
+        if "choice_notes" in stored:
+            stored["model_notes"] = chosen_with + [n for n in stored.get("model_notes") or [] if n not in stored["choice_notes"]]
+            stored["choice_notes"] = chosen_with
         stored.pop("saved", None)
         # the same diff at a new head (GitHub's "Update branch", a rebase): the review covers it as it is
         moved = bool(target.head and stored.get("head") != target.head
@@ -1240,9 +1261,18 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     # model in the session): unknown, not "different".
     ran = str(_attr(result, "model", "") or "").strip() if result is not None and not error else ""
     shown_provider, shown_model, same = _route(choice, cfg, ran, str(_attr(result, "provider", "") or "") if ran else "")
-    record["model"] = {"provider": shown_provider, "model": shown_model, "source": choice.source,
+    source, notes = choice.source, list(choice.notes)
+    if ran and choice.override and not same_model_id(ran, choice.model or "") \
+            and not callable(getattr(ctx, "foreman_finish_review", None)):  # there the model asked for is only a name
+        # Hermes answers with another model when the one asked for fails (its quota, for one): that one is named, and it
+        # is not called independent on a differing id alone.
+        notes.append("Hermes answered with %s, not with %s, which was asked for; `/foreman review --fresh` asks again."
+                     % (_one_line(ran), _label(choice.provider, choice.model)))
+        source, shown_provider, shown_model = "default", "", ""
+        same = True if same_model_id(ran, main_route(cfg)[1]) else None
+    record["model"] = {"provider": shown_provider, "model": shown_model, "source": source,
                        "same_as_author": same, "attributed_to": attributed, "ran": ran}
-    record["model_notes"] = list(choice.notes)
+    record["model_notes"], record["choice_notes"] = notes, chosen_with
     # The key of the reviewer that really ran (Hermes may have refused the override); the requested key points to
     # the same record, which names the model that ran, so asking again does not call the model again.
     actual = cache_key(target.diff, reviewer_key(choice, cfg))
