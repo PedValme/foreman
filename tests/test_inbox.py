@@ -113,7 +113,7 @@ class TheNumber(unittest.TestCase):
 
     def test_history_never_counts_however_long(self):
         box = inbox.inbox([card(i, stage="merged") for i in range(200)], repos={}, now=NOW)
-        self.assertEqual((box["total"], box["certain"], inbox.sentence(box, NOW)), (0, True, "Nothing needs you"))
+        self.assertEqual((box["total"], box["certain"], inbox.sentence(box, NOW)), (0, True, "Nothing needs your decision"))
 
     def test_every_card_counts_past_what_a_list_shows(self):
         self.assertEqual(inbox.inbox([ready(i) for i in range(1, 202)], repos=ANSWERED, now=NOW)["total"], 201)
@@ -123,9 +123,9 @@ class TheNumber(unittest.TestCase):
         for box in (inbox.inbox([moving], now=NOW), inbox.inbox([moving], repos={"acme/shop": {"at": NOW, "why": "no network"}}, now=NOW),
                     inbox.inbox([card(1, github=github())], repos=ANSWERED, now=NOW), inbox.inbox([], now=NOW, problem="unreadable")):
             self.assertEqual((box["total"], box["certain"]), (0, False))
-            self.assertNotRegex(inbox.sentence(box, NOW), r"^Nothing needs you( ·|$)")
+            self.assertNotRegex(inbox.sentence(box, NOW), r"^Nothing needs your decision( ·|$)")
         sure = inbox.inbox([moving], repos=ANSWERED, now=NOW)
-        self.assertEqual(inbox.sentence(sure, NOW), "Nothing needs you · checked 2 min ago")
+        self.assertEqual(inbox.sentence(sure, NOW), "Nothing needs your decision · checked 2 min ago")
         self.assertTrue(inbox.inbox([card("x", "branch", repo="local/shop")], now=NOW)["certain"])  # no remote, nothing to ask
 
     def test_a_pull_request_the_gate_has_a_question_about_is_not_a_plain_zero(self):
@@ -137,7 +137,7 @@ class TheNumber(unittest.TestCase):
 
     def test_a_repository_with_no_card_yet_that_did_not_answer_is_not_a_plain_zero(self):
         box = inbox.inbox([], repos={"acme/shop": {"at": None, "why": "no network"}, "acme/ok": {"at": NOW, "why": None}}, now=NOW)
-        self.assertEqual((box["certain"], box["unchecked"]), (False, [{"repo": "acme/shop", "why": "no network"}]))
+        self.assertEqual((box["certain"], box["unchecked"]), (False, [{"repo": "acme/shop", "why": "no network", "missing": False}]))
         same = inbox.inbox([card("x", "branch", repo="Acme/Shop")], repos={"Acme/Shop": {"at": NOW}, "acme/shop": {"why": "old"}}, now=NOW)
         self.assertEqual(same["unchecked"], [])  # one repository, however its name is written
 
@@ -157,7 +157,7 @@ class TheNumber(unittest.TestCase):
         box = inbox.inbox(items, repos={g: {"at": NOW - 60}, t: {"at": NOW - 60}}, now=NOW)
         self.assertEqual(sorted(i for i, r in box["rows"].items() if r["view"] == "yours"), ["%s#pr:%d" % (g, n) for n in (120, 128, 98, 99)])
         self.assertEqual((box["total"], box["certain"]), (4, True))
-        self.assertEqual(box["counts"], {"yours": 4, "blocked": 6, "moving": 3, "history": 16, "later": 0})  # the demos' three blocked, one merged
+        self.assertEqual(box["counts"], {"yours": 4, "blocked": 6, "moving": 3, "history": 16, "later": 0, "trials": 0})  # the demos' three blocked, one merged
         self.assertEqual(inbox.sentence(box, NOW), "4 things need your decision · checked 1 min ago")
 
 

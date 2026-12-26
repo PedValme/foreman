@@ -24,7 +24,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import act, board, commands, detector, gate, grants, notify, panel_api, pipeline, reconcile, review, where
+from . import act, board, commands, detector, gate, grants, inbox, notify, panel_api, pipeline, reconcile, review, where
 from .detector import MARKER, GitError, Repo
 from .verdicts import ALL, CLEAN
 
@@ -154,6 +154,10 @@ def _closes(refs: list) -> list:
     return [_said(ref) for ref in refs[:20]]
 
 
+def _is_for_trials(slug: str, root: str) -> bool:
+    return inbox.followed_as(pipeline.state()[0].get("follow"), slug, root) == inbox.TRIALS
+
+
 # ─── repositories ────────────────────────────────────────────────────────────
 
 def _repositories(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool) -> dict:
@@ -170,7 +174,8 @@ def _repositories(repo: Optional[str], change: Optional[str], keys: tuple, fresh
         slug = _slug(root)
         waiting = where._waiting(root, slug)[2]
         rows.append({"path": _said(root, 4096), "name": name if names.count(name) == 1 else _said(short[root]),
-                     "why": _said(why, panel_api.MAX_TEXT), "current": root == here, "waiting": waiting})
+                     "why": _said(why, panel_api.MAX_TEXT), "current": root == here, "waiting": waiting,
+                     "trials": _is_for_trials(slug, root)})
     return {"repositories": rows}
 
 
@@ -189,7 +194,7 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: 
             snap = board.snapshot(root)
         except board.GhError as e:
             reason = e.reason
-    prs, issues = [], []
+    prs, issues, own = [], [], slug
     if snap is not None:
         slug = snap["name"] or slug
         line: dict = {}
@@ -206,7 +211,7 @@ def _repository(repo: Optional[str], change: Optional[str], keys: tuple, fresh: 
                    "url": panel_api.https_url(i.get("url"))}
                   for i in snap["issues"][:MAX_ISSUES] if _number(i.get("number")) and i["number"] not in closed]
     return {"name": _name(root), "slug": _said(slug), "path": _said(root, 4096), "branch": branch, "prs": prs, "issues": issues,
-            "read_at": github.at, "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
+            "trials": _is_for_trials(own, root), "read_at": github.at, "github": _said(reason, panel_api.MAX_TEXT) if reason else None}
 
 
 # ─── change ──────────────────────────────────────────────────────────────────
@@ -429,7 +434,8 @@ def _ask_github(keys: tuple, fresh: bool = False) -> None:
 
 
 def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: bool, look: bool = False) -> dict:
-    """The person's turn, in every repository, the chat's first and the newest first; and what they put off. With
+    """The person's turn, in every repository, the chat's first and the newest first; what they put off; and, by view, the
+    ones that are not their turn (``lists``), with why each is there. ``trials`` has its exceptions beside its changes. With
     ``look``, GitHub is asked first; without it, only local files are read."""
     if look:
         _ask_github(keys, fresh)
@@ -439,7 +445,8 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
     rows = box["rows"]
     # The parts of a card that this file's own functions read, whatever a damaged one has in their place.
     items = [dict(i, stages=[s for s in i["stages"] if isinstance(s, dict)] if isinstance(i.get("stages"), list) else [])
-             for i in seen["cards"] if rows[i["id"]]["view"] == "yours"]
+             for i in seen["cards"] if rows[i["id"]]["view"] == "yours" and not rows[i["id"]]["trials"]]
+    apart = {a["id"] for a in seen["asks"] if a["trials"]}
     pending = grants.pending()
     roots = {str(e.get("root") or "") for e in items} | {str(e.get("repo") or "") for e in pending}
     places = board._probe_all([r for r in roots if os.path.isabs(r)] + ([here] if here else []))
@@ -466,17 +473,32 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
                 for placed, i in mine[:MAX_ROWS]], max(0, len(mine) - MAX_ROWS)
 
     (changes, more), (put_off, more_off) = shown(False), shown(True)
-    allows = []
+    def listed(view: str) -> dict:
+        found = [c for c in panel_api.in_order(seen["cards"], rows)
+                 if (rows[c["id"]]["trials"] if view == inbox.TRIALS else rows[c["id"]]["view"] == view and not rows[c["id"]]["trials"])]
+        out = []
+        for c in found[:MAX_ROWS]:
+            told, target = panel_api.placed(c, rows[c["id"]]), c["target"]
+            root, repo = str(c.get("root") or ""), str(c.get("repo") or "")
+            out.append({"number": _number(target.get("number")), "branch": _said(target.get("branch")),
+                        "title": _said(target.get("title"), panel_api.MAX_TITLE), "url": panel_api.https_url(target.get("url")),
+                        "repository": _name(root) if repo.startswith("local/") else _said(repo.rpartition("/")[2]), "slug": _said(repo),
+                        "path": _said(root, 4096), "current": bool(here) and repo == slugs.get(here), "age": _age(told["at"]),
+                        "view": told["view"], "why": told["why"], "said": told["said"], "ci": told["ci"]})
+        return {"rows": out, "more": max(0, len(found) - MAX_ROWS)}
+
+    allows, trial_allows = [], []
     for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending])[:MAX_ROWS]:
         root, (path, number) = str(e.get("repo") or ""), _placed(e)
-        allows.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
+        (trial_allows if panel_api.ask_id(e["key"]) in apart else allows).append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
                             "file": _said(path, panel_api.MAX_TEXT), "line": number,
                             "message": _said(e.get("message"), MAX_WORDS),
                             "marked_line": marked_line(root, e) if root in slugs else None,
                             "covers": commands._covers(str(e.get("rule") or ""))}, **placed))
     told = panel_api.summary(box)
     return {"total": told["total"], "news": told["news"], "sentence": told["sentence"], "inbox": told, "changes": changes, "put_off": put_off,
-            "allows": allows, "more": more + more_off + max(0, len(pending) - MAX_ROWS)}
+            "allows": allows, "lists": {**{v: listed(v) for v in ("blocked", "moving", "history")},
+                                        inbox.TRIALS: dict(listed(inbox.TRIALS), allows=trial_allows)}, "more": more + more_off + max(0, len(pending) - MAX_ROWS)}
 
 
 # ─── settings ────────────────────────────────────────────────────────────────

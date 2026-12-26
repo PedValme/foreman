@@ -92,7 +92,7 @@ def seen() -> dict:
     """What the count of what waits is made of (``panel_api.gather``), of this profile's files."""
     from . import panel_api, pipeline
     data, problem = pipeline.state()
-    return panel_api.gather(os.path.join(grants.store_dir(), pipeline.PIPELINE_FILE), state=(data["items"], problem))
+    return panel_api.gather(os.path.join(grants.store_dir(), pipeline.PIPELINE_FILE), state=(data["items"], problem, data.get("follow")))
 
 
 def _waiting(root: str, slug: str) -> tuple:

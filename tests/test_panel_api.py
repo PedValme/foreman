@@ -130,7 +130,8 @@ class PanelApiCase(unittest.TestCase):
         original = item()
         snap = self.snapshot(original)
         self.assertIsNone(snap["problem"])
-        self.assertEqual(snap["items"], [dict(original, view="moving", why="not_inspected", later=False, ci=None, baseline=False)])
+        self.assertEqual(snap["items"], [dict(original, view="moving", why="not_inspected", later=False, trials=False, ci=None, baseline=False,
+                                              said="its present commit was not inspected", at=original["updated"])])
 
     def test_every_documented_stage_is_kept(self):
         for stage in ("gate", "review", "bounced", "ready", "awaiting_owner", "merged", "rejected"):

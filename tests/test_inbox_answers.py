@@ -61,7 +61,7 @@ class OneNumber(AnswersCase):
         self.answered("acme/shop")
         snap, waiting = self.snapshot(), self.ask("waiting")
         self.assertEqual((snap["inbox"]["total"], waiting["total"], waiting["inbox"]["total"]), (3, 3, 3))
-        self.assertEqual(snap["inbox"]["counts"], {"yours": 2, "blocked": 0, "moving": 1, "history": 0, "later": 1})
+        self.assertEqual(snap["inbox"]["counts"], {"yours": 2, "blocked": 0, "moving": 1, "history": 0, "later": 1, "trials": 0})
         said = "3 things need your decision · 1 open pull request not inspected"
         self.assertEqual((snap["inbox"]["sentence"], waiting["sentence"], self.run_cmd("pipeline").splitlines()[0],
                           self.run_cmd("").splitlines()[0]), (said,) * 4)
@@ -80,7 +80,7 @@ class OneNumber(AnswersCase):
                 data["items"].append(dict(item, stage="merged"))
         pipeline._mutate(many)
         got = self.snapshot()
-        self.assertEqual((got["inbox"]["sentence"], got["inbox"]["counts"]["history"]), ("Nothing needs you", 150))
+        self.assertEqual((got["inbox"]["sentence"], got["inbox"]["counts"]["history"]), ("Nothing needs your decision", 150))
 
     def test_the_active_ones_come_first_and_the_cut_is_after_the_count(self):
         def many(data, meta):
@@ -111,7 +111,7 @@ class OneNumber(AnswersCase):
 
     def test_what_cannot_be_read_is_never_a_plain_zero(self):
         store = grants.store_dir()
-        self.assertEqual(self.snapshot()["inbox"]["sentence"], "Nothing needs you")  # nothing was ever recorded
+        self.assertEqual(self.snapshot()["inbox"]["sentence"], "Nothing needs your decision")  # nothing was ever recorded
         ready_card("acme/shop", "/x", 7)
         for name in (pipeline.PIPELINE_FILE, grants.GRANTS_FILE):
             path = os.path.join(store, name)
@@ -128,7 +128,7 @@ class OneNumber(AnswersCase):
                 pipeline._write(name, before)
         with open(os.path.join(store, pipeline.META_FILE), "w", encoding="utf-8") as fh:
             fh.write('{"repos": {"acme/shop": {"at": NaN, "why": 3}, "x": 4}}')
-        self.assertEqual(self.snapshot()["inbox"]["unchecked"], [{"repo": "acme/shop", "why": "not asked yet"}])
+        self.assertEqual(self.snapshot()["inbox"]["unchecked"], [{"repo": "acme/shop", "why": "not asked yet", "missing": False}])
 
     def test_damaged_cards_do_not_raise(self):
         ready_card("acme/shop", "/x", 7)

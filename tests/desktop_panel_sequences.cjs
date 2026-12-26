@@ -1171,18 +1171,18 @@ async function drawsWhatForemanDecides() {
 async function saysThatNothingWaits() {
   reset()
   const done = Array.from({ length: 100 }, (_, i) => placedAs(item(i + 1, { stage: 'merged', stages: OK }), 'history', 'merged'))
-  let snapshot = boxed(done, { counts: { history: 200 }, sentence: 'Nothing needs you · checked just now' })
+  let snapshot = boxed(done, { counts: { history: 200 }, sentence: 'Nothing needs your decision · checked just now' })
   const m = mount(() => Promise.resolve(snapshot))
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   await sleep(150)
-  check('zero: plainly, before anything else', m.paneEl.querySelector('.fm-first-line').textContent === 'Nothing needs you · checked just now' && m.paneEl.querySelectorAll('.fm-card').length === 0, m.text().slice(0, 300))
+  check('zero: plainly, before anything else', m.paneEl.querySelector('.fm-first-line').textContent === 'Nothing needs your decision · checked just now' && m.paneEl.querySelectorAll('.fm-card').length === 0, m.text().slice(0, 300))
   check('zero: finished changes are one folded line, also those of a moment ago', m.buttons('History (200)').length === 1 && m.buttons('History (200)')[0].getAttribute('aria-expanded') === 'false' && !m.text().includes('Just finished'), m.text())
-  check('zero: no number anywhere', m.chipEl.textContent === 'Foreman' && !m.paneEl.querySelector('.fm-tab-n') && m.chipEl.querySelector('button').getAttribute('aria-label').includes('Nothing needs you'), m.chipEl.innerHTML)
+  check('zero: no number anywhere', m.chipEl.textContent === 'Foreman' && !m.paneEl.querySelector('.fm-tab-n') && m.chipEl.querySelector('button').getAttribute('aria-label').includes('Nothing needs your decision'), m.chipEl.innerHTML)
   m.buttons('History (200)')[0].click()
   await sleep(100)
   check('history: opened, remembered, and it says what it does not list', m.paneEl.querySelectorAll('.fm-card').length === 100 && m.text().includes('and 100 more') && m.env.ctx.storage.get('historyOpen', false) === true)
   m.buttons('History (200)')[0].click()
-  snapshot = boxed([], { sentence: 'Nothing needs you as far as Foreman knows · 4 repositories not checked on GitHub',
+  snapshot = boxed([], { sentence: 'Nothing needs your decision as far as Foreman knows · 4 repositories not checked on GitHub',
     unchecked: ['a/a', 'b/b', 'c/c', 'd/d'].map(repo => ({ repo, why: repo === 'a/a' ? '<b>404</b>' : '' })) })
   await again()
   check('not known: what, as text, with a way to ask again', m.text().includes('Not known: a/a (<b>404</b>), b/b, c/c and 1 more') && m.buttons('Refresh').length === 1, m.text())

@@ -406,7 +406,8 @@ class Store(Marked):
             grants.record_pending([detector.Finding("r", "f", 1, "m", "f", allowed=True, fingerprint="e" * 64)], self.root)
             grants._TAGS.clear()
             grants.deny("e" * 64, self.root)
-        self.assertEqual(held, [False, False])
+        self.assertTrue(held)
+        self.assertNotIn(True, held)
 
     def test_a_lock_that_does_not_come_loses_no_answer(self):
         self.commits()

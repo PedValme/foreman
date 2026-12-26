@@ -59,7 +59,7 @@
     var unchecked = more.unchecked || []
     var total = counts.yours + asks.length + (more.choices || 0)
     var sure = !problem && !unread && !unchecked.length
-    var said = total ? total + (total === 1 ? ' thing needs' : ' things need') + ' your decision' : 'Nothing needs you' + (sure ? '' : ' as far as Foreman knows')
+    var said = total ? total + (total === 1 ? ' thing needs' : ' things need') + ' your decision' : 'Nothing needs your decision' + (sure ? '' : ' as far as Foreman knows')
     if (problem && problem !== 'missing') said = 'Foreman cannot read its own state (' + problem + '): it does not know what waits for you'
     else if (sure) said += ' \u00b7 checked just now'
     else {

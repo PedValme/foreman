@@ -153,6 +153,23 @@ def _later(params: dict, keys: tuple) -> tuple:
     return _typed(typed, keys), typed
 
 
+def _trials(params: dict, keys: tuple) -> tuple:
+    """This repository is for trials, or no longer is: the one the view names."""
+    if type(params.get("on")) is not bool:
+        raise Refused("Foreman: that button does not say what it changes. Nothing was changed.")
+    typed = "trials %s%s" % ("on" if params["on"] else "off", _repo(params))
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    return _typed(typed, keys), typed
+
+
+def _unfollow(params: dict, keys: tuple) -> tuple:
+    value = params.get("repo")
+    if not isinstance(value, str) or not _REPO.fullmatch(value) or ".." in value:
+        raise Refused("Foreman: that is not a repository's name.")
+    running.close_choice(keys)  # the person moved on: no older command goes on with it
+    return _typed("unfollow " + value, keys), "unfollow " + value
+
+
 def _decide(params: dict, keys: tuple) -> tuple:
     """The person's yes or no to one marked finding, in the repository its card is about."""
     from . import commands
@@ -266,8 +283,8 @@ def act(params: Any, sid: str) -> dict:
     elif action == "reject":
         do, typed = _reject(params, keys)
         work = _in_chat(cwd, keys, do)
-    elif action in ("later", "now"):
-        do, typed = _later(params, keys)
+    elif action in ("later", "now", "trials", "unfollow"):
+        do, typed = {"trials": _trials, "unfollow": _unfollow}.get(action, _later)(params, keys)
         work = _in_chat(cwd, keys, do)
     elif action in ("allow", "deny"):
         work, typed = _decide(params, keys)

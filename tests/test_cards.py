@@ -755,10 +755,10 @@ class TheFile(Cards):
             with open(store(), encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), junk)
             data, problem = pipeline.state()
-            self.assertEqual(data, {"version": 1, "items": []})
+            self.assertEqual(data, {"version": 1, "items": [], "follow": {}})
             self.assertEqual(problem, "unsupported" if "9" in junk else "unreadable")
         os.unlink(store())
-        self.assertEqual(pipeline.state(), ({"version": 1, "items": []}, None))  # missing is not unreadable
+        self.assertEqual(pipeline.state(), ({"version": 1, "items": [], "follow": {}}, None))  # missing is not unreadable
         pipeline.record_gate(self.ref(), "pass", "CLEAN")
         self.assertEqual(self.ids(), ["acme/widgets#pr:6"])
 
