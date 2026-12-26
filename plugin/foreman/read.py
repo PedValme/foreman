@@ -488,9 +488,12 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
         return {"rows": out, "more": max(0, len(found) - MAX_ROWS)}
 
     allows, trial_allows = [], []
-    for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending])[:MAX_ROWS]:
+    for placed, e in first([(row(str(e.get("repo") or ""), "", _age(e.get("created"))), e) for e in pending]):
+        into = trial_allows if panel_api.ask_id(e["key"]) in apart else allows
+        if len(into) >= MAX_ROWS:
+            continue
         root, (path, number) = str(e.get("repo") or ""), _placed(e)
-        (trial_allows if panel_api.ask_id(e["key"]) in apart else allows).append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
+        into.append(dict({"id": _said(e.get("id")), "rule": _said(e.get("rule")), "label": _label(e.get("rule")),
                             "file": _said(path, panel_api.MAX_TEXT), "line": number,
                             "message": _said(e.get("message"), MAX_WORDS),
                             "marked_line": marked_line(root, e) if root in slugs else None,
@@ -498,7 +501,7 @@ def _waiting(repo: Optional[str], change: Optional[str], keys: tuple, fresh: boo
     told = panel_api.summary(box)
     return {"total": told["total"], "news": told["news"], "sentence": told["sentence"], "inbox": told, "changes": changes, "put_off": put_off,
             "allows": allows, "lists": {**{v: listed(v) for v in ("blocked", "moving", "history")},
-                                        inbox.TRIALS: dict(listed(inbox.TRIALS), allows=trial_allows)}, "more": more + more_off + max(0, len(pending) - MAX_ROWS)}
+                                        inbox.TRIALS: dict(listed(inbox.TRIALS), allows=trial_allows)}, "more": more + more_off + max(0, len(pending) - len(apart) - MAX_ROWS)}
 
 
 # ─── settings ────────────────────────────────────────────────────────────────

@@ -45,11 +45,12 @@ MAX_FIRST_SCANS = 30         # the same for the look in which a repository answe
 FIRST_SCAN_SECONDS = 40.0    # there appears at once, not a few at a time as if it were new
 RESCAN_SECONDS = 10 * 60.0   # one that could not be read whole in that time is tried again after this
 MAX_TITLE = 300
-MAX_RECHECKS = 3             # repositories whose waiting exceptions are looked for again in one look
+RECHECK_SECONDS = 20.0       # for how long one look reads again the branches with exceptions that wait
 NO_SUCH = "GitHub shows no such repository to this login"
 
 _lock = threading.Lock()
 _busy: set = set()    # (data directory, host, repository) a look is asking about right now
+_reread: dict = {}    # (data directory, folder) -> when a look last read it for its exceptions
 _unread: dict = {}    # (data directory, card, head) -> when a scan of it did not end
 
 
@@ -105,24 +106,33 @@ def _look(roots: list, fresh: bool, again: bool = True) -> None:
 def _end_exceptions(places: "_Places") -> None:
     """The marked findings that wait and are not there to decide any more: their pull request ended, or a whole read of their
     branch, where it is checked out, does not find them. One that cannot be read now goes on waiting."""
-    waiting = [e for e in grants.pending() if e.get("branch") and isinstance(e.get("repo"), str)]
+    waiting = [e for e in grants.pending() if e.get("branch") and all(isinstance(e.get(k), str) for k in ("branch", "repo"))]
     if not waiting:
         return
-    data, over, left = pipeline.snapshot(), [], {}
+    there = board._probe_all(sorted({e["repo"] for e in waiting if os.path.isabs(e["repo"])}))
+    now = {r: Repo(r, budget=5).try_git("symbolic-ref", "--short", "-q", "HEAD") for r in there if there[r][0]}
+    data, over = pipeline.snapshot(), []
     for e in waiting:
+        if now.get(e["repo"]) == e["branch"]:
+            continue  # checked out: what is there decides, whatever became of a pull request
         prs = pipeline._prs_of(data, str(e.get("slug") or ""), e["branch"])
         own = pipeline._branch_card(data, str(e.get("slug") or ""), e["branch"])
         ends = [_epoch(inbox.ended(i)) for i in prs if pipeline._over(i)]
         if prs and len(ends) == len(prs) and (own is None or pipeline._over(own)) and max(ends) > e["created"]:
             over.append(e["key"])
-        else:
-            left.setdefault(e["repo"], set()).add(e["branch"])
     if over:
         grants.end(over)
     from . import commands
-    there = board._probe_all([r for r in left if os.path.isabs(r)])
-    for root in [r for r in there if there[r][0] and Repo(r, budget=5).branch() in left[r]][:MAX_RECHECKS]:
-        commands.verdict(root, record=False, settle=True)
+    store, began = grants.store_dir(), time.monotonic()
+    here = {e["repo"] for e in waiting if now.get(e["repo"]) == e["branch"]}
+    for root in sorted(here, key=lambda r: _reread.get((store, r), 0.0)):  # the one read longest ago first
+        left = began + RECHECK_SECONDS - time.monotonic()
+        if left <= 0 or time.monotonic() - _reread.get((store, root), -EVERY_SECONDS) < EVERY_SECONDS:
+            break
+        if len(_reread) > 500:
+            _reread.clear()
+        _reread[(store, root)] = time.monotonic()
+        commands.verdict(root, record=False, settle=True, budget=left)
 
 
 def _epoch(iso: str) -> float:

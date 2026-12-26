@@ -251,7 +251,8 @@ def _place(repo: str, branch: Optional[str]) -> dict:
 
 def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = None) -> None:
     """Remember marked findings so the user can list and allow them. One already decided does not wait again. ``branch``: the
-    one they are on, None for the one checked out and "" when that is not known here."""
+    one a read found them on, None for the one checked out and "" when that is not known here. A finding is one for all the
+    worktrees of a clone: found on two branches, or in two folders, it is of neither (``several``) and no read ends it."""
     findings = [f for f in findings if getattr(f, "fingerprint", "")]
     if not findings:
         return
@@ -264,8 +265,13 @@ def record_pending(findings: Iterable, repo: str = "", branch: Optional[str] = N
             key = _key(f.fingerprint, repo)
             if key in data["granted"] or key in data["denied"]:
                 continue
+            was, at = data["pending"].get(key, {}), dict(place)
+            if was.get("branch") and not at.get("branch"):
+                at.update(branch=was["branch"])
+            if was.get("several") or (was.get("branch") and (was["branch"] != at.get("branch") or was.get("repo") != repo)):
+                at.update(branch="", several=True)
             data["pending"][key] = {"id": f.short_id, "rule": f.rule, "location": f.location,
-                                    "message": f.message, "repo": repo, "created": now, **place}
+                                    "message": f.message, "repo": repo, "created": now, **at}
         _save(data)
 
 

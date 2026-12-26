@@ -198,10 +198,10 @@ _PERSON_WRITES = ("Foreman blocked this command: merging or rejecting a pull req
 _STATE_DIR = re.compile(r"(?:^|[\s\"'=:/\\~])\.foreman(?=$|[/\\\s\"'])")
 # What changes the person's own list: a pull request put off, a repository for trials, one not followed any more.
 LIST_WRITES = ("later", "trials", "unfollow")
-_LIST_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:later|unfollow|trials\W{1,3}(?:on|off))\b")
-_ALLOW_WORDS = re.compile(r"(?i)\bforeman\W{1,3}allow\b")
-_WRITE_WORDS = re.compile(r"(?i)\bforeman\W{1,3}(?:%s)\b" % "|".join(BOARD_WRITES))
-_EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W{1,3}reviewer\W{1,3}every-turn\b")
+_LIST_WORDS = re.compile(r"(?i)\bforeman\W+(?:later|unfollow|trials\b(?=.*\b(?:on|off)))\b")  # `--repo` goes anywhere
+_ALLOW_WORDS = re.compile(r"(?i)\bforeman\W+allow\b")
+_WRITE_WORDS = re.compile(r"(?i)\bforeman\W+(?:%s)\b" % "|".join(BOARD_WRITES))
+_EACH_TURN_WORDS = re.compile(r"(?i)\bforeman\W+reviewer\W+every-turn\b")
 _SETS_WHO = re.compile(r"(?im)(?:^|\\n)\s*/foreman(?::|\s)\s*reviewer[ \t]+\S")  # with an argument: it sets
 _PERSON_WHO = ("Foreman blocked this command: who reviews the agent's work is the user's decision, typed by them (%s). "
                "If another reviewer would be better, tell the user why.")

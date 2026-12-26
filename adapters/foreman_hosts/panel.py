@@ -116,15 +116,26 @@ def later(host: core.Host, rest: str, cwd: str, session: str, confirm=None) -> s
 def mark(host: core.Host, name: str, rest: str, cwd: str, session: str, confirm=None) -> str:
     """``trials`` and ``unfollow`` as typed: the command's own work. ``confirm`` is asked first, of what would change."""
     from foreman import commands
-    fn, words = commands.SUBCOMMANDS[name][0], " ".join(rest.split())
-    if words and confirm and not confirm({"trials on": "Is this repository for trials? What waits there will not be counted or told.",
-                                          "trials off": "Count what waits in this repository again?"}.get(
-            "%s %s" % (name, words.split()[0].lower()), "Stop following this repository?") + "\n\n%s %s" % (name, words)):
-        return "Foreman: you did not confirm it, so nothing was done."
+    keys = standin._keys(session)
 
     def work() -> str:
-        board.CHAT.set(where.target(cwd, standin._keys(session)) + (where.folder(cwd),))
-        return fn(rest, standin._keys(session), None)
+        board.CHAT.set(where.target(cwd, keys) + (where.folder(cwd),))
+        if rest and confirm:
+            if name == "trials":
+                words, _repo, _problem = board.take_repo_option(rest)
+                slug, root, problem = commands.trials_target(rest, keys)
+                if problem or [w.lower() for w in words] not in (["on"], ["off"]):
+                    return problem or commands.TRIALS_USAGE
+                held = "%s (%s)" % (slug, root)
+                question = "Is %s for trials? What waits there will not be counted or told." if words[0].lower() == "on" else \
+                    "Count what waits in %s again?"
+            else:
+                held, question = rest, "Stop following %s? Its changes go to the history."
+            if not confirm(question % held):
+                return "Foreman: you did not confirm it, so nothing was done."
+            if name == "trials" and commands.trials_target(rest, keys)[:2] != (slug, root):
+                return "Foreman: that is about another repository now, so nothing was changed."
+        return commands.SUBCOMMANDS[name][0](rest, keys, None)
     with standin._bound(host, standin._Context(host, cwd, None)):
         return contextvars.copy_context().run(work)
 

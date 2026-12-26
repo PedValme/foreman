@@ -2514,7 +2514,7 @@ def split_marked(findings: Iterable, repo: str = "") -> tuple:
             waiting.append(f)
     if waiting:
         try:
-            grants.record_pending(waiting, repo)
+            grants.record_pending(waiting, repo, "")  # what a command would do: not always of the branch checked out here
         except Exception:
             logger.warning("foreman: cannot record pending findings", exc_info=True)
     return blocking, waiting

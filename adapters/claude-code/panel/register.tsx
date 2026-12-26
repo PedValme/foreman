@@ -715,6 +715,7 @@ export const register: Register = (hook, options) => {
     const others = (repo?.prs ?? []).filter(p => !mine.has(`${repo?.path}#${p.number}`))
     return page(
       <Box flexDirection="column">
+        {heading('Foreman', true)}
         {w === null || failed.waiting ? unread('waiting', 'Reading…') : headline !== undefined ? (
           <Box flexDirection="column">
             <Text bold color={!isSure ? 'warning' : count(w) === 0 ? 'success' : undefined}>
@@ -723,7 +724,6 @@ export const register: Register = (hook, options) => {
             {w.inbox?.detail ? <Text dimColor>{w.inbox.detail}</Text> : null}
           </Box>
         ) : <Text bold>{w.problem || w.sentence || w.inbox?.sentence || w.inbox?.problem || (count(w) ? `${count(w)} waiting for you` : 'Nothing waits for you.')}</Text>}
-        {heading('Foreman', true)}
       </Box>,
       repo === null || repo.problem !== null ? (
         repo?.problem ? <Text dimColor>{repo.problem}</Text> : unread('repository', 'Reading the repository…')

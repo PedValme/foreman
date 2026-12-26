@@ -35,7 +35,7 @@ def _dedupe(findings: list) -> list:
 
 
 def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = None, record: bool = True,
-            settle: Optional[bool] = None) -> dict:
+            settle: Optional[bool] = None, budget: Optional[float] = None) -> dict:
     """The verdict for the repository that contains ``path`` (default: the session's directory): the branch against
     its base plus the uncommitted changes. ``chosen_from`` says how the repository was found. Without ``record`` the
     marked findings are not noted as waiting for the person: nothing is written. ``settle`` (as ``record``, unless given): the
@@ -59,7 +59,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
         return {"verdict": "NO_REPOSITORY", "path": where, "chosen_from": how,
                 "message": "%s (%s) is not inside a git repository. Give a path: `/foreman status <path>`."
                            % (where, HOW.get(how, how))}
-    repo, began = Repo(root, budget=STATUS_BUDGET_SECONDS), time.time()
+    repo, began = Repo(root, budget=budget or STATUS_BUDGET_SECONDS), time.time()
     try:
         branch = detector.scan_branch(repo)
         worktree = detector.scan_worktree(repo)
@@ -81,7 +81,7 @@ def verdict(path: Optional[str] = None, *keys: str, platform: Optional[str] = No
             logger.warning("foreman: cannot record pending findings", exc_info=True)
     name = repo.branch()
     # A whole read only: with errors, or with no base but the branch itself, something of it was not looked at.
-    if (record if settle is None else settle) and not errors and branch.base and name not in ("HEAD", branch.base_label):
+    if (record if settle is None else settle) and not errors and not repo.timed_out and branch.base and name not in ("HEAD", branch.base_label):
         try:
             grants.end_missing(root, name, [f.fingerprint for f in findings], began)
         except Exception:
@@ -412,7 +412,7 @@ def listed(word: str) -> str:
     out = [_board.wrap(inbox.sentence(box, time.time())), "", "%s (%d%s):" % (name, len(cards) + len(asks), ", " + note if note else "")]
     out += [_waiting_line(e) for e in asks[:MAX_LISTED]]
     for c in cards[:MAX_LISTED]:
-        out += [_board.trim("  " + _ref(c), _board.WIDTH), "    " + _one(inbox.say(c, rows[c["id"]]["why"]), _board.WIDTH - 4)]
+        out += ["  " + _board.trim(_ref(c), _board.WIDTH - 2), "    " + _one(inbox.say(c, rows[c["id"]]["why"]), _board.WIDTH - 4)]
     if len(cards) > MAX_LISTED:
         out.append("  ... and %d more" % (len(cards) - MAX_LISTED))
     return "\n".join(out if cards or asks else out[:1] + ["", "%s: nothing." % name])
@@ -483,6 +483,22 @@ def put_off(root: str, number: int, head: str = "", undo: bool = False) -> str:
 TRIALS_USAGE = "Usage: /foreman trials [on|off] [--repo <owner/name or path>]. Nothing was changed."
 
 
+def trials_target(args: str, keys: tuple = (), platform: Optional[str] = None) -> tuple:
+    """(name, folder, None) of the repository ``trials`` is about, or (None, None, why not). One with changes here counts by
+    its name or its folder, though that folder is not there any more."""
+    from . import pipeline
+    _words, named, _problem = _board.take_repo_option(args or "")
+    card = next((i for i in pipeline.snapshot()["items"] if named and named in (i.get("root"), i.get("repo"))), None)
+    if card is not None:
+        return card["repo"], card["root"], None
+    _words, root, problem = _board.root_for(args, keys, platform)
+    return (None, None, problem) if problem else (review.slug_of(Repo(root, budget=5)), root, None)
+
+
+def _named(slug: str, root: str) -> str:
+    return _one(os.path.basename(root) if slug.startswith("local/") else slug, 120)
+
+
 def cmd_trials(args: str, keys: tuple = (), platform: Optional[str] = None) -> str:
     """A repository for trying things: what waits there is told apart and is in no number. The gate is the same there."""
     from . import inbox, pipeline
@@ -493,17 +509,10 @@ def cmd_trials(args: str, keys: tuple = (), platform: Optional[str] = None) -> s
                          if names else ["Foreman: no repository is marked as for trials. `/foreman trials on` marks this one."])
     if len(words) != 1 or words[0].lower() not in ("on", "off"):
         return _problem or TRIALS_USAGE
-    # One with changes here counts by its name or its folder, though that folder is not there any more.
-    card = next((i for i in pipeline.snapshot()["items"] if _repo and _repo in (i.get("root"), i.get("repo"))), None)
-    if card is not None:
-        slug, root = card["repo"], card["root"]
-    else:
-        _words, root, problem = _board.root_for(args, keys, platform)
-        if problem:
-            return problem
-        slug = review.slug_of(Repo(root, budget=5))
-    on = words[0].lower() == "on"
-    name = _one(os.path.basename(root) if slug.startswith("local/") else slug, 120)
+    slug, root, problem = trials_target(args, keys, platform)
+    if problem:
+        return problem
+    on, name = words[0].lower() == "on", _named(slug, root)
     changed = pipeline.set_trials(slug, root, on)
     if changed is None:
         return "Foreman: it could not be saved, so nothing was changed."

@@ -10,7 +10,7 @@ from test_inbox import A, ANSWERED, NOW, card, evidence, github, ready
 from test_inbox_answers import AnswersCase
 from test_read import SID, ready_card
 from test_reconcile import SHOP, LookCase, pull
-from foreman import act, commands, detector, grants, inbox, panel_api, pipeline
+from foreman import act, commands, detector, gate, grants, inbox, panel_api, pipeline, reconcile
 
 TRIALS = {"acme/shop": {"as": "trials", "at": NOW}}
 MERGED = [{"name": "owner", "status": "approved"}]
@@ -125,6 +125,17 @@ class Marked(AnswersCase):
         self.feature()
         self.assertEqual(commands.verdict(self.root)["verdict"], "BLOCKED")
 
+    def test_its_exceptions_do_not_take_the_place_of_the_ones_that_count(self):
+        data, now = grants._load(), time.time()
+        for n in range(61):
+            repo, slug = ("/gone", "acme/shop") if n else ("/x", "acme/real")
+            data["pending"]["%064x:t" % n] = {"id": "%08x" % n, "rule": "test-skipped", "location": "a.py:1", "message": "m", "repo": repo, "slug": slug, "created": now + n - 61}
+        grants._save(data)
+        pipeline.set_trials("acme/shop", "/gone", True)
+        waiting = self.ask("waiting")
+        self.assertEqual((waiting["total"], [a["id"][:8] for a in waiting["allows"]], waiting["more"], len(waiting["lists"]["trials"]["allows"])),
+                         (1, ["00000000"], 0, 50))
+
     def test_it_tells_nobody(self):
         sent = []
         self.addCleanup(setattr, pipeline, "NOTIFIER", pipeline.NOTIFIER)
@@ -233,6 +244,7 @@ class Follows(LookCase):
 class ExceptionsThatAreGone(LookCase):
     def setUp(self):
         super().setUp()
+        reconcile._reread.clear()
         self.git("checkout", "-q", "-b", "feat/x")
         self.line = "@pytest.mark." + "skip  # " + commands.MARKER + " slow\n"
         self.write("tests/test_x.py", "import pytest\n" + self.line + "def test_x(): assert True\n")
@@ -246,10 +258,12 @@ class ExceptionsThatAreGone(LookCase):
         self.look()
         self.assertEqual(len(grants.pending()), 1)  # it is there
         self.commit("marked")
+        reconcile._reread.clear()
         self.look()
         self.assertEqual(len(grants.pending()), 1)  # and there once committed
         self.clean()
         self.commit("fixed")
+        reconcile._reread.clear()
         self.look()
         self.assertEqual(grants.pending(), [])
 
@@ -272,6 +286,67 @@ class ExceptionsThatAreGone(LookCase):
         with mock.patch.object(detector, "scan_worktree", side_effect=lambda repo: detector.Report(repo.root, "worktree", findings=[], errors=["x"])):
             self.assertEqual(commands.verdict(self.root)["errors"], ["x"])
         self.assertEqual(len(grants.pending()), 1)
+
+    def waits(self):
+        reconcile._reread.clear()
+        self.later()
+        self.look()
+        return len(grants.pending())
+
+    def gate(self, command):
+        out = gate.on_pre_tool_call("terminal", {"command": command, "workdir": self.root}, task_id="t", session_id="t")
+        self.assertEqual(out["action"], "block")
+
+    def test_what_only_a_command_showed_is_not_looked_for_in_this_branch(self):
+        self.commit("marked")
+        for item in grants.pending():
+            grants.end([item["key"]])
+        self.git("checkout", "-q", "main")
+        self.git("checkout", "-q", "-b", "other")
+        self.write("app.py", "z = 3\n")
+        self.commit("other")
+        self.gate("git push origin feat/x")
+        self.assertEqual((len(grants.pending()), self.waits()), (1, 1))
+        self.write("app.py", "z = 4\n")
+        self.git("add", "-A")
+        self.gate("git commit -m 'uses ghp_%s %s'" % ("a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", commands.MARKER))
+        self.assertEqual((len(grants.pending()), self.waits()), (2, 2))
+
+    def test_the_gate_does_not_forget_where_a_read_found_it(self):
+        self.commit("marked")
+        self.gate("git push origin feat/x")
+        self.assertEqual([e["branch"] for e in grants.pending()], ["feat/x"])
+
+    def test_one_on_two_branches_is_not_ended_by_one_of_them(self):
+        self.commit("marked")
+        other = os.path.join(self.tmp, "tree")
+        self.git("worktree", "add", "-q", "-b", "feat/y", other)
+        commands.verdict(other)
+        self.assertEqual(len(grants.pending()), 1)
+        self.write(os.path.join(other, "tests", "test_x.py"), "import pytest\ndef test_x(): assert True\n")
+        self.look(other)
+        commands.verdict(other)
+        commands.verdict(other)
+        self.assertEqual(len(grants.pending()), 1)
+
+    def test_a_branch_is_read_again_once_a_minute(self):
+        with mock.patch.object(commands, "verdict") as read_again:
+            for _ in range(3):
+                self.look()
+        self.assertEqual(read_again.call_count, 1)
+
+    def test_a_damaged_one_does_not_stop_the_others(self):
+        data = grants._load()
+        data["pending"]["f" * 64 + ":x"] = {"id": "x", "branch": ["a"], "repo": self.root, "created": time.time()}
+        grants._save(data)
+        self.clean()
+        self.assertEqual(self.waits(), 1)
+
+    def test_a_merged_pull_request_does_not_end_what_is_still_here(self):
+        self.card(1, head=A)
+        ended = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        self.hub.repos[SHOP] = [dict(pull(1, state="MERGED"), closedAt=ended)]
+        self.assertEqual(self.waits(), 1)
 
     def test_it_ends_with_its_pull_request(self):
         self.commit("marked")
