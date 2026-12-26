@@ -611,6 +611,16 @@ class ModelChoice(ReviewCase):
         self.assertIn("was not granted `llm.provider_override`", text)
         self.assertIn(review.SAME_MODEL, text)
 
+    def test_a_setting_without_its_grant_leaves_hermes_pick(self):
+        defaults = {"provider": "otherprov", "model": "other-model"}
+        with mock.patch.object(review, "_TASK_REGISTERED", True), mock.patch.object(review, "_TASK_DEFAULTS", defaults):
+            llm = FakeLlm(parsed=answer(), provider="otherprov", model="other-model")
+            r = self.review(FakeCtx(llm, settings={"reviewer_model": "judge-model"}), cfg=WITH_FALLBACK)
+        self.assertEqual(llm.calls[0]["task"], review.TASK)
+        self.assertNotIn("model", llm.calls[0])
+        self.assertIs(r["model"]["same_as_author"], False)
+        self.assertIn("using Hermes's pick for Foreman review", review.format_review(r))
+
     def test_hermes_refusal_retries_once_on_host_model(self):
         llm = FakeLlm(parsed=answer(), refuse_overrides=True)
         ctx = FakeCtx(llm, caps={"llm.model_override"}, settings={"reviewer_model": "judge-model"})

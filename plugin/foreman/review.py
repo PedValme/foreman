@@ -655,6 +655,14 @@ def same_model_id(a: str, b: str) -> bool:
     return bool(ka and kb) and (ka == kb or ka.startswith(kb + "-") or kb.startswith(ka + "-"))
 
 
+def missing_grants(ctx: Any, cfg: dict, provider: str) -> list:
+    """The capabilities Hermes has not granted Foreman to review with a model of ``provider`` ("" is the active one)."""
+    main_provider, _model = main_route(cfg)
+    another = provider and not (main_provider and provider.lower() == main_provider)
+    needed = ["llm.model_override"] + (["llm.provider_override"] if another else [])
+    return [c for c in needed if not _granted(ctx, c)]
+
+
 def choose_model(ctx: Any, cfg: dict) -> Choice:
     main_provider, main_model = main_route(cfg)
     model, provider = _setting(ctx, "reviewer_model"), _setting(ctx, "reviewer_provider")
@@ -672,14 +680,15 @@ def choose_model(ctx: Any, cfg: dict) -> Choice:
         return Choice(None, None, "default", notes)
     if provider and main_provider and provider.lower() == main_provider:
         provider = ""  # same provider: only the model changes
-    needed = ["llm.model_override"] + (["llm.provider_override"] if provider else [])
-    missing = [c for c in needed if not _granted(ctx, c)]
+    missing = missing_grants(ctx, cfg, provider)
     if missing:
+        # Hermes's own pick needs no grant: a setting that cannot count never makes the review fall to the chat's model.
+        task = TASK if source == "setting" and _TASK_REGISTERED else None
         where = "the `reviewer_model` setting" if source == "setting" else "your Hermes fallback model"
-        return Choice(None, None, "default", ["%s asks for %s, but Foreman was not granted %s (run `hermes plugins "
-                                              "enable foreman` to review the grant); using the host's model."
-                                              % (where.capitalize(), _label(provider, model),
-                                                 " and ".join("`%s`" % c for c in missing))])
+        return Choice(None, None, "task" if task else "default", [
+            "%s asks for %s, but Foreman was not granted %s (run `hermes plugins enable foreman` to review the grant); "
+            "using %s." % (where.capitalize(), _label(provider, model), " and ".join("`%s`" % c for c in missing),
+                           "Hermes's pick for Foreman review" if task else "the host's model")], task=task)
     return Choice(provider or None, model, source)
 
 
@@ -728,16 +737,24 @@ def _llm(ctx: Any) -> Any:
 
 
 def reviewer_now(ctx: Any = None) -> dict:
-    """Who would review a change now, without asking any model: ``{"name", "same_model", "source", "notes"}``; ``name``
-    is None when nobody can."""
+    """Who would review a change now, without asking any model: ``{"name", "same_model", "source", "notes", "provider",
+    "model"}``; ``name`` is None when nobody can, and the last two are "" when Hermes's default model does."""
     ctx = ctx if ctx is not None else _CTX
     if _llm(ctx) is None:
-        return {"name": None, "same_model": None, "source": None, "notes": [NO_MODEL_ACCESS]}
+        return {"name": None, "same_model": None, "source": None, "notes": [NO_MODEL_ACCESS], "provider": "", "model": ""}
     cfg = hermes_config()
     choice = choose_model(ctx, cfg)
     provider, model, same = _route(choice, cfg)
     return {"name": reviewer_of({"provider": provider, "model": model}), "same_model": same, "source": choice.source,
-            "notes": list(choice.notes)}
+            "notes": list(choice.notes), "provider": (provider or main_route(cfg)[0]) if model else "", "model": model}
+
+
+def picking(ctx: Any = None) -> dict:
+    """What the settings page may do about the reviewer: whether one is ``chosen`` in Foreman's own setting, and whether
+    Hermes granted Foreman to use another ``model``, and one of another ``provider``."""
+    ctx = ctx if ctx is not None else _CTX
+    return {"chosen": bool(_setting(ctx, "reviewer_model")), "model": _granted(ctx, "llm.model_override"),
+            "provider": _granted(ctx, "llm.provider_override")}
 
 
 def _is_trust_error(e: BaseException) -> bool:
