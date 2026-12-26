@@ -876,6 +876,11 @@ The detail, version by version:
   passed in `git add <file> && git commit`. Now the files that `git add` names are read first, and when it does not name
   them (`git add -A`, a pattern) a person is asked. `/foreman status` says `INCOMPLETE`. A commit of what is already
   staged is read whole and does not ask.
+- **Settings that only name the secret word are not secrets**: a token budget (`max_tokens`), the model a `tokenizer` names, and
+  the translation of "password" in a `locales`, `i18n` or `translations` folder. There, one plain word passes even if it is
+  a real password; one with digits or mixed capitals is still refused. By dantebo3010 (#152); gravion-ux proposed the same fix.
+- **A Python string with a form feed or a U+2028 in it is read as one line**, as Python reads it. What followed the character
+  could be refused as a skipped test. By lucifer-135 (#192).
 
 ## What changed in 0.2.3
 
