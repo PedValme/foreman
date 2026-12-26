@@ -626,9 +626,11 @@ class ModelChoice(ReviewCase):
     def test_the_active_provider_is_named_in_the_call(self):
         # Without it Hermes routes by itself: to a provider the chat was switched to, or back to the chat's model.
         picked = {"reviewer_model": "org/judge", "reviewer_provider": "mainprov"}
-        for caps, provider in ((self.BOTH, "mainprov"), ({"llm.model_override"}, None)):
+        typed = {"reviewer_model": "org/judge"}
+        for caps, settings, provider in ((self.BOTH, picked, "mainprov"), (self.BOTH, typed, "mainprov"),
+                                         ({"llm.model_override"}, picked, None), ({"llm.model_override"}, typed, None)):
             llm = FakeLlm(parsed=answer())
-            self.review(FakeCtx(llm, caps=caps, settings=picked), fresh=True)
+            self.review(FakeCtx(llm, caps=caps, settings=settings), fresh=True)
             self.assertEqual((llm.calls[0].get("provider"), llm.calls[0]["model"]), (provider, "org/judge"))
 
     def test_another_model_that_answered_is_the_one_named(self):
@@ -644,7 +646,7 @@ class ModelChoice(ReviewCase):
                 self.assertIs(r["model"]["same_as_author"], same)
                 text = review.format_review(r)
                 self.assertIn(said, text)
-                self.assertIn("Hermes answered with %s, not with busy / judge-9" % ran, text)
+                self.assertIn("The answer names %s, not busy / judge-9" % ran, text)
                 self.assertNotIn("the reviewer_model setting)", text)
         r = self.review(FakeCtx(Falls(parsed=answer(), model="judge-9-20260101"), caps=self.BOTH, settings=picked), fresh=True)
         self.assertIs(r["model"]["same_as_author"], False)  # a dated id of the same model

@@ -83,7 +83,7 @@ TASK_SAME_MODEL = ("Reviewed by the same model that wrote the code — pick anot
 TASK_UNSURE = ("Foreman cannot tell whether this reviewer differs from the model that wrote the code — pick another "
                "model for Foreman review in Hermes's auxiliary models for an independent review.")
 ROUTED_MODEL = ("Hermes chose this model, not Foreman: it may or may not be the one that wrote the code — set "
-                "`reviewer_model` for an independent review.")
+                "`reviewer_model`, or check the one you set, for an independent review.")
 
 # The context Hermes handed to register(); the review needs ``ctx.llm``, ``ctx.get_config`` and
 # ``ctx.has_capability``. Tests pass their own.
@@ -669,6 +669,8 @@ def may_ask(ctx: Any, cfg: dict, provider: str, model: str) -> tuple:
     """(the provider to name in the call, why Hermes would refuse that call or ""). The active provider is named too when
     Foreman may: without it Hermes routes the call by itself, to the chat's provider, or back to the chat's model."""
     main_provider, _model = main_route(cfg)
+    if not provider and main_provider not in ("auto", "moa"):  # typed without one: it is the active one's
+        provider = main_provider
     if provider and main_provider and provider.lower() == main_provider \
             and not (_granted(ctx, "llm.provider_override") and _listed(cfg, "provider", provider)):
         provider = ""
@@ -1266,8 +1268,8 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
             and not callable(getattr(ctx, "foreman_finish_review", None)):  # there the model asked for is only a name
         # Hermes answers with another model when the one asked for fails (its quota, for one): that one is named, and it
         # is not called independent on a differing id alone.
-        notes.append("Hermes answered with %s, not with %s, which was asked for; `/foreman review --fresh` asks again."
-                     % (_one_line(ran), _label(choice.provider, choice.model)))
+        notes.append("The answer names %s, not %s, which was asked for: Hermes used another model (`/foreman review --fresh` "
+                     "asks again), or it is the provider's own name for it." % (_one_line(ran), _label(choice.provider, choice.model)))
         source, shown_provider, shown_model = "default", "", ""
         same = True if same_model_id(ran, main_route(cfg)[1]) else None
     record["model"] = {"provider": shown_provider, "model": shown_model, "source": source,
