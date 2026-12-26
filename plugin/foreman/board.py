@@ -2376,8 +2376,8 @@ def cmd_pipeline(args: str = "", keys: tuple = (), platform: Optional[str] = Non
     if arg in ("", "all"):
         reconcile.look([root])
         current = next((i for i in pipeline.items_for(slug, root) if not arg and i["target"].get("branch") == repo.branch()), None)
-        first, flow = commands.inbox_lines(slug, root, limit=20, finished=bool(arg), without=current and current["id"])
-        return "\n".join([first] + ([pipeline.format_item(current, WIDTH)] if current else [])
+        first, flow = commands.inbox_lines(slug, root, limit=20, finished=bool(arg), without=current and current["id"], waiting=bool(arg))
+        return "\n".join([first] + (commands.decision_lines() if not arg else []) + ([pipeline.format_item(current, WIDTH)] if current else [])
                          + (flow or ([] if current else [_nothing_there(slug)])))
     items = pipeline.items_for(slug, root)
     number = _pr_number(arg) if arg else None

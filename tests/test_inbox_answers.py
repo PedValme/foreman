@@ -226,7 +226,8 @@ class Text(AnswersCase):
         for n in (1, 2):
             pipeline.record_merged(pipeline.Ref("local/repo", self.root, "pr", n, "b"), "squash")
         out = self.run_cmd("pipeline")
-        self.assertIn("Changes under way (2):\n  #7 · ready for your decision\n    gate ok", out)
+        self.assertEqual(out.splitlines()[1], "  local/repo #7 Change 7 · CI passing")  # what waits, of every repository, once
+        self.assertIn("Other changes under way (1):\n", out)
         self.assertIn("  #8 · put off until it changes", out)
         self.assertIn("Finished: 2 (`/foreman pipeline all` shows them).", out)
         self.assertNotIn("#1 ", out)
@@ -240,7 +241,8 @@ class Text(AnswersCase):
         ready_card("local/repo", self.root, 7)
         out = self.run_cmd("pipeline")
         self.assertIn("Pipeline: local/repo branch main", out)
-        self.assertIn("Other changes under way (1):\n  #7", out)
+        self.assertEqual(out.count("#7"), 1)
+        self.assertIn("  local/repo #7", out)
 
     def test_a_long_first_line_is_folded_and_names_are_cleaned(self):
         for n in range(4):

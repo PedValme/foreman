@@ -57,8 +57,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     and the Desktop panel all read that same state. One place says from it whose turn a change is, and every view gives
     the same number: what waits for the person. An open pull request whose branch is in the clone counts once its present
     commit was read whole and nothing stops it, though nobody asked; a fork's never does. "Not now" (`/foreman later`)
-    takes one out until it changes. What is finished is folded into the history. What could not be asked or read never
-    closes a change and is never told as a plain zero ([0017](decisions/0017.md)).
+    takes one out until it changes. What could not be asked or read never closes a change and is never told as a plain
+    zero ([0017](decisions/0017.md)). Every view opens with that sentence and those decisions; what is put off, blocked, in
+    progress, finished or of a repository for trials is one folded line each, with why. A repository the person marks as
+    for trials counts nowhere and tells nobody, and its gate is the same ([0018](decisions/0018.md)).
 16. **Review levels.** `auto_review`: `merge` (default — the second model reviews when someone asks to merge),
     `finish` (the loop inside the agent's turn: review, bounce, fix, re-review, at most `max_bounces`), `off`.
     A review is bound to the exact diff: the same diff never calls the model twice. Verified blocking findings
@@ -78,7 +80,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)). The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
     names it exactly: a merge, a rejection and a "not now" are held to the commit it showed, a rejection to its comment too, an
-    allow or a no to one finding in one repository. Of the settings that method changes three, each to a value of a
+    allow or a no to one finding in one repository, and what is said of a whole repository to its name or folder. Of the settings that method changes three, each to a value of a
     closed list: when the review runs, the bounce limit, and notices on or off, on only where a destination is already
     set; where notices go and which model reviews are typed by the person ([0013](decisions/0013.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in
@@ -92,8 +94,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 23. **The Hermes plugin changes only with a catalog update.** Changes to the core land on `main` with the tests
     green and reach Hermes users together, in one substantial catalog update, tried first in a dedicated Hermes
     profile.
-24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `later`, `reject`
-    and `merge` exist only where the model cannot type them (a command the person types; never a tool, never the
+24. **What a person decides stays out of the agent's reach, in every harness.** `allow` (its `--deny` too), `later`, `trials`,
+    `unfollow`, `reject` and `merge` exist only where the model cannot type them (a command the person types; never a tool, never the
     agent's shell), an agent that runs them is blocked, and with nobody attending they do nothing. A harness that
     gives no sound sign that a person typed the command asks them to confirm it in a dialog that only a person can
     accept (Codex); where there is none it does not offer them at all: the finding is fixed, or the person commits it

@@ -6,8 +6,8 @@ buttons do, one request and one answer per run of this program.
 - ``{"event": "check", "path": ...}``: what the agent's one tool reads (``foreman_check``): the change of the branch it works
   on. The person's pinned repository is not the agent's, and a folder that is not there, or is in no repository, is
   refused: a verdict of somewhere else must not pass for the one it asked about.
-- ``{"event": "act", "action": "allow" | "deny" | "later" | "now" | "reject", ...}``: what the pane's forms do (``plugin/foreman/act.py``),
-  by the same functions: a rejection is held to the commit and the comment the form showed, an allow to one finding of
+- ``{"event": "act", "action": "allow" | "deny" | "later" | "now" | "trials" | "unfollow" | "reject", ...}``: what the pane's forms
+  do (``plugin/foreman/act.py``), by the same functions: a rejection is held to the commit and the comment the form showed, an allow to one finding of
   one repository. Only for a press or a command of the person's (``attended``); the agent cannot run this program
   (``core._guard_command``).
 - ``{"event": "command", ...}``: a typed ``/foreman`` command, a merge with its question included, as ``neutral.py``
@@ -25,7 +25,8 @@ from foreman import act, board, read, where
 
 from . import core, neutral, standin
 
-ACTIONS = {"allow": act._decide, "deny": act._decide, "reject": act._reject, "later": act._later, "now": act._later}
+ACTIONS = {"allow": act._decide, "deny": act._decide, "reject": act._reject, "later": act._later, "now": act._later,
+           "trials": act._trials, "unfollow": act._unfollow}
 AS_POSTED = "rejection"  # this view is the comment itself: shown word for word, or its digest would not hold
 
 
@@ -110,6 +111,22 @@ def later(host: core.Host, rest: str, cwd: str, session: str, confirm=None) -> s
             return "Foreman: you did not confirm it, so nothing was done."
     done = answer(host, dict(context, event="act", action="now" if undo else "later", number=number, repo=repo, head=row["head"]))
     return done.get("reply") or done.get("refused") or "Foreman gave no reply."
+
+
+def mark(host: core.Host, name: str, rest: str, cwd: str, session: str, confirm=None) -> str:
+    """``trials`` and ``unfollow`` as typed: the command's own work. ``confirm`` is asked first, of what would change."""
+    from foreman import commands
+    fn, words = commands.SUBCOMMANDS[name][0], " ".join(rest.split())
+    if words and confirm and not confirm({"trials on": "Is this repository for trials? What waits there will not be counted or told.",
+                                          "trials off": "Count what waits in this repository again?"}.get(
+            "%s %s" % (name, words.split()[0].lower()), "Stop following this repository?") + "\n\n%s %s" % (name, words)):
+        return "Foreman: you did not confirm it, so nothing was done."
+
+    def work() -> str:
+        board.CHAT.set(where.target(cwd, standin._keys(session)) + (where.folder(cwd),))
+        return fn(rest, standin._keys(session), None)
+    with standin._bound(host, standin._Context(host, cwd, None)):
+        return contextvars.copy_context().run(work)
 
 
 DO = {"view": _view, "act": _act, "check": _check}

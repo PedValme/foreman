@@ -13,6 +13,7 @@ export type Repository = {
   prs: PullRequest[]
   issues: { number: number; title: string }[]
   github: string | null
+  trials: boolean
 }
 export type WaitingChange = { number: number | null; branch: string; title: string; stage: string; line: string; path: string; repository: string; current: boolean }
 export type Allow = { id: string; label: string; file: string; line: number | null; message: string; marked_line: string | null; covers: string | null; path: string; repository: string; current: boolean }
@@ -73,6 +74,7 @@ declare module 'claude-code' {
       isClosing: boolean
       isOpen: boolean
       reviewer: string
+      unfolded: string
       tick: number
     }
   }

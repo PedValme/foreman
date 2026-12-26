@@ -64,9 +64,24 @@ class SharedPanel(tui.Writes):
         self.assertIn("CLEAN", out["inside"][0])
         self.assertEqual(out["outside"], ["6 things"] * 2)
 
+    def test_what_is_not_the_persons_turn_is_folded_and_says_why(self):
+        out = self.panel("lists", real=False)
+        home = out["folded"]
+        self.assertEqual(home["lines"][:2], ["Nothing needs your decision", "checked 2 min ago"])
+        self.assertEqual([b["lines"][0] for b in home["blocks"]], ["? acme/gone not found", "? acme/slow not checked", "▸ Blocked 1 · the agent's turn",
+                                                                  "▸ History 200", "▸ Trials 2 · not counted"])
+        self.assertEqual([b["keys"] for b in home["blocks"]], [["f"], [], ["enter"], ["enter"], ["enter"]])
+        shown = {b.get("id"): b for b in out["unfolded"]["blocks"]}
+        self.assertEqual(shown["row:blocked:acme/web#9"]["lines"], ["  web #9 T9", "  why 9 · 2 h ago"])
+        self.assertEqual(len([i for i in shown if i and i.startswith("row:history")]), 20)
+        self.assertIn(["  and 180 more"], [b["lines"] for b in out["unfolded"]["blocks"]])
+        self.assertEqual(shown["allow:/r#abcd1234"]["keys"], ["a", "n"])
+        self.assertEqual(out["acts"], [["unfollow", "acme/gone", None, True], ["trials", "/w", True, True], ["trials", "acme/demo", False, True]])
+        self.assertEqual(out["again"], [])
+
     def test_a_merge_is_confirmed_in_the_dialog_and_merges_the_commit_reviewed(self):
         out = self.panel("merge", FAKE_PR="clean")
-        self.assertIn("OTHER PULL REQUESTS", [b["heading"]["title"] for b in out["home"]["blocks"] if b.get("heading")])
+        self.assertIn(["▸ Other pull requests here 1"], [b["lines"] for b in out["home"]["blocks"]])
         self.assertEqual(out["change"]["title"], "#7 Change things")
         self.assertIn("m", out["change"]["keys"])
         self.assertEqual([d[1] for d in out["cancelled"]["dialogs"]], [["cancel", "merge"]])  # it starts on doing nothing
@@ -113,8 +128,7 @@ class SharedPanel(tui.Writes):
         self.assertEqual(out["stillWaits"], 1)
         self.assertEqual([d[1] for d in out["dialogs"]], [["cancel", "yes"]] * 2)
         self.assertIn("tests/test_cart.py", out["dialogs"][0][0])
-        self.assertEqual(out["after"]["blocks"][0]["heading"]["count"], 0)
-        self.assertRegex(" ".join(out["after"]["lines"] + out["after"]["blocks"][0]["lines"]), r"Nothing (needs you|waits for you\.)")
+        self.assertRegex(out["after"]["lines"][0], "^Nothing needs your decision")
 
     def test_answers_that_cross_and_keys_pressed_twice(self):
         out = self.panel("races", real=False)
@@ -193,7 +207,9 @@ class Route(base.OpenCodeCase):
         for dialect in (pi, opencode):
             for action in ("later", "now"):
                 self.assertIn("nobody is attending", self.answer(dialect, event="act", action=action, attended=False)["refused"])
-            for args in ("later 3", "later 3 --undo"):
+            for action in ("trials", "unfollow"):
+                self.assertIn("nobody is attending", self.answer(dialect, event="act", action=action, on=True, repo="a/b", attended=False)["refused"])
+            for args in ("later 3", "later 3 --undo", "trials on", "trials off --repo a/b", "unfollow a/b"):
                 self.assertIn("nobody is attending", self.answer(dialect, event="command", args=args)["reply"])
                 command = '%s "/foreman %s"' % (dialect.host({}).cli[0], args)
                 for event in ("shell", "scheduled"):

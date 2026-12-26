@@ -323,22 +323,54 @@ def _covers(rule: str) -> str:
 
 # ─── What waits, on the board and on the pipeline ────────────────────────────
 
-def inbox_lines(slug: str, root: str, limit: int = 6, finished: bool = False, without: Optional[str] = None) -> tuple:
+def decision_lines(limit: int = 20) -> list:
+    """What waits for the person, in every repository, one line each; none when nothing does."""
+    from . import inbox
+    seen = where.seen()
+    rows = panel_api.count_up(seen)["rows"]
+    out = []
+    for c in panel_api.in_order(seen["cards"], rows):
+        row = rows[c["id"]]
+        if row["view"] == "yours" and not row["later"] and not row["trials"]:
+            facts = [inbox.say(c, row["why"]) if row["why"] != "ready" else "", (c.get("github") or {}).get("ci") or ""]
+            out.append(" · ".join([_ref(c)] + [_one(f, 80) for f in facts if f]))
+    apart = {a["id"] for a in seen["asks"] if a["trials"]}
+    out += ["%s · an exception: %s (`/foreman allow %s`)" % (_one(os.path.basename(e.get("repo") or "") or "?", 40), _one(e.get("location", "?"), 80), _one(e["id"], 20))
+            for e in grants.pending() if panel_api.ask_id(e["key"]) not in apart]
+    return ["  " + _one(line, 200) for line in out[:limit]] + (["  ... and %d more" % (len(out) - limit)] if len(out) > limit else [])
+
+
+def _ref(card: dict) -> str:
+    t = card["target"]
+    ref = "#%s" % t.get("number") if t.get("kind") == "pr" else _one(t.get("branch") or "?", 40)
+    title = " " + _one(t["title"], 60) if t.get("title") and t["title"] != t.get("branch") else ""
+    return "%s %s%s" % (_one(card.get("repo") or "?", 60), ref, title)
+
+
+def inbox_text() -> str:
+    """The inbox as text, where no panel can draw it: the sentence, what waits, and how many are in each other list."""
+    first, _flow = inbox_lines("", "", 0)
+    return "\n".join([first] + decision_lines() + _elsewhere(panel_api.count_up(where.seen()))[1:])
+
+
+def inbox_lines(slug: str, root: str, limit: int = 6, finished: bool = False, without: Optional[str] = None, waiting: bool = True) -> tuple:
     """(the first line of every view: how many things wait for the person, in every repository; the changes of this one
     under way, the ones that wait first, and how many finished, or those too with ``finished``). ``without``: a change
-    shown apart."""
+    shown apart; without ``waiting``, the ones that wait for the person are too (``decision_lines``)."""
     from . import inbox, pipeline
     box = panel_api.count_up(where.seen())
-    rows, mine = box["rows"], [i for i in pipeline.items_for(slug, root) if i["id"] in box["rows"] and i["id"] != without]
+    rows = box["rows"]
+    mine = [i for i in pipeline.items_for(slug, root) if i["id"] in box["rows"] and i["id"] != without
+            and (waiting or rows[i["id"]]["view"] != "yours" or rows[i["id"]]["later"] or rows[i["id"]]["trials"])]
     active = sorted((i for i in mine if rows[i["id"]]["view"] != "history"),
                     key=lambda i: rows[i["id"]]["view"] != "yours" or rows[i["id"]]["later"])
     done = [i for i in mine if rows[i["id"]]["view"] == "history"]
     out = []
     if active:
-        out.append("%s under way (%d):" % ("Changes" if without is None else "Other changes", len(active)))
+        out.append("%s under way (%d):" % ("Changes" if without is None and waiting else "Other changes", len(active)))
         for item in active[:limit]:
             row = rows[item["id"]]
-            out += _change_lines(item, "put off until it changes" if row["later"] else inbox.say(item, row["why"]))
+            out += _change_lines(item, ("put off until it changes" if row["later"] else inbox.say(item, row["why"])) + (" (for trials)" if row["trials"] else ""))
         if len(active) > limit:
             out.append("  ... and %d more (`/foreman pipeline`)" % (len(active) - limit))
     if done and finished:
@@ -380,11 +412,7 @@ def listed(word: str) -> str:
     out = [_board.wrap(inbox.sentence(box, time.time())), "", "%s (%d%s):" % (name, len(cards) + len(asks), ", " + note if note else "")]
     out += [_waiting_line(e) for e in asks[:MAX_LISTED]]
     for c in cards[:MAX_LISTED]:
-        t = c["target"]
-        ref = "#%s" % t.get("number") if t.get("kind") == "pr" else _one(t.get("branch") or "?", 40)
-        title = " · " + _one(t["title"], 60) if t.get("title") else ""
-        out += [_board.trim("  %s %s%s" % (_one(c.get("repo") or "?", 60), ref, title), _board.WIDTH),
-                "    " + _one(inbox.say(c, rows[c["id"]]["why"]), _board.WIDTH - 4)]
+        out += [_board.trim("  " + _ref(c), _board.WIDTH), "    " + _one(inbox.say(c, rows[c["id"]]["why"]), _board.WIDTH - 4)]
     if len(cards) > MAX_LISTED:
         out.append("  ... and %d more" % (len(cards) - MAX_LISTED))
     return "\n".join(out if cards or asks else out[:1] + ["", "%s: nothing." % name])
@@ -463,12 +491,18 @@ def cmd_trials(args: str, keys: tuple = (), platform: Optional[str] = None) -> s
         names = [_one(n, 120) for n in pipeline.trials()]
         return "\n".join(["Foreman: repositories for trials (their changes are apart and count nowhere):"] + ["  " + n for n in names]
                          if names else ["Foreman: no repository is marked as for trials. `/foreman trials on` marks this one."])
-    words, root, problem = _board.root_for(args, keys, platform)
-    if problem:
-        return problem
     if len(words) != 1 or words[0].lower() not in ("on", "off"):
-        return TRIALS_USAGE
-    on, slug = words[0].lower() == "on", review.slug_of(Repo(root, budget=5))
+        return _problem or TRIALS_USAGE
+    # One with changes here counts by its name or its folder, though that folder is not there any more.
+    card = next((i for i in pipeline.snapshot()["items"] if _repo and _repo in (i.get("root"), i.get("repo"))), None)
+    if card is not None:
+        slug, root = card["repo"], card["root"]
+    else:
+        _words, root, problem = _board.root_for(args, keys, platform)
+        if problem:
+            return problem
+        slug = review.slug_of(Repo(root, budget=5))
+    on = words[0].lower() == "on"
     name = _one(os.path.basename(root) if slug.startswith("local/") else slug, 120)
     changed = pipeline.set_trials(slug, root, on)
     if changed is None:

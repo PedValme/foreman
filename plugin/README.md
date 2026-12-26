@@ -49,7 +49,8 @@ write -> gate -> second-model review -> bounce back to the agent -> you approve 
 ```
 
 `/foreman` starts with how many things wait for you, in all your repositories, and what it could not check; then the changes under way
-here, one line each. What is merged, closed or gone is counted in one line, and `/foreman pipeline all` lists it. An open pull
+here, one line each. What is not your turn is counted in one line: put off, blocked, in progress, history and trials.
+`/foreman pipeline blocked` (or `moving`, `later`, `history`, `trials`) lists one of them, with why each change is there. An open pull
 request counts as waiting for you once Foreman has read its whole change at its present commit and nothing stops it, whichever
 tool opened it and whether or not anyone asked: its branch has to be in your clone, and it may not come from a fork. Failing CI
 is shown and does not take it off the list. `/foreman later <pr>` does, until the pull request changes.
@@ -59,7 +60,11 @@ is shown and does not take it off the list. `/foreman later <pr>` does, until th
 gate ok > review FAIL (2 blocking) > owner - > merge refused
 ```
 
-In Hermes Desktop the panel draws that line on each change's card. Opening a change shows what each step found and
+A repository you try things in can be marked with `/foreman trials on`: its changes and exceptions are listed apart, count nowhere
+and tell you nothing. **The gate blocks there as everywhere.** One that GitHub does not find any more (deleted, or out of your login's
+reach) can be left with `/foreman unfollow <owner/name>`; it is followed again when an agent works there.
+
+In Hermes Desktop the panel draws that line inside each change. Opening one shows what each step found and
 what you can do about it; here, a pull request the gate blocks, with the file, the line and the fix, not reviewed yet:
 
 ![Foreman's panel in Hermes: a pull request that skips a test, blocked](../docs/screenshots/panel-real-app.png)
@@ -208,8 +213,10 @@ which only you can type.
 | `/foreman prs`, `/foreman issues` | focused views of open pull requests or issues |
 | `/foreman status [path]` | the verdict for the current repository, each reason as `[rule] file:line` with its fix |
 | `/foreman verdict [pr\|branch]` | the verdict for a pull request or branch, and whether GitHub can merge it now |
-| `/foreman pipeline [pr\|branch\|all]` | the changes under way, or one change's stages: gate, review, bounces, owner, merge; `all` lists the finished ones too |
+| `/foreman pipeline [pr\|branch\|all\|<list>]` | what waits for you and the changes under way, or one change's stages: gate, review, bounces, owner, merge; `all` lists the finished ones too, and `blocked`, `moving`, `later`, `history` or `trials` that list, of every repository |
 | `/foreman later <pr> [--undo]` | not now: the pull request stops counting as waiting for you until it changes; it touches neither the pull request nor the gate |
+| `/foreman trials [on\|off]` | this repository is for trying things: its changes are apart and count nowhere, and the gate is the same; without a word, which ones are |
+| `/foreman unfollow <owner/name>` | stop following a repository that GitHub does not find: its changes go to the history |
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
 | `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request |
@@ -218,7 +225,7 @@ which only you can type.
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
 | `/foreman help` | all of the above |
 
-`verdict`, `review`, `pipeline`, `later`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
+`verdict`, `review`, `pipeline`, `later`, `trials`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
 repositories you already used with Foreman (or, by its whole path, one with a change on its pipeline). The agent gets the same verdict as JSON from the `foreman_check` tool.
 
 | Verdict | Meaning | Merge |
@@ -398,12 +405,12 @@ needs Hermes Desktop 0.23.3 or later; the pane shows the same rows before that.
 
 The pane has three views:
 
-- **For you**: this chat's repository, with a menu to choose another one (search it, or paste its path); the commands
-  working and to read; what the agent marked and asks you to allow, with its line; and one card per pull request or
-  branch on the line **Gate → Review → Owner → Merge**, with the bounces, each station's detail and the latest events,
-  the ones waiting for you first.
-- **Repository**: your branch with its verdict and the reasons, the open pull requests, and the issues that none of them
-  closes.
+- **For you**: what needs your decision, of every repository, and nothing else open: the pull requests that are ready, and what
+  the agent marked and asks you to allow, with its line. Under it, one folded line each: **Put off**, **Blocked** (the
+  agent's turn), **In progress**, **History** (who ended each one, and where) and **Trials** (not counted). A repository
+  GitHub did not answer for says so, with **Stop following** when GitHub does not find it.
+- **Repository**: this chat's, with a menu to choose another one (search it, or paste its path); your branch with its
+  verdict and the reasons, the open pull requests, the issues that none of them closes, and the switch that marks it as for trials.
 - **Activity**: what you asked Foreman today, each with its result.
 
 A change opens inside the pane: its place on the line, the gate's reasons with file, line and fix, the stored review
@@ -423,7 +430,7 @@ decisions wait in the repository of that chat, and a dot that Foreman is working
 Foreman was installed shows nothing, and one that Hermes compacted may stop showing it.
 
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
-`/foreman merge 6` (the checks and the review, then a card to confirm), **Show verdict** and **Review again** (which
+`/foreman merge 6` (the checks and the review, then a card to confirm), **Not now** and **Review** (which
 spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
 would be posted, a place for your note and whether to close the pull request; if another commit is pushed
 or the comment changes meanwhile, nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
@@ -846,7 +853,11 @@ The detail, version by version:
 - **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
   was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
   whichever tool opened them; the panel, the chat list and `/foreman` say the same number, and what could not be checked is
-  said beside it. What is finished is folded away. `/foreman later <pr>` takes one off the list until it changes.
+  said beside it. `/foreman later <pr>` takes one off the list until it changes.
+- **What is not your turn is out of the way.** The panel opens with your decisions; put off, blocked, in progress and history are one
+  folded line each, of every repository, and each row says why it is there. A repository for trials (`/foreman trials on`)
+  counts nowhere, with the same gate, and one that GitHub does not find can be left. A renamed one is followed.
+- **An exception that left the code stops waiting for you**, once its branch was read whole without it or its pull request ended.
 - **A large new file is no longer read as clean.** An untracked file over 512 KB was skipped with no notice. Now
   `git add <file> && git commit` reads the large files it names, up to 10 MB in all; elsewhere 4 MB are read. A text file
   that was not read makes the verdict `INCOMPLETE`. A large binary file is left out, as before.

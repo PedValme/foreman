@@ -46,13 +46,17 @@
 
   function snap(items, problem, more) {
     more = more || {}
-    var counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0 }
+    var counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0, trials: 0 }
+    var SAID = { merged: 'merged by you, from Foreman', rejected: 'closed on GitHub, not merged', gate: 'blocked by the gate', review: 'blocked by the review', branch: 'no pull request yet',
+      ready: 'ready for your decision', not_inspected: 'its present commit was not inspected' }
     var unread = 0
     items.forEach(function (i) {
       var at = place(i)
       i.view = at[0]; i.why = at[1]; i.later = at[1] === 'ready' && (more.later || []).indexOf(i.target.number) >= 0
       if (i.target.kind === 'pr' && !i.ci) i.ci = 'CI passing'
-      counts[i.later ? 'later' : i.view] += 1
+      i.trials = (more.trials || []).indexOf(i.repo) >= 0
+      i.said = SAID[i.why]; i.at = i.updated
+      counts[i.trials ? 'trials' : i.later ? 'later' : i.view] += 1
       if (i.why === 'not_inspected') unread += 1
     })
     var asks = more.asks || []
@@ -66,7 +70,7 @@
       if (unread) said += ' \u00b7 ' + unread + ' open pull request' + (unread === 1 ? '' : 's') + ' not inspected'
       if (unchecked.length) said += ' \u00b7 ' + unchecked.length + (unchecked.length === 1 ? ' repository' : ' repositories') + ' not checked on GitHub'
     }
-    var out = { version: 1, items: items, problem: problem || null, inbox: { total: total, sentence: said, counts: counts, asks: asks.length, not_inspected: unread,
+    var out = { version: 1, items: items, problem: problem || null, inbox: { total: total, sentence: said, headline: said.split(' \u00b7 ')[0], detail: said.split(' \u00b7 ').slice(1).join(' \u00b7 '), counts: counts, asks: asks.length, not_inspected: unread,
       checked_age: sure ? 20 : null, unchecked: unchecked, certain: sure, problem: problem && problem !== 'missing' ? problem : null } }
     if (asks.length) out.asks = asks
     return out

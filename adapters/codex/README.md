@@ -87,7 +87,10 @@ in `-s workspace-write`:
 - **The status line** counts decisions across repositories from local files, including ready open pull requests even
   with failing CI. Confirm `foreman later <pr>` in the dialog for **Not now** until the pull request changes, or
   `foreman later <pr> --undo` to put it back. Neither changes the gate. The badge never asks GitHub. Opening the board
-  asks GitHub through your own `gh`.
+  asks GitHub through your own `gh`. Codex lets nothing draw a panel, so `foreman status` says it as text: how many things
+  wait, each of them, and how many are blocked, in progress or finished; `foreman pipeline <blocked|moving|later|history|trials>`
+  lists one. `foreman trials on` marks this repository as for trials (counted nowhere, the same gate) and
+  `foreman unfollow <owner/name>` leaves one that GitHub does not find, both confirmed in the dialog.
 - **A notice on this computer** when a turn leaves something new waiting for you, off until `foreman notify on` (`off` stops it).
 - **The board**: `foreman` alone, `foreman verdict [pr|branch]`, `pipeline`, `prs`, `issues` and `use [path|n]`.
 

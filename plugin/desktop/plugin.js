@@ -76,17 +76,22 @@ const WORDS = {
   merge: { done: 'merged', refused: 'refused', skipped: 'skipped', pending: 'waiting', active: 'merging' }
 }
 const KIND = { pass: 'ok', approved: 'ok', done: 'ok', fail: 'bad', rejected: 'bad', refused: 'bad', notes: 'warn', error: 'error', skipped: 'skip' }
-const GROUPS = [
-  { id: 'owner', label: 'Waiting for you' },
-  { id: 'blocked', label: 'Blocked' },
-  { id: 'moving', label: 'On the line' }
+// What is not the person's turn: one folded line each, under what is.
+const FOLDS = [
+  { id: 'later', label: 'Put off' },
+  { id: 'blocked', label: 'Blocked', note: 'the agent’s turn' },
+  { id: 'moving', label: 'In progress' },
+  { id: 'done', label: 'History' },
+  { id: 'trials', label: 'Trials', note: 'not counted' }
 ]
-// Foreman says whose turn a change is (foreman/inbox.py: `view`, `why`, `later`); the panel only draws it.
+const HISTORY_STEP = 20
+// Foreman says whose turn a change is (foreman/inbox.py: `view`, `why`, `later`, `trials`); the panel only draws it.
 const GROUP_OF = new Map([['yours', 'owner'], ['blocked', 'blocked'], ['moving', 'moving'], ['history', 'done']])
 const placed = item => GROUP_OF.has(item.view)
 const WHY_PILL = new Map([['ready', 'Ready for you'], ['question', 'Asks to merge'], ['stuck', 'The agent is stuck'], ['gate', 'Blocked at the gate'],
   ['review', 'Review failed'], ['conflicts', 'Conflicts'], ['rejected', 'Rejected'], ['draft', 'Draft'], ['waits', 'Waits at the gate'],
-  ['not_inspected', 'Not inspected yet'], ['not_checked', 'Not checked on GitHub'], ['merged', 'Merged'], ['closed', 'Closed'], ['gone', 'Branch gone']])
+  ['not_inspected', 'Not inspected yet'], ['not_checked', 'Not checked on GitHub'], ['merged', 'Merged'], ['closed', 'Closed'], ['gone', 'Branch gone'],
+  ['left', 'Not followed'], ['fork', 'From a fork']])
 const WHY_YOURS = new Map([['ready', 'Open and clean at its present commit: merge it, reject it or leave it for later.'],
   ['question', 'A merge waits for you to confirm it.'], ['stuck', 'The agent could not get past the review by itself.']])
 
@@ -101,6 +106,7 @@ function stationsOf(item) {
 }
 
 function groupOf(item, st) {
+  if (placed(item) && item.trials === true) return 'trials'
   if (placed(item)) return item.view === 'yours' && item.later === true ? 'later' : GROUP_OF.get(item.view)
   // An older Foreman, which does not say it: what its stages say.
   if (item.stage === 'merged' || item.stage === 'rejected') return 'done'
@@ -112,7 +118,7 @@ function groupOf(item, st) {
 }
 
 function toneOf(item, group) {
-  if (group === 'later') return 'rejected'
+  if (group === 'later' || group === 'trials') return 'rejected'
   if (placed(item) && group === 'done') return item.why === 'merged' ? 'merged' : 'rejected'
   if (placed(item) && group === 'owner') return 'owner'
   if (item.stage === 'merged') return 'merged'
@@ -175,6 +181,8 @@ function shapeOf(raw, i) {
     id: str(item.id) || `item-${i}`,
     repo: str(item.repo),
     ci: str(item.ci),
+    said: str(item.said),
+    at: str(item.at) || str(item.updated),
     stage,
     bounces,
     updated: str(item.updated),
@@ -187,7 +195,7 @@ function shapeOf(raw, i) {
 }
 
 function sortItems(items) {
-  const rank = { owner: 0, blocked: 1, moving: 2, later: 3, done: 4 }
+  const rank = { owner: 0, blocked: 1, moving: 2, later: 3, done: 4, trials: 5 }
   return items
     .map(shapeOf)
     .map(item => {
@@ -195,11 +203,11 @@ function sortItems(items) {
       const group = groupOf(item, st)
       return { item, st, group, tone: toneOf(item, group) }
     })
-    .sort((a, b) => rank[a.group] - rank[b.group] || String(b.item.updated || '').localeCompare(String(a.item.updated || '')))
+    .sort((a, b) => rank[a.group] - rank[b.group] || String(b.item.at || '').localeCompare(String(a.item.at || '')))
 }
 
 function countsOf(items) {
-  const c = { owner: 0, blocked: 0, moving: 0, later: 0, done: 0 }
+  const c = { owner: 0, blocked: 0, moving: 0, later: 0, done: 0, trials: 0 }
   for (const row of sortItems(items)) c[row.group] += 1
   return c
 }
@@ -210,9 +218,9 @@ function boxOf(state) {
   const box = state.snapshot && state.snapshot.inbox
   if (!box || typeof box !== 'object' || !Number.isInteger(box.total) || box.total < 0 || !str(box.sentence)) return null
   const n = view => (box.counts && Number.isInteger(box.counts[view]) ? box.counts[view] : 0)
-  return { total: box.total, sentence: str(box.sentence), certain: box.certain === true, problem: str(box.problem),
-    counts: { owner: box.total, blocked: n('blocked'), moving: n('moving'), later: n('later'), done: n('history') }, yours: n('yours'),
-    unchecked: listOf(box.unchecked).map(u => ({ repo: str(u.repo), why: str(u.why) })).filter(u => u.repo) }
+  return { total: box.total, sentence: str(box.sentence), headline: str(box.headline) || str(box.sentence), detail: str(box.headline) ? str(box.detail) : '', certain: box.certain === true, problem: str(box.problem),
+    counts: { owner: box.total, blocked: n('blocked'), moving: n('moving'), later: n('later'), done: n('history'), trials: n('trials') }, yours: n('yours'),
+    unchecked: listOf(box.unchecked).map(u => ({ repo: str(u.repo), why: str(u.why), missing: u.missing === true })).filter(u => u.repo) }
 }
 
 const itemsOf = state => (state.snapshot && Array.isArray(state.snapshot.items) ? state.snapshot.items : [])
@@ -226,7 +234,7 @@ function summaryText(c) {
   const parts = []
   if (c.owner) parts.push(`${c.owner} waiting for you`)
   if (c.blocked) parts.push(`${c.blocked} blocked`)
-  if (c.moving) parts.push(`${c.moving} on the line`)
+  if (c.moving) parts.push(`${c.moving} in progress`)
   if (!parts.length && c.done) parts.push(`${c.done} done`)
   return parts.join(' · ')
 }
@@ -284,7 +292,7 @@ function actionsOf(item, st, group, oneRepo) {
       out.push({ id: 'now', label: 'Put back', command: `/foreman later ${arg} --undo${where}`, act: { action: 'now', ...change, repo, head: str(item.head) }, puts: false,
         hint: 'It waits for you again.' })
     }
-  } else if (arg && group !== 'done') {
+  } else if (arg && group === 'owner') { // a branch whose agent is stuck: what it says, and another review when that one failed
     out.push({ id: 'verdict', label: 'Show verdict', command: `/foreman verdict ${arg}${where}`, act: { action: 'verdict', ...change, repo },
       hint: 'Read-only: CLEAN or BLOCKED, with the reasons and the exact line.' })
     if (item.stage === 'review' && st.review.status === 'error') {
@@ -313,7 +321,7 @@ const $started = atom([])
 // The repository picked from the menu: when it went well the pane already shows it, so its result is not news.
 const $quiet = atom([])
 // What went well and is seen where it was pressed: a repository picked, a setting changed. Anything else is news.
-const SETTLED = /^Foreman(: (pinned |automatic review is now |a change now goes back |notifications are |allowed |you did not allow )| verdict for .*: NEEDS YOUR OK)/
+const SETTLED = /^Foreman(: (pinned |automatic review is now |a change now goes back |notifications are |allowed |you did not allow |you stopped following |\S+ is (for trials now|like any other repository again))| verdict for .*: NEEDS YOUR OK)/
 // Of those, what is said once in passing: the finding it was about is gone from where it was pressed.
 const DECIDED = /^Foreman: (allowed |you did not allow )/
 // «Not now» and «Put back», by command: { [run id]: { id: the card, off, ref } }. It went well when the card says so.
@@ -649,20 +657,6 @@ function Line({ item, st, tone }) {
 
 // ─── a card ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-function Details({ st }) {
-  const rows = STATIONS.map(name => {
-    const s = st[name]
-    const head = name === 'review' && s.model ? `Review by ${s.model}` : LABEL[name]
-    if (!s.detail) return null
-    const view = stationView(name, s, false)
-    return h('li', { key: name, className: 'fm-detail', 'data-kind': view.kind },
-      h(Glyph, { name: view.glyph, size: 12 }),
-      h('span', null, h('b', null, head), ': ', s.detail))
-  }).filter(Boolean)
-  if (!rows.length) return null
-  return h('ul', { className: 'fm-details', 'aria-label': 'Station details' }, rows)
-}
-
 function Timeline({ events, now }) {
   const list = (Array.isArray(events) ? events : []).slice(-4).reverse()
   if (!list.length) return null
@@ -709,11 +703,12 @@ function Actions({ ctx, item, st, group, oneRepo }) {
     hint ? h('p', { className: 'fm-hint' }, hint) : null)
 }
 
-function Card({ ctx, row, now, oneRepo, compact }) {
+// One that waits for the person, whole, or one they put off. Where it stands on the line is in the change itself.
+function Card({ ctx, row, oneRepo }) {
   const { item, st, group, tone } = row
   const titleId = useId() // the same card may be in the pane and at full width
   const ref = refOf(item)
-  return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': compact ? 'true' : 'false', 'aria-labelledby': titleId },
+  return h('article', { className: 'fm-card', 'data-tone': tone, 'data-compact': group === 'later' ? 'true' : 'false', 'aria-labelledby': titleId },
     h('div', { className: 'fm-meta' },
       h('span', { className: 'fm-repo', title: item.repo || '' }, item.repo || 'local repository'),
       ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null,
@@ -723,17 +718,43 @@ function Card({ ctx, row, now, oneRepo, compact }) {
         ? h('button', { type: 'button', className: 'fm-name-open', onClick: () => openChange((item.target || {}).number, (item.target || {}).branch, repoOf(item.repo, item.root)) }, titleOf(item))
         : titleOf(item)),
     group === 'owner' ? h(Waits, { item }) : null,
-    h(Line, { item, st, tone }),
-    compact ? null : h('div', { className: 'fm-body' },
-      h(Details, { st }),
-      h(Timeline, { events: item.events, now })),
-    compact && group !== 'later' ? null : h(Actions, { ctx, item, st, group, oneRepo }))
+    h(Actions, { ctx, item, st, group, oneRepo }))
 }
 
-// One folded line, and what is under it.
-function Fold({ label, open, onToggle }) {
-  return h('button', { type: 'button', className: 'fm-group-toggle', 'aria-expanded': open, onClick: onToggle },
-    h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›'), label)
+// One that does not: what it is and why it is there. Opening it has the rest.
+function ChangeRow({ row, now }) {
+  const { item, st, tone } = row
+  const t = item.target
+  const ref = refOf(item)
+  const inside = [
+    h('span', { key: 'meta', className: 'fm-meta' }, h('span', { className: 'fm-repo', title: item.repo }, item.repo || 'local repository'),
+      ref ? h('span', { className: 'fm-ref', title: ref, 'data-pr': ref.startsWith('#') ? 'true' : 'false' }, ref) : null, h(Pill, { tone }, pillText(item, st))),
+    t.title && t.title !== ref ? h('span', { key: 'title', className: 'fm-row-title', title: t.title }, t.title) : null,
+    h('span', { key: 'why', className: 'fm-row-sub', title: item.said }, [capital(item.said), ago(item.at, now)].filter(Boolean).join(' · '))]
+  return h('li', { 'data-tone': tone }, ref && canRead()
+    ? h('button', { type: 'button', className: 'fm-row', onClick: () => openChange(t.number, t.branch, repoOf(item.repo, item.root)) }, inside)
+    : h('div', { className: 'fm-row' }, inside))
+}
+
+// One folded line, how many it has, and what is under it.
+function Fold({ label, count, note, open, onToggle }) {
+  return h('button', { type: 'button', className: 'fm-fold', 'aria-expanded': open, onClick: onToggle },
+    h('span', { className: 'fm-caret', 'data-open': open ? 'true' : 'false', 'aria-hidden': true }, '›'), h('span', null, label), ' ',
+    h('span', { className: 'fm-fold-n' }, String(count)), note ? h('span', { className: 'fm-fold-note' }, note) : null)
+}
+
+// A repository GitHub did not answer for, and what the person can do. One it does not find may be deleted or out of their
+// reach: only they know, so only they can leave it.
+function Unanswered({ ctx, repo, why, missing, read, again }) {
+  const held = read ? hold(read.pending, false) : null
+  const act = SAFE_REPO.test(repo) && !repo.includes('..') ? { action: 'unfollow', repo } : null
+  return h('article', { className: 'fm-box', 'aria-label': repo },
+    h('div', { className: 'fm-meta' }, h('span', { className: 'fm-box-title', title: repo }, repo), h(Pill, { tone: 'bounced' }, missing ? 'Not found' : 'Not checked')),
+    h('p', { className: 'fm-reason-why' }, missing ? `${capital(why)}: it may be deleted, or out of this login’s reach.` : `${capital(why)}. What is shown of it is the last that was known.`),
+    h('div', { className: 'fm-actions' },
+      missing && act ? h(Button, { size: 'sm', variant: 'outline', 'aria-label': `Stop following ${repo}`, onClick: () => void perform(ctx, { command: `/foreman unfollow ${repo}`, act, quiet: true }) }, 'Stop following') : null,
+      read ? h('button', { type: 'button', ...held, className: `fm-run-show ${held.className || ''}`.trim(), 'aria-label': `Try ${repo} again`, onClick: () => { if (!read.pending) again() } }, 'Try again') : null),
+    missing && act ? h('p', { className: 'fm-hint' }, 'Its changes go to the history. It is followed again when an agent works there. The gate does not change.') : null)
 }
 
 // Closed until the person opens it, and then as they left it.
@@ -745,14 +766,12 @@ function useFold(ctx, key) {
   }]
 }
 
-// The first line of the pane: Foreman's own sentence and, when that is not all of it, what is not known.
+// The first line of the pane: Foreman's own sentence, what it says big and what it says small.
 function FirstLine({ box, read, again }) {
   const held = read ? hold(read.pending, false) : null
-  const unknown = box.certain ? [] : box.unchecked
-  return h('div', { className: 'fm-first', role: 'group', 'aria-label': 'What waits for you' },
-    h('p', { className: 'fm-first-line' }, box.sentence),
-    unknown.length ? h('p', { className: 'fm-reason-why' }, 'Not known: ', unknown.slice(0, 3).map(u => (u.why ? `${u.repo} (${u.why})` : u.repo)).join(', '),
-      unknown.length > 3 ? ` and ${unknown.length - 3} more` : '') : null,
+  return h('div', { className: 'fm-first', role: 'group', 'aria-label': 'What waits for you', 'aria-live': 'polite' },
+    h('p', { className: 'fm-first-line' }, box.headline),
+    box.detail ? h('p', { className: 'fm-first-detail' }, capital(box.detail)) : null,
     read ? h('p', { className: 'fm-refresh', role: 'status' }, read.failed ? read.why || 'Foreman did not answer: this is what it knew.' : read.pending ? 'Asking GitHub…' : '',
       h('button', { type: 'button', ...held, className: `fm-run-show ${held.className || ''}`.trim(), onClick: () => { if (!read.pending) again() } }, 'Refresh')) : null)
 }
@@ -812,22 +831,14 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const state = useValue(store)
   const reduced = useReducedMotion()
   const now = useNow(30000)
-  const [historyOpen, toggleHistory] = useFold(ctx, 'historyOpen')
-  const [laterOpen, toggleLater] = useFold(ctx, 'laterOpen')
+  const folds = { later: useFold(ctx, 'laterOpen'), blocked: useFold(ctx, 'blockedOpen'), moving: useFold(ctx, 'movingOpen'), done: useFold(ctx, 'historyOpen'), trials: useFold(ctx, 'trialsOpen') }
+  const [historyShown, setHistoryShown] = useState(HISTORY_STEP)
   const items = itemsOf(state)
   const focused = useValue(hostState('focusedSessionId')) || null
   const where = useWhere(focused)
-  const [othersOpen, setOthersOpen] = useState(false)
-  // What waits for the person, what they put off and what is finished are listed from every repository, as they are
-  // counted. Of the rest, with a repository to act on its changes are the list and the others' are one line below.
+  // Every list is of every repository, as it is counted.
   const lined = sortItems(items)
   const box = boxOf(state)
-  const isMine = r => !(where && where.target) || where.ids.includes(r.item.id)
-  const underWay = r => r.group === 'blocked' || r.group === 'moving'
-  const others = lined.filter(r => underWay(r) && !isMine(r))
-  const active = lined.filter(r => r.group === 'owner' || (underWay(r) && isMine(r)))
-  const later = lined.filter(r => r.group === 'later')
-  const finished = lined.filter(r => r.group === 'done')
   const counts = countsOf(items)
   const oneRepo = new Set(lined.map(r => r.item.repo)).size <= 1
   // Foreman is not running here: nothing it said before is drawn, in any view, and no button of it.
@@ -836,38 +847,44 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const asker = (where || box) && !gone ? focused : null
   const waiting = useRead(asker, { what: 'waiting' }, scope, true, true)
   const allows = listOf(waiting.data && waiting.data.allows)
+  const trialAllows = listOf(((waiting.data && waiting.data.lists) || {}).trials && waiting.data.lists.trials.allows)
+  const askAgain = () => { waiting.again(); void refresh() }
   const okays = asksOf(state).length // the same findings, as the snapshot counts them: known without a chat, and sooner
   const asked = !okays || allows.length ? null : asker ? h(Note, { read: waiting, what: 'what waits for your OK' })
     : h('p', { className: 'fm-note' }, `${plural(okays, 'finding waits', 'findings wait')} for your OK. Open a chat that works in a folder to decide here, or type /foreman allow.`)
+  const unanswered = (box ? box.unchecked : []).filter(u => u.missing || u.why !== 'not asked yet')
   let body
   if (state.phase === 'loading') body = h(Loading, null)
   else if (state.phase === 'error') body = h(Failure, { error: state.error, onRetry: () => void refresh() })
-  else if (!lined.length && (allows.length || okays)) body = asked // no first-use guide with something to decide
-  else if (!lined.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
+  else if (!lined.length && state.snapshot && PROBLEMS[state.snapshot.problem]) body = h(Empty, { ctx, problem: state.snapshot.problem })
+  else if (!lined.length && !allows.length && !okays && !trialAllows.length && !unanswered.length) body = h(Empty, { ctx, problem: state.snapshot && state.snapshot.problem })
   else {
-    // One flat, keyed list (group headings are rows too), so a card that changes group keeps its element and its
-    // token travels instead of jumping.
     const children = [asked && h('div', { key: 'asked' }, asked)]
-    if (!active.length && others.length) children.push(h('p', { key: 'none', className: 'fm-note' }, 'No changes of this repository on the line now.'))
     // Foreman counts every card; the list it sends has a limit.
     const more = (key, counted, list) => { if (counted > list.length) children.push(h('p', { key, className: 'fm-note' }, `and ${counted - list.length} more`)) }
-    for (const g of GROUPS) {
-      const list = active.filter(r => r.group === g.id)
-      if (!list.length) continue
-      children.push(h('h2', { key: `g-${g.id}`, className: 'fm-group-label' }, g.label))
-      for (const r of list) children.push(h(Card, { key: r.item.id, ctx, row: r, now, oneRepo, compact: false }))
-      if (box && g.id === 'owner') more('m-owner', box.yours, list)
-    }
-    const fold = (id, label, list, counted, open, toggle) => {
-      const n = Math.max(list.length, counted)
-      if (!n) return
-      children.push(h(Fold, { key: `g-${id}`, label: `${label} (${n})`, open, onToggle: toggle }))
-      if (!open) return
-      for (const r of list) children.push(h(Card, { key: r.item.id, ctx, row: r, now, oneRepo, compact: true }))
-      more(`m-${id}`, counted, list)
-    }
-    fold('later', 'Put off', later, box ? box.counts.later : 0, laterOpen, toggleLater)
-    fold('done', 'History', finished, box ? box.counts.done : 0, historyOpen, toggleHistory)
+    const yours = lined.filter(r => r.group === 'owner')
+    for (const r of yours) children.push(h(Card, { key: r.item.id, ctx, row: r, oneRepo }))
+    if (box) more('m-owner', box.yours, yours)
+    const told = unanswered.filter(u => u.missing).concat(unanswered.filter(u => !u.missing)).slice(0, 3)
+    for (const u of told) children.push(h(Unanswered, { key: `u-${u.repo}`, ctx, ...u, read: asker && typeof host.request === 'function' ? waiting : null, again: askAgain }))
+    if (unanswered.length > told.length) children.push(h('p', { key: 'm-u', className: 'fm-note' }, `and ${unanswered.length - told.length} more repositories not checked`))
+    children.push(h('div', { key: 'folds', className: 'fm-folds' }, FOLDS.map(({ id, label, note }) => {
+      const list = lined.filter(r => r.group === id)
+      const apart = id === 'trials' ? trialAllows : []
+      const n = Math.max(list.length + apart.length, box ? box.counts[id] : 0)
+      if (!n) return null
+      const [open, toggle] = folds[id]
+      const drawn = id === 'done' ? list.slice(0, historyShown) : list
+      const left = n - drawn.length - apart.length
+      return h('section', { key: id, 'aria-label': label },
+        h(Fold, { label, count: n, note, open, onToggle: toggle }),
+        open ? h('div', { className: 'fm-under' },
+          h(Allows, { ctx, list: apart }),
+          id === 'later' ? h('div', { className: 'fm-list' }, drawn.map(r => h(Card, { key: r.item.id, ctx, row: r, oneRepo })))
+            : h('ul', { className: 'fm-rows' }, drawn.map(r => h(ChangeRow, { key: r.item.id, row: r, now }))),
+          list.length > drawn.length ? h('button', { type: 'button', className: 'fm-run-show', onClick: () => setHistoryShown(historyShown + HISTORY_STEP) }, `Show ${Math.min(HISTORY_STEP, list.length - drawn.length)} more`)
+            : left > 0 ? h('p', { className: 'fm-note' }, `and ${left} more`) : null) : null)
+    })))
     body = h('div', { className: 'fm-list' }, children)
   }
   const ready = state.phase === 'ready'
@@ -912,11 +929,10 @@ function Panel({ ctx, store, refresh, wide = false }) {
   } else if (view === 'activity') {
     shown = h('div', { className: 'fm-view' }, commands([...fresh, ...all.filter(r => r.read)]) || h('p', { className: 'fm-note' }, 'What you ask Foreman today, here or with /foreman in a chat, stays in this list with its result.'))
   } else {
-    shown = h('div', { className: 'fm-view' }, chat, commands(all.filter(r => !r.read || held.includes(r.id))),
+    // Which repository this chat acts on is above its chat box and in Repository; here, only when that needs the person.
+    shown = h('div', { className: 'fm-view' }, where && (!where.target || where.differs) ? chat : null, commands(all.filter(r => !r.read || held.includes(r.id))),
       allows.length ? h('div', { className: 'fm-list' }, h(Allows, { ctx, list: allows })) : null,
-      body, others.length ? h('section', { className: 'fm-others' },
-        h(Fold, { label: `Other repositories · ${others.length}`, open: othersOpen, onToggle: () => setOthersOpen(!othersOpen) }),
-        othersOpen ? h('div', { className: 'fm-list' }, others.map(r => h(Card, { key: r.item.id, ctx, row: r, now, oneRepo: false, compact: true }))) : null) : null)
+      body)
   }
   if (elsewhere) {
     return h('div', { className: 'fm' }, h('div', { className: 'fm-empty' },
@@ -928,13 +944,14 @@ function Panel({ ctx, store, refresh, wide = false }) {
     h('header', { className: 'fm-head' },
       h('div', { className: 'fm-head-row' },
         h('h1', { className: 'fm-title' }, 'Foreman'),
-        h('p', { className: 'fm-sub', 'aria-live': 'polite' }, !ready ? '' : box ? summaryText({ ...box.counts, done: 0 }) : summaryText({ ...counts, owner: counts.owner + marked }) || 'Nothing on the line'),
+        box ? null : h('p', { className: 'fm-sub', 'aria-live': 'polite' }, !ready ? '' : summaryText({ ...counts, owner: counts.owner + marked }) || 'Nothing on the line'),
         state.error && ready ? h('span', { className: 'fm-stale', title: 'Showing the last answer; reconnecting.' }, 'reconnecting…') : null,
         h('span', { className: 'fm-head-do' },
           !wide && typeof host.openWorkspace === 'function' ? h('button', { type: 'button', className: 'fm-run-show', title: 'Open Foreman in the main area, with the list and a change side by side', onClick: () => openWide(ctx, store, refresh) }, 'Full width') : null,
           canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
-      box ? h(FirstLine, { box, read: asker && typeof host.request === 'function' ? waiting : null, again: () => { waiting.again(); void refresh() } }) : null,
-      h(Tabs, { ctx, at, counts: { you: forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+      box ? h(FirstLine, { box, read: asker && typeof host.request === 'function' ? waiting : null, again: askAgain }) : null,
+      // The first line has the number already: on its tab it is for who looks at another one.
+      h(Tabs, { ctx, at, counts: { you: box && view === 'you' ? 0 : forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
     wide ? h('div', { className: 'fm-sides', 'data-open': change ? 'true' : undefined },
       h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
       change ? h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change) : null)
@@ -1386,7 +1403,13 @@ function RepositoryView({ ctx, sid, scope, items }) {
   const files = whole(branch.uncommitted)
   const prs = listOf(d.prs).filter(p => whole(p.number))
   const issues = listOf(d.issues).filter(i => whole(i.number))
+  const forTrials = d.trials === true
   return h('div', { className: 'fm-view' },
+    typeof d.trials === 'boolean' && str(d.path) ? h('section', { className: 'fm-box fm-set-trials', 'aria-label': 'For trials' },
+      h('label', { className: 'fm-check' }, h('input', { type: 'checkbox', role: 'switch', checked: forTrials,
+        onChange: () => void perform(ctx, { command: `/foreman trials ${forTrials ? 'off' : 'on'}`, act: { action: 'trials', on: !forTrials, repo: str(d.path) }, quiet: true }, sid) }),
+      h('b', null, 'This repository is for trials')),
+      h('p', { className: 'fm-hint' }, 'Its changes are listed apart, under Trials: they are not counted and tell you nothing. The gate blocks as always.')) : null,
     h('section', { className: 'fm-box', 'aria-label': 'Your branch' },
       h('div', { className: 'fm-meta' },
         h('span', { className: 'fm-box-title', title: str(branch.name) }, str(branch.name) || 'No branch'),
@@ -1443,7 +1466,8 @@ function ChangeView({ ctx, at, sid, open, scope, current, items }) {
       onClick: () => void Promise.resolve(safe(() => ctx.os.openExternal(url), null)).catch(() => null) }, 'GitHub ↗') : null)
   if (!d || !('verdict' in d)) return h('div', { className: 'fm-view' }, head, h(Note, { read, what: named }))
   const line = d.line && typeof d.line === 'object' ? d.line : null
-  const item = shapeOf({ ...(line || { stage: 'gate' }), ...(line && !line.stale ? placeFrom(cardOn(items, d.slug, d.number)) : {}), id: 'open', repo: d.slug, target: { kind: d.number ? 'pr' : 'branch', number: d.number, branch: d.branch, title: d.title, url: d.url } }, 0)
+  const card = cardOn(items, d.slug, d.number)
+  const item = shapeOf({ ...(line || { stage: 'gate' }), ...(line && !line.stale ? placeFrom(card) : {}), id: 'open', repo: d.slug, target: { kind: d.number ? 'pr' : 'branch', number: d.number, branch: d.branch, title: d.title, url: d.url } }, 0)
   const st = stationsOf(item)
   const tone = toneOf(item, groupOf(item, st))
   const review = d.review && typeof d.review === 'object' ? d.review : null
@@ -1468,6 +1492,8 @@ function ChangeView({ ctx, at, sid, open, scope, current, items }) {
   const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed && !waits.some(x => x.kind === 'review')
   const reviewed = review && review.stale === false
   const rejecting = open.reject === true
+  // "Not now" and "Put back", as on its card and held to the same commit: only while that is the one this view shows.
+  const puts = card && str(card.head) === str(d.head) ? sortItems([card]).flatMap(r => actionsOf(r.item, r.st, r.group, false).filter(a => 'puts' in a).map(a => ({ ...a, item: r.item }))) : []
   return h('div', { className: 'fm-view' }, head,
     h('h2', { className: 'fm-open-title' }, str(d.title) || str(d.branch) || named),
     h('p', { className: 'fm-this-path' }, `${str(d.branch)}${d.base ? ` → ${str(d.base)}` : ''}`),
@@ -1499,6 +1525,7 @@ function ChangeView({ ctx, at, sid, open, scope, current, items }) {
         onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo: target } }, sid) }, `Merge #${d.number}`) : null,
       asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.', 'aria-expanded': rejecting,
         onClick: () => $open.set({ ...open, reject: !rejecting }) }, 'Reject…') : null,
+      puts.map(a => h(Button, { key: a.id, size: 'sm', variant: 'outline', title: a.hint, onClick: () => void putOff(ctx, a, a.item) }, a.label)),
       toReview ? h(Button, { size: 'sm', variant: 'outline', title: 'A second model reads the change; it spends model tokens.',
         onClick: () => void perform(ctx, { command: `/foreman review ${toReview.number || toReview.branch || ''}${reviewed ? ' --fresh' : ''}${where}`, act: { action: 'review', ...toReview, repo: target, ...(reviewed ? { fresh: true } : {}) } }, sid) },
       reviewed ? 'Review again' : 'Review') : null) : null,
@@ -1596,7 +1623,7 @@ function RepoMenu({ ctx, sid, label, scope }) {
       h('input', { className: 'fm-input', type: 'text', value: typed, placeholder: 'Search, or paste a path…', 'aria-label': 'Search a repository, or type its path', autoFocus: true, spellCheck: false,
         onChange: e => setTyped(e.target.value), onKeyDown: e => { if (e.key === 'Enter' && (isPath || shown.length === 1)) use(isPath ? typed.trim() : str(shown[0].path)) } }),
       shown.map(r => h('button', { key: str(r.path), type: 'button', className: 'fm-row', 'aria-current': r.current === true ? 'true' : undefined, title: str(r.why), onClick: () => use(str(r.path)) },
-        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
+        h('span', { className: 'fm-meta' }, h('span', { className: 'fm-row-title' }, str(r.name)), r.current ? h('span', { className: 'fm-pill', 'data-tone': 'owner' }, 'This one') : r.trials === true ? h(Pill, { tone: 'rejected' }, 'For trials') : whole(r.waiting) ? h(Pill, { tone: 'owner' }, `${r.waiting} waiting`) : null),
         h('span', { className: 'fm-row-sub' }, str(r.path)))),
       isPath ? h('button', { type: 'button', className: 'fm-row', onClick: () => use(typed.trim()) }, h('span', { className: 'fm-row-title' }, `Use ${typed.trim()}`)) : null,
       !shown.length && !isPath ? (read.data ? h('p', { className: 'fm-note' }, 'None found. Paste its path.') : h(Note, { read, what: 'your repositories' })) : null,
@@ -1808,7 +1835,7 @@ function Chip({ ctx, store }) {
   const working = runs.filter(r => r.state === 'running').length
   const asking = box ? 0 : runs.filter(r => isQuestion(r) && !r.read).length // Foreman's number has them
   const unread = runs.filter(r => r.state !== 'running' && r.state !== 'choose' && r.state !== 'confirm' && !r.read).length
-  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} on the line` : ''
+  const line = c.owner ? `${c.owner} waiting for you` : c.blocked ? `${c.blocked} blocked` : c.moving ? `${c.moving} in progress` : ''
   const text = [asking ? plural(asking, 'needs an answer', 'need an answer') : '', working ? `${working} working` : '', unread ? `${unread} to read` : '', line].filter(Boolean).join(' · ')
   return h('button', { type: 'button', className: 'fm-chip', 'data-tone': tone, onClick: () => reveal(ctx),
     title: box ? `Foreman: ${text ? `${text}. ` : ''}${box.sentence}` : text ? `Foreman: ${text}` : 'Foreman: nothing on the line',
@@ -1882,8 +1909,8 @@ const CSS = `
 .fm-stale{margin-left:auto;font-size:10.5px;color:var(--ui-text-quaternary);white-space:nowrap}
 .fm-first{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
 .fm-first p{margin:0}
-.fm-first-line{flex:1 1 220px;min-width:0;font-size:13px;font-weight:500;line-height:1.35;color:var(--ui-text-primary);overflow-wrap:anywhere}
-.fm-first .fm-reason-why{order:1;flex:1 1 100%}
+.fm-first-line{flex:1 1 100%;min-width:0;font-size:15px;font-weight:600;line-height:1.3;color:var(--ui-text-primary);overflow-wrap:anywhere}
+.fm-first-detail{flex:1 1 220px;min-width:0;font-size:11.5px;color:var(--ui-text-tertiary);overflow-wrap:anywhere}
 .fm-waits-why{display:flex;flex-direction:column;gap:2px;margin-top:4px}
 .fm-waits-why p{margin:0}
 .fm-counts{display:flex;flex-wrap:wrap;gap:3px 12px;margin:0;padding:0;list-style:none}
@@ -1937,16 +1964,7 @@ const CSS = `
 .fm-token[data-dir=back]{transition-duration:.75s;transition-timing-function:cubic-bezier(.5,0,.2,1)}
 .fm-token-chip{max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 7px;border-radius:999px;font-size:10px;font-weight:700;line-height:16px;color:var(--fm-tone);background:color-mix(in srgb,var(--fm-tone) 16%,var(--ui-bg-editor));border:1px solid color-mix(in srgb,var(--fm-tone) 55%,transparent)}
 .fm-token-tip{width:0;height:0;margin-top:-1px;border-left:4px solid transparent;border-right:4px solid transparent;border-top:4px solid color-mix(in srgb,var(--fm-tone) 55%,transparent)}
-.fm-body{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:10px}
-.fm-body:empty{display:none}
-.fm-details,.fm-events{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
-.fm-detail{--fm-c:var(--ui-text-tertiary);display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:1.4;color:var(--ui-text-secondary);overflow-wrap:anywhere}
-.fm-detail .fm-glyph{flex-shrink:0;margin-top:2px;color:var(--fm-c)}
-.fm-detail[data-kind=ok]{--fm-c:var(--fm-ok)}
-.fm-detail[data-kind=bad]{--fm-c:var(--fm-bad)}
-.fm-detail[data-kind=warn]{--fm-c:var(--fm-warn)}
-.fm-detail[data-kind=error]{--fm-c:var(--fm-err)}
-.fm-detail b{font-weight:600;color:var(--ui-text-primary)}
+.fm-events{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
 .fm-events{padding-left:8px;border-left:1px solid var(--ui-stroke-tertiary)}
 .fm-event{display:flex;gap:8px;font-size:11px;line-height:1.4;color:var(--ui-text-tertiary)}
 .fm-event-at{flex-shrink:0;width:52px;color:var(--ui-text-quaternary);font-variant-numeric:tabular-nums}
@@ -2039,7 +2057,16 @@ const CSS = `
 .fm-count{min-width:20px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
 .fm-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:color-mix(in srgb,var(--ui-accent) 18%,transparent);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ui-text-primary)}
 .fm-badge-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ui-accent)}
-.fm-others{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.fm-folds{display:flex;flex-direction:column;margin-top:6px;border-bottom:1px solid var(--ui-stroke-tertiary)}
+.fm-folds:empty{display:none}
+.fm-fold{display:flex;align-items:center;gap:6px;width:100%;min-height:34px;padding:0 2px;border:0;border-top:1px solid var(--ui-stroke-tertiary);background:none;font:inherit;font-size:12.5px;font-weight:600;color:var(--ui-text-primary);text-align:left;cursor:pointer}
+.fm-fold:hover{background:var(--ui-control-hover-background)}
+.fm-fold:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
+.fm-fold-n{font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;color:var(--ui-text-tertiary)}
+.fm-fold-note{margin-left:auto;font-size:11px;font-weight:400;color:var(--ui-text-tertiary)}
+.fm-under{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:0 0 10px 14px}
+.fm-under>*{align-self:stretch}
+.fm-under>.fm-run-show{align-self:flex-start;margin-left:0}
 .fm-runs{display:flex;flex-direction:column;gap:6px;margin-bottom:6px}
 .fm-run{--fm-c:var(--fm-act);display:flex;align-items:center;gap:8px;min-width:0}
 .fm-run[data-state=done]{--fm-c:var(--ui-text-tertiary)}
@@ -2079,7 +2106,6 @@ const CSS = `
 @keyframes fm-blink{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes fm-glow{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--fm-act) 0%,transparent)}50%{box-shadow:0 0 0 4px color-mix(in srgb,var(--fm-act) 18%,transparent)}}
 @container (min-width: 600px){
-  .fm-body{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px}
   .fm-line{width:min(100%,620px);margin-left:auto;margin-right:auto}
 }
 .fm[data-motion=reduce] *,.fm[data-motion=reduce] *::after{animation:none!important;transition:none!important}

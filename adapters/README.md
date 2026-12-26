@@ -119,6 +119,12 @@ pull requests even when nobody asked you to merge. The first line says what Fore
 warning. It changes neither the count nor the gate. **Not now** takes a ready pull request out of the number until its
 commit or base changes. **Put back** restores it. Neither changes the pull request, the review or the gate.
 
+What is not your turn is one folded line each, of every repository, with why each change is there: put off, blocked, in progress,
+history (who ended it, and where) and trials. A repository you try things in is marked with `/foreman trials on` or its button: it
+counts nowhere and its gate is the same. One that GitHub does not find can be left (**Stop following**, `/foreman unfollow <owner/name>`);
+it is followed again when an agent works there. Both are yours alone: the agent that types them is blocked
+([why](../docs/decisions/0018.md)).
+
 Opening or refreshing the panel and finishing a turn with it open ask GitHub through your own `gh`. With it closed,
 session start and the end of a turn read local files only. A pull request that was already ready when GitHub first
 answered for its repository counts, and no notice tells it as new.
@@ -127,8 +133,9 @@ answered for its repository counts, and no notice tells it as new.
 
 `/foreman` opens it: what waits for you in any repository, this branch's verdict, the open pull requests, and each change with
 its reasons, its review and what is missing before it can merge. The arrows choose, `enter` opens, and one letter does the rest
-(`m` merge, `r` reject, `l` Not now or Put back, `a` allow, `n` do not allow, `v` review, `s` who reviews); the keys of the moment are always on it, and in
-OpenCode they can be clicked. No letter merges, posts or allows by itself: these actions and `l` are each asked
+(`m` merge, `r` reject, `l` Not now or Put back, `a` allow, `n` do not allow, `v` review, `s` who reviews, and on a line of a
+folded list `t`, for trials or not); the keys of the moment are always on it, and in
+OpenCode they can be clicked. No letter merges, posts or allows by itself: these actions, `l` and `t` are each asked
 first in the harness's own dialog, which starts on "Cancel". On the reviewer's page `c` lists your own models (pi's: those
 it has a login for, or your short list; OpenCode's: those it offers you) to pick who reviews, with its effort or variant, and the
 other letters save the setting they name. A model that only an extension, a plugin or a project's settings bring is listed too, and

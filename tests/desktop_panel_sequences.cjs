@@ -40,7 +40,9 @@ function item(number, o) {
   }, o || {})
 }
 const snap = items => ({ version: 1, items, problem: null })
-const TWO = snap([item(6), item(7)])
+const BLOCKED = snap([item(6), item(7)])
+const PASSED = { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass'), station('owner', 'pending'), station('merge', 'pending')] }
+const TWO = snap([item(6, PASSED), item(7, PASSED)])
 
 function reset() {
   S.preview.chat.set([])
@@ -103,7 +105,7 @@ async function goneAfterTwoOffs() {
   const m = mount(() => (fail ? Promise.reject(new Error(fail)) : Promise.resolve(JSON.parse(JSON.stringify(TWO)))))
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   await sleep(150)
-  check('off: buttons to begin with', m.buttons('Show verdict').length === 2 && m.buttons('Allow for').length === 1, m.text())
+  check('off: buttons to begin with', m.buttons('Merge #').length === 2 && m.buttons('Allow for').length === 1, m.text())
   fail = '404 Not Found'
   await again()
   check('off: the first one keeps what is on screen', m.text().includes('Change 6') && m.text().includes('reconnecting'), m.text().slice(0, 200))
@@ -114,7 +116,7 @@ async function goneAfterTwoOffs() {
   check('off: another failure between two is not two in a row', m.text().includes('Change 6'), m.text().slice(0, 200))
   await again()
   check('off: the second says so', m.text().includes('Foreman is not running for this profile') && !m.text().includes('Change 6'), m.text().slice(0, 300))
-  check('off: and leaves nothing to press on what is not its', ['Show verdict', 'Allow for', 'Do not allow', 'Another repository'].every(b => m.buttons(b).length === 0), m.text())
+  check('off: and leaves nothing to press on what is not its', ['Merge #', 'Allow for', 'Do not allow', 'Another repository'].every(b => m.buttons(b).length === 0), m.text())
   check('off: the chip and the tab count nothing', !/\d/.test(m.chipEl.textContent) && !m.paneEl.querySelector('.fm-tab-n'), m.chipEl.textContent)
   fail = ''
   m.buttons('Retry')[0].click()
@@ -166,12 +168,12 @@ async function navigationWhileRefreshing() {
   S.preview.paneVisible.set(false)
   S.preview.paneVisible.set(true)
   m.env.emit('plugin.foreman.pipeline.updated')
-  const verdict = m.buttons('Show verdict')
-  check('nav: buttons are there', verdict.length === 2, String(verdict.length))
-  verdict[0].click()
+  const merge = m.buttons('Merge #')
+  check('nav: buttons are there', merge.length === 2, String(merge.length))
+  merge[0].click()
   await sleep(30)
   // No chat box on screen: the clipboard, never a hidden chat's draft, never a navigation.
-  check('nav: copied, not sent nor drafted', kinds('clipboard').some(t => /^\/foreman verdict [67] --repo acme\/app$/.test(t)) &&
+  check('nav: copied, not sent nor drafted', kinds('clipboard').some(t => /^\/foreman merge [67] --repo acme\/app$/.test(t)) &&
     kinds('sent').length === 0 && kinds('draft').length === 0, JSON.stringify(S.preview.chat.get()))
   check('nav: toast says why', toasts().includes('No chat on screen'), toasts())
   check('nav: no app action ran', kinds('action').length === 0)
@@ -188,13 +190,13 @@ async function doubleSubmit() {
   await sleep(1600) // past the repeat window of the clicks in the previous sequence
   const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(TWO))))
   await sleep(80)
-  const [a, b] = m.buttons('Show verdict')
+  const [a, b] = m.buttons('Merge #')
   a.click(); b.click(); a.click()
   await sleep(30)
   const did = kinds('did').map(t => JSON.parse(t))
   check('double: a repeat click is one action, two cards two', did.length === 2, JSON.stringify(did))
   check('double: the right ones, for this chat and its folder', JSON.stringify(did.map(d => [d.action, d.number, d.repo, d.session_id, d.cwd]).sort()) ===
-    '[["verdict",6,"acme/app","chat-1","/home/dev/app"],["verdict",7,"acme/app","chat-1","/home/dev/app"]]', JSON.stringify(did))
+    '[["merge",6,"acme/app","chat-1","/home/dev/app"],["merge",7,"acme/app","chat-1","/home/dev/app"]]', JSON.stringify(did))
   check('double: nothing in the chat', kinds('sent').length === 0 && kinds('draft').length === 0)
   check('double: pane intact', m.text().includes('Change 6'))
   m.unmount()
@@ -240,7 +242,7 @@ async function disposeAndRegisterAgain() {
 
 async function chipBringsThePaneForward() {
   reset()
-  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(TWO))))
+  const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(BLOCKED))))
   await sleep(80)
   check('chip: counts', m.chipEl.textContent.includes('2 blocked'), m.chipEl.textContent)
   S.preview.paneVisible.set(false)
@@ -285,17 +287,29 @@ async function failedReviewWithoutBounce() {
   reset()
   const it = item(8, { stage: 'bounced', bounces: 0,
     stages: [station('gate', 'pass', 'Clean'), station('review', 'fail', '1 blocking'), station('owner', 'pending'), station('merge', 'refused', 'review found blocking problems')] })
+  const line = Object.assign({ text: '', stale: false }, it)
+  S.preview.read = p => ({ what: p.what, problem: null, allows: [], changes: [], number: 8, branch: 'feat/8', title: 'Change 8', verdict: 'CLEAN', reasons: [], waits: [], slug: 'acme/app', path: '/w/app', line })
   const m = mount(() => Promise.resolve(snap([it])))
   await sleep(80)
+  m.buttons('Blocked')[0].click()
+  await sleep(50)
+  check('no bounce: the list says why', m.paneEl.querySelector('.fm-row').textContent.includes('Review failed') && !m.paneEl.querySelector('.fm-token'), m.text())
+  m.paneEl.querySelector('.fm-row').click()
+  await sleep(100)
   const text = m.text()
-  check('no bounce: reads Review failed', text.includes('Review failed'), text.slice(0, 300))
+  check('no bounce: opened, as the change it is', text.includes('Change 8') && m.buttons('Back').length === 1, text.slice(0, 300))
   check('no bounce: no bounce wording', !/Bounced back|fixing|0\/3/.test(text), text.slice(0, 300))
   check('no bounce: token at Review', m.paneEl.querySelector('.fm-token').style.getPropertyValue('--fm-pos') === '2')
   check('no bounce: no dashed track', !m.paneEl.querySelector('.fm-seg[data-s=bounce]'))
+  m.buttons('Back')[0].click()
   m.unmount()
+  delete S.preview.read
   reset()
   const real = mount(() => Promise.resolve(snap([Object.assign({}, it, { bounces: 1 })])))
   await sleep(80)
+  check('fold: as the person left it', real.buttons('Blocked')[0].getAttribute('aria-expanded') === 'false')
+  real.buttons('Blocked')[0].click()
+  await sleep(50)
   check('one bounce: still Bounced back', real.text().includes('Bounced back · 1/3'), real.text().slice(0, 300))
   real.unmount()
 }
@@ -354,7 +368,7 @@ async function stripShowsTheChatsCommand() {
   const SDK = M['@hermes/plugin-sdk']
   const hook = SDK.useComposerSession
   delete SDK.useComposerSession
-  const older = mount(() => Promise.resolve(Object.assign(snap([item(6)]), { commands })))
+  const older = mount(() => Promise.resolve(Object.assign(snap([item(6, PASSED)]), { commands })))
   await sleep(80)
   check('strip: an older desktop keeps the pane, without the strip', older.text().includes('Change 6') &&
     !older.env.contributions.some(c => c.area === 'composer.top'), older.text().slice(0, 200))
@@ -423,27 +437,27 @@ async function sayHowAnActionWent() {
   const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(store))))
   await sleep(80)
   S.preview.act = () => ({ refused: 'Foreman: <b>no</b>' })
-  m.buttons('Show verdict')[0].click()
+  m.buttons('Merge #')[0].click()
   await sleep(30)
   check('act: a refusal is said', toasts().includes('Foreman: <b>no</b>'), toasts())
   S.preview.act = () => Promise.reject(new Error('timeout'))
-  m.buttons('Show verdict')[1].click()
+  m.buttons('Merge #')[1].click()
   await sleep(30)
   check('act: no answer is not "nothing happened"', toasts().includes('Look at Foreman’s pane before you try again'), toasts())
   check('act: and it is not sent another way', kinds('sent').length === 0 && kinds('clipboard').length === 0)
   await sleep(1600)
   S.preview.act = () => Promise.reject(Object.assign(new Error('permission_denied'), { code: 4003, data: { reason: 'permission_denied' } }))
-  m.buttons('Show verdict')[1].click()
+  m.buttons('Merge #')[1].click()
   await sleep(30)
   check('act: a refusal of Hermes did not start', toasts().includes('so it did not start'), toasts())
   S.preview.act = () => Promise.reject(Object.assign(new Error('Method not found'), { code: -32601 }))
-  m.buttons('Show verdict')[0].click()
+  m.buttons('Merge #')[0].click()
   await sleep(30)
-  check('act: a Hermes without the method gets the command', kinds('sent').join() === '/foreman verdict 6 --repo acme/app' ||
-    kinds('sent').join() === '/foreman verdict 7 --repo acme/app', kinds('sent').join())
+  check('act: a Hermes without the method gets the command', kinds('sent').join() === '/foreman merge 6 --repo acme/app' ||
+    kinds('sent').join() === '/foreman merge 7 --repo acme/app', kinds('sent').join())
   await sleep(1600)
   S.preview.act = () => ({ id: 'abcdef0123aa' })
-  m.buttons('Show verdict')[0].click()
+  m.buttons('Merge #')[0].click()
   await sleep(30)
   store.commands = [{ id: 'abcdef0123aa', command: '/foreman verdict 6', sessions: ['key', 'chat-1'], state: 'done', elapsed: 2, headline: 'CLEAN', output: 'CLEAN: nothing found', read: false },
     { id: 'abcdef0123bb', command: '/foreman verdict 7', sessions: ['key', 'chat-1'], state: 'done', elapsed: 2, headline: 'x', output: 'typed elsewhere', read: false }]
@@ -471,14 +485,16 @@ async function saysWhereForemanActs() {
   await sleep(120)
   check('where: asked once for the strip and the pane', asked.length === 1, String(asked.length))
   check('where: asked for this chat and its folder', JSON.stringify(asked[0]) === '["plugin.foreman.where","chat-1","/home/dev/app"]', JSON.stringify(asked[0]))
-  check('where: the strip', stripEl.textContent.includes('Foreman → appfeat/x2 need your OK'), stripEl.textContent)
-  check('where: the box', m.text().includes('This chat/w/appForeman acts on app · feat/x'), m.text().slice(0, 300))
-  check('where: this repository only', m.text().includes('Change 6') && !m.text().includes('Change 7') && m.text().includes('Other repositories · 1'), m.text())
-  m.buttons('Other repositories')[0].click()
-  await sleep(50)
-  check('where: the others on request', m.text().includes('Change 7'))
+  check('where: the strip', stripEl.textContent.includes('Foreman → appfeat/x1 waits for you here2 need your OK'), stripEl.textContent)
+  check('where: what waits, of every repository, and no box to say what the strip says', m.text().includes('Change 6') && m.text().includes('Change 7') && !m.text().includes('This chat'), m.text().slice(0, 300))
+  const view = name => [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click()
+  view('Repository')
+  await sleep(100)
+  check('where: the box, with the repository', m.text().includes('This chat/w/appForeman acts on app · feat/x'), m.text().slice(0, 300))
+  view('For you')
   answer = on('billing')
   await again()
+  check('where: the pane says it too', m.text().includes('This chat is in app, and Foreman acts on billing'), m.text().slice(0, 300))
   check('where: says they differ', stripEl.textContent.includes('This chat is in app, and Foreman acts on billing'), stripEl.textContent)
   ;[...stripEl.querySelectorAll('button')].find(b => b.textContent === 'Point to app').click()
   await sleep(30)
@@ -782,7 +798,17 @@ async function readsAndWalks() {
   await again()
   check('change: what was read stays, and says so', m.text().includes('Showing the last answer') && m.text().includes('Of an earlier version'), m.text().slice(-200))
   S.preview.read = p => { asked.push(p); return answers[p.what] }
-  await tab('For you')
+  await tab('Repository')
+  answers.repository.trials = false
+  await again()
+  const trials = () => m.paneEl.querySelector('input[role=switch]')
+  check('trials: off, and what it means', trials() && !trials().checked && m.text().includes('This repository is for trials') && m.text().includes('The gate blocks as always'), m.text().slice(0, 400))
+  trials().click()
+  await sleep(50)
+  check('trials: the repository of the view', JSON.stringify([lastDid().action, lastDid().on, lastDid().repo]) === '["trials",true,"/w/app"]', JSON.stringify(lastDid()))
+  answers.repository.trials = true
+  await again()
+  check('trials: on', trials().checked)
   m.buttons('Another repository')[0].click()
   await sleep(100)
   check('menu: the known ones', m.text().includes('shop2 waiting/w/shop') && m.text().includes('appThis one'), m.text().slice(0, 600))
@@ -866,7 +892,7 @@ async function readsAndWalks() {
   check('wide: each thing is asked once', asked.filter(p => p.what === 'change').length === 1 && asked.filter(p => p.what === 'repository').length === 1, JSON.stringify(asked))
   check('wide: the pane says where it is, and nothing else', m.text().includes('Foreman is open in the main area') && m.paneEl.querySelectorAll('button').length === 1, m.text())
   check('wide: and takes no focus', wideEl.querySelector('textarea') === w.document.activeElement)
-  wideEl.querySelector('input[type=checkbox]').click()
+  wideEl.querySelector('.fm-side input[type=checkbox]').click()
   await sleep(30)
   const revealed = () => kinds('action').filter(t => t.startsWith('revealPane')).length
   const before = revealed()
@@ -876,7 +902,7 @@ async function readsAndWalks() {
   S.preview.paneVisible.set(true)
   S.preview.wideVisible.set(false) // the chat's tab is in front of it
   await sleep(100)
-  check('wide: the form goes on where it was left', m.paneEl.querySelector('input[type=checkbox]').checked === true && m.buttons('Post and close').length === 1, m.text().slice(-300))
+  check('wide: the form goes on where it was left', m.paneEl.querySelector('.fm-check input:not([role=switch])').checked === true && m.buttons('Post and close').length === 1, m.text().slice(-300))
   answers.rejection = Object.assign({}, answers.rejection, { digest: '9'.repeat(64) })
   await again()
   S.preview.wideVisible.set(true)
@@ -1063,8 +1089,8 @@ async function comesForwardOnce() {
 const placedAs = (it, view, why, later) => Object.assign({}, it, { view, why, later: later === true })
 function boxed(items, more) {
   const o = more || {}
-  const counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0 }
-  for (const i of items) counts[i.later ? 'later' : i.view] += 1
+  const counts = { yours: 0, blocked: 0, moving: 0, history: 0, later: 0, trials: 0 }
+  for (const i of items) counts[i.trials ? 'trials' : i.later ? 'later' : i.view] += 1
   Object.assign(counts, o.counts)
   const unchecked = o.unchecked || []
   const total = 'total' in o ? o.total : counts.yours
@@ -1079,37 +1105,48 @@ async function drawsWhatForemanDecides() {
   reset()
   const evil = '<img src=x onerror=boom>'
   S.preview.where = () => inApp({ ids: ['acme/app#pr:1', 'acme/app#pr:2'] })
-  S.preview.read = p => (p.what === 'repositories' ? { what: p.what, problem: null, repositories: [{ path: '/w/shop', name: 'shop', why: 'w', current: false, waiting: 3 }] }
-    : { what: p.what, problem: null, allows: [], changes: [{ number: 1, slug: 'acme/app', head: 'e'.repeat(40) }], put_off: [{ number: 4, slug: 'acme/app', head: 'e'.repeat(40) }] }) // of a moment before: not the rows that are drawn
+  const opened = { what: 'change', problem: null, number: 1, branch: 'feat/1', title: 'Change 1', head: 'f'.repeat(40), verdict: 'CLEAN', reasons: [], waits: [], closes: [], slug: 'acme/app', path: '/w/app', state: 'OPEN',
+    line: { stage: 'ready', text: '', stale: false, stages: OK } }
+  S.preview.read = p => (p.what === 'change' ? opened : p.what === 'repositories' ? { what: p.what, problem: null, repositories: [{ path: '/w/shop', name: 'shop', why: 'w', current: false, waiting: 3 }] }
+    : { what: p.what, problem: null, allows: [], lists: { trials: { rows: [], allows: [{ id: 'bf281514', rule: 'r', label: 'l', file: 'f', line: 1, covers: 'c', repository: 'demo', path: '/w/demo' }] } }, changes: [{ number: 1, slug: 'acme/app', head: 'e'.repeat(40) }], put_off: [{ number: 4, slug: 'acme/app', head: 'e'.repeat(40) }] }) // of a moment before: not the rows that are drawn
   const card = { number: 3, repo: 'ACME/app', title: 't', head: 'd'.repeat(40), base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: [], unreviewed: '' }
   const question = { id: 'abcdef012366', command: '/foreman merge 3', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 1, headline: '', read: false, card }
   const items = [
     placedAs(item(1, { head: 'b'.repeat(40), ci: 'CI failing (1 of 2)' + evil }), 'yours', 'ready'), // its stage says blocked at the gate, by an earlier scan of a part
-    placedAs(item(2, { stage: 'ready', stages: OK }), 'moving', 'not_inspected'),
+    placedAs(item(2, { stage: 'ready', stages: OK, said: 'why 2' + evil, at: new Date().toISOString() }), 'moving', 'not_inspected'),
     placedAs(item(3, { stage: 'awaiting_owner', stages: OK, ci: 'CI passing' }), 'yours', 'question'),
     placedAs(item(4, { head: 'c'.repeat(40), stage: 'ready', stages: OK }), 'yours', 'ready', true),
     placedAs(item(5, { repo: 'acme/shop', id: 'acme/shop#pr:5', stage: 'bounced', bounces: 3, stages: OK }), 'yours', 'stuck'),
-    placedAs(item(6, { stage: 'ready', stages: OK }), 'history', 'closed')
+    placedAs(item(6, { stage: 'ready', stages: OK }), 'history', 'closed'),
+    placedAs(item(8, { stage: 'ready', stages: OK, trials: true }), 'yours', 'ready')
   ]
-  let snapshot = boxed(items, { top: { commands: [question] }, sentence: '3 things need your decision ' + evil })
+  let snapshot = boxed(items, { counts: { trials: 2 }, top: { commands: [question] }, sentence: '3 things need your decision ' + evil })
   const m = mount(() => Promise.resolve(JSON.parse(JSON.stringify(snapshot))))
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(150) }
   await again() // where this chat is was asked for by the sequence before
-  const sub = () => m.paneEl.querySelector('.fm-sub').textContent
   const tab = () => (m.paneEl.querySelector('.fm-tab-n') || {}).textContent
+  const view = async name => { [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click(); await sleep(100) }
   check('inbox: the sentence is the first line, as text', m.paneEl.querySelector('.fm-first-line').textContent === '3 things need your decision ' + evil && m.paneEl.querySelectorAll('img').length === 0, m.text().slice(0, 200))
-  check('inbox: one number everywhere, and an open question counts once', m.chipEl.textContent === 'Foreman· 3 waiting for you' && /^3 waiting for you/.test(sub()) && tab() === '3', `${m.chipEl.textContent}|${sub()}|${tab()}`)
+  check('inbox: one number everywhere, and an open question counts once', m.chipEl.textContent === 'Foreman· 3 waiting for you' && !m.paneEl.querySelector('.fm-sub'), m.chipEl.textContent)
+  check('inbox: the number is said once in its own view', tab() === undefined, tab())
+  await view('Activity')
+  check('inbox: and on its tab from another', tab() === '3', tab())
+  await view('For you')
   const cards = () => [...m.paneEl.querySelectorAll('.fm-card')].map(c => c.textContent)
   const cardOf = n => [...m.paneEl.querySelectorAll('.fm-card')].find(c => c.textContent.includes(`Change ${n}`))
-  const list = m.text().split('Waiting for you')[1] || ''
-  check('inbox: what waits, from every repository, and nothing else', cards().length === 4 && [1, 3, 5].every(n => list.split('On the line')[0].includes(`Change ${n}`)) && list.split('On the line')[1].includes('Change 2'), m.text())
+  check('inbox: what waits, from every repository, and nothing else', cards().length === 3 && [1, 3, 5].every(n => cardOf(n)) && !m.text().includes('Change 2'), m.text())
+  check('inbox: the rest, one folded line each', [...m.paneEl.querySelectorAll('.fm-fold')].map(b => `${b.textContent} ${b.getAttribute('aria-expanded')}`).join('|') ===
+    '›Put off 1 false|›In progress 1 false|›History 1 false|›Trials 2not counted false', [...m.paneEl.querySelectorAll('.fm-fold')].map(b => b.textContent).join('|'))
+  m.buttons('In progress')[0].click()
+  m.buttons('Trials')[0].click()
+  await sleep(50)
+  const rowOf = n => [...m.paneEl.querySelectorAll('.fm-row')].find(r => r.textContent.includes(`Change ${n}`))
   check('inbox: why, with CI that fails in a warning tone and does not hold it', cardOf(1).textContent.includes('Ready for you') && cardOf(1).textContent.includes('clean at its present commit') &&
     cardOf(1).querySelector('.fm-confirm-warn').textContent === 'CI failing (1 of 2)' + evil && cardOf(1).querySelector('button.pv-btn-default').textContent === 'Merge #1', cardOf(1).textContent)
   check('inbox: CI that passes is no warning', cardOf(3).textContent.includes('CI passing') && !cardOf(3).querySelector('.fm-confirm-warn'))
-  check('inbox: its line does not contradict it', cardOf(1).textContent.includes('Gatepassed') && cardOf(1).querySelector('.fm-token').style.getPropertyValue('--fm-pos') === '3', cardOf(1).textContent)
-  check('inbox: a stage that says ready is not the person\'s turn', cardOf(2).textContent.includes('Not inspected yet') && !cardOf(2).textContent.includes('Merge #'), cardOf(2).textContent)
+  check('inbox: a stage that says ready is not the person\'s turn', rowOf(2).textContent.includes('Not inspected yet') && rowOf(2).textContent.includes('Why 2') && !m.text().includes('Merge #2'), rowOf(2).textContent)
+  check('trials: apart, with their exceptions, and nothing to merge in the list', rowOf(8).textContent.includes('Ready for you') && !m.text().includes('Merge #8') && m.buttons('Allow for').length === 1, m.text())
   check('inbox: only what is ready can be put off', m.buttons('Not now').length === 1, String(m.buttons('Not now').length))
-  check('inbox: the count of this repository says so', m.text().includes('1 waits for you here'), m.text().slice(0, 500))
   const Row = m.env.contributions.find(c => c.area === 'sessionRow.trailing').data.render
   const badge = w.document.createElement('div')
   const strip = w.document.createElement('div')
@@ -1123,6 +1160,19 @@ async function drawsWhatForemanDecides() {
   ;[...strip.querySelectorAll('button')].find(b => b.textContent === 'Cancel') || check('inbox: the strip asks too', false, strip.textContent)
   check('inbox: the question is in the pane', m.buttons('Confirm merge #3').length === 1)
 
+  // The change, opened, has it too: held to the commit it shows, and not there when that is another one.
+  cardOf(1).querySelector('.fm-name-open').click()
+  await sleep(100)
+  check('later: not for a commit that is not the one shown', m.buttons('Back').length === 1 && m.buttons('Not now').length === 0, m.text().slice(0, 300))
+  opened.head = 'b'.repeat(40)
+  await again()
+  check('later: in the change itself', m.buttons('Not now').length === 1, m.text().slice(0, 300))
+  m.buttons('Not now')[0].click()
+  await sleep(50)
+  check('later: the same as on its card', JSON.stringify((d => [d.action, d.number, d.repo, d.head])(JSON.parse(kinds('did')[0] || '{}'))) === JSON.stringify(['later', 1, 'acme/app', 'b'.repeat(40)]), kinds('did').join())
+  m.buttons('Back')[0].click()
+  S.preview.chat.set([])
+  await sleep(1600) // past the repeat window
   m.buttons('Not now')[0].click()
   await sleep(50)
   const put = JSON.parse(kinds('did')[0] || '{}')
@@ -1140,8 +1190,8 @@ async function drawsWhatForemanDecides() {
   snapshot.commands[0].id = 'abcdefabcde1'
   await again()
   check('later: out of the number, and said once where it was pressed', m.chipEl.textContent.includes('2 waiting for you') && toasts().includes('#1 is put off') && !m.text().includes('whatever it says'), m.chipEl.textContent + toasts())
-  check('later: folded in one line', m.buttons('Put off (2)').length === 1 && !cardOf(1) && !cardOf(4), m.text())
-  m.buttons('Put off (2)')[0].click()
+  check('later: folded in one line', m.buttons('Put off 2').length === 1 && !cardOf(1) && !cardOf(4), m.text())
+  m.buttons('Put off 2')[0].click()
   await sleep(50)
   check('later: opened, each with its way back and no merge', m.buttons('Put back').length === 2 && !m.text().includes('Merge #4') && cardOf(4).textContent.includes('Put off'), m.text())
   ;[...cardOf(4).querySelectorAll('button')].find(b => b.textContent === 'Put back').click()
@@ -1149,9 +1199,11 @@ async function drawsWhatForemanDecides() {
   const back = JSON.parse(kinds('did').slice(-1)[0] || '{}')
   check('later: put back, by its commit', back.action === 'now' && back.number === 4 && back.repo === 'acme/app' && back.head === 'c'.repeat(40), JSON.stringify(back))
   check('later: the fold is remembered', m.env.ctx.storage.get('laterOpen', false) === true)
+  await view('Repository')
   m.buttons('Another repository')[0].click()
   await sleep(100)
   check('inbox: the menu says what Foreman counts', m.text().includes('shop3 waiting'), m.text().slice(0, 600))
+  await view('For you')
   for (const view of [['history', 'merged'], ['history', 'closed']]) {
     snapshot = boxed([placedAs(item(3, { stage: 'awaiting_owner', stages: OK }), ...view)], { top: { commands: [question] } })
     await again()
@@ -1176,22 +1228,31 @@ async function saysThatNothingWaits() {
   const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
   await sleep(150)
   check('zero: plainly, before anything else', m.paneEl.querySelector('.fm-first-line').textContent === 'Nothing needs your decision · checked just now' && m.paneEl.querySelectorAll('.fm-card').length === 0, m.text().slice(0, 300))
-  check('zero: finished changes are one folded line, also those of a moment ago', m.buttons('History (200)').length === 1 && m.buttons('History (200)')[0].getAttribute('aria-expanded') === 'false' && !m.text().includes('Just finished'), m.text())
+  check('zero: finished changes are one folded line, also those of a moment ago', m.buttons('History 200').length === 1 && m.buttons('History 200')[0].getAttribute('aria-expanded') === 'false' && !m.text().includes('Just finished'), m.text())
   check('zero: no number anywhere', m.chipEl.textContent === 'Foreman' && !m.paneEl.querySelector('.fm-tab-n') && m.chipEl.querySelector('button').getAttribute('aria-label').includes('Nothing needs your decision'), m.chipEl.innerHTML)
-  m.buttons('History (200)')[0].click()
+  m.buttons('History 200')[0].click()
   await sleep(100)
-  check('history: opened, remembered, and it says what it does not list', m.paneEl.querySelectorAll('.fm-card').length === 100 && m.text().includes('and 100 more') && m.env.ctx.storage.get('historyOpen', false) === true)
-  m.buttons('History (200)')[0].click()
+  check('history: opened, remembered, a few at a time', m.paneEl.querySelectorAll('.fm-row').length === 20 && m.env.ctx.storage.get('historyOpen', false) === true)
+  for (let i = 0; i < 4; i++) { m.buttons('Show 20 more')[0].click(); await sleep(30) }
+  check('history: and it says what it does not list', m.paneEl.querySelectorAll('.fm-row').length === 100 && m.text().includes('and 100 more') && !m.buttons('Show').length, m.text().slice(-200))
+  m.buttons('History 200')[0].click()
   snapshot = boxed([], { sentence: 'Nothing needs your decision as far as Foreman knows · 4 repositories not checked on GitHub',
-    unchecked: ['a/a', 'b/b', 'c/c', 'd/d'].map(repo => ({ repo, why: repo === 'a/a' ? '<b>404</b>' : '' })) })
+    unchecked: ['a/a', 'b/b', 'c/c', 'd/d', 'e/e'].map(repo => ({ repo, why: repo === 'e/e' ? 'not asked yet' : '<b>404</b>', missing: repo === 'c/c' })) })
   await again()
-  check('not known: what, as text, with a way to ask again', m.text().includes('Not known: a/a (<b>404</b>), b/b, c/c and 1 more') && m.buttons('Refresh').length === 1, m.text())
+  const boxes = [...m.paneEl.querySelectorAll('.fm-box')].map(b => b.textContent)
+  check('not known: which, as text, the one not found first', boxes.length === 3 && boxes[0].startsWith('c/cNot found<b>404</b>') && boxes[1].startsWith('a/aNot checked') && m.text().includes('and 1 more repositories not checked') && !m.text().includes('e/e'), m.text())
+  check('not known: with a way to ask again, and to leave only the one that is not found', m.buttons('Refresh').length === 1 && m.buttons('Try again').length === 3 && m.buttons('Stop following').length === 1, m.text())
+  m.buttons('Stop following')[0].click()
+  await sleep(50)
+  const left = JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  check('not known: left, by its name', left.action === 'unfollow' && left.repo === 'c/c', JSON.stringify(left))
   snapshot = Object.assign(boxed([], { problem: 'unreadable', certain: false, sentence: 'Foreman cannot read its own state' }), { problem: 'unreadable' })
   await again()
   check('not known: an unreadable state is not an empty line', !m.text().includes('No changes on the line yet') && m.text().includes('could not be read'), m.text())
   for (const odd of [null, 5, { total: '2', sentence: 'x' }, { total: 1 }, { total: 0, sentence: 'x', counts: 7, unchecked: [null, 'a', {}] }]) {
     snapshot = Object.assign(snap([Object.assign(item(6), { view: 'constructor', why: 3, later: 'yes', ci: {} })]), { inbox: odd })
     await again()
+    if (m.buttons('Blocked')[0].getAttribute('aria-expanded') !== 'true') { m.buttons('Blocked')[0].click(); await sleep(50) }
     check('odd inbox: drawn by its stages', m.text().includes('Change 6') && m.text().includes('Blocked at the gate'), JSON.stringify(odd) + m.text().slice(0, 200))
   }
   m.unmount()
@@ -1306,11 +1367,11 @@ async function readsForemansOwnAnswers() {
   const go = async n => { step = steps[n]; S.preview.noticed.length = 0; m.env.emit('plugin.foreman.pipeline.updated'); await sleep(200) }
   await go(0)
   const box = () => step.pipeline.inbox
-  const same = name => check(`answers: one number, ${name}`, m.paneEl.querySelector('.fm-first-line').textContent === box().sentence && m.chipEl.textContent.includes(`${box().total} waiting for you`) &&
-    (m.paneEl.querySelector('.fm-tab-n') || {}).textContent === String(box().total) && step.waiting.total === box().total, `${box().total}|${m.chipEl.textContent}|${m.text().slice(0, 200)}`)
+  const same = name => check(`answers: one number, ${name}`, m.paneEl.querySelector('.fm-first-line').textContent === box().headline && m.paneEl.querySelector('.fm-first-detail').textContent.toLowerCase() === box().detail.toLowerCase() && m.chipEl.textContent.includes(`${box().total} waiting for you`) &&
+    !m.paneEl.querySelector('.fm-tab-n') && step.waiting.total === box().total, `${box().total}|${m.chipEl.textContent}|${m.text().slice(0, 200)}`)
   same('at first')
-  check('answers: the first list', box().total === 3 && m.buttons('Not now').length === 2 && m.buttons('Allow for').length === 1 && m.buttons('Put off (1)').length === 1 && m.buttons('History (1)').length === 1 &&
-    m.buttons('Other repositories · 1').length === 1 && m.text().includes('CI passing'), m.text())
+  check('answers: the first list', box().total === 3 && m.buttons('Not now').length === 2 && m.buttons('Allow for').length === 1 && m.buttons('Put off 1').length === 1 && m.buttons('History 1').length === 1 &&
+    m.buttons('In progress 1').length === 1 && m.text().includes('CI passing'), m.text())
   check('answers: the chat list says what its repository has, and nothing of a merge that is over', badge.textContent === String(step.where.waiting) && step.where.waiting === 2, `${badge.textContent}|${step.where.waiting}`)
   const card = [...m.paneEl.querySelectorAll('.fm-card')].find(c => c.textContent.includes('Change 7'))
   ;[...card.querySelectorAll('button')].find(b => b.textContent === 'Not now').click()
@@ -1319,7 +1380,7 @@ async function readsForemansOwnAnswers() {
   check('answers: not now, of its row', did.action === 'later' && did.number === 7 && did.head === step.pipeline.items.find(i => i.target.number === 7).head, JSON.stringify(did))
   await go(1)
   same('put off')
-  check('answers: put off', box().total === 2 && m.buttons('Put off (2)').length === 1 && S.preview.noticed.length === 0, m.text())
+  check('answers: put off', box().total === 2 && m.buttons('Put off 2').length === 1 && S.preview.noticed.length === 0, m.text())
   await go(2)
   same('put back')
   check('answers: put back is not news', box().total === 3 && S.preview.noticed.length === 0, JSON.stringify(S.preview.noticed))

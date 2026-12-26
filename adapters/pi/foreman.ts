@@ -427,7 +427,7 @@ export default function foreman(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("foreman", {
-		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, later <pr> [--undo], pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
+		description: "Foreman: the board, verdict [pr|branch], merge <pr>, reject <pr>, later <pr> [--undo], trials [on|off], unfollow <repo>, pipeline, prs, issues, use, status, allow [[--deny] id], review, reviewer, notify, help",
 		handler: async (args, ctx) => {
 			if (panel && !(args ?? "").trim()) {
 				await panel.open(ctx);

@@ -91,14 +91,22 @@ export function mount(ctx: any, hosted: Hosted): Mounted {
           <For each={view().lines}>{(l) => <Row line={l} />}</For>
           <For each={view().blocks}>
             {(b) => (
-              <box flexDirection="column" flexShrink={0} marginTop={b.heading || b.id ? 1 : 0}>
+              <box flexDirection="column" flexShrink={0} marginTop={b.heading || (b.id && !b.isPlain) ? 1 : 0}>
                 <Show when={b.heading}>
                   <box flexDirection="row" justifyContent="space-between" border={["bottom"]} borderColor={ctx.theme.border.base}>
                     <text fg={color("dim")}><b>{b.heading?.title}</b></text>
                     <text fg={color("dim")}>{b.heading?.count ?? ""}</text>
                   </box>
                 </Show>
-                <Show when={b.id !== undefined} fallback={<For each={b.lines}>{(l) => <Row line={l} />}</For>}>
+                <Show when={b.id !== undefined && b.isPlain}>
+                  <box id={`foreman-${b.id}`} flexDirection="column"
+                    onMouseUp={() => { props.onFocus(); if (view().selected === b.id) b.actions[0]?.run(); else panel.select(b.id ?? "") }}>
+                    <For each={b.lines}>{(l, i) => <Row line={i() === 0 ? [{ text: view().selected === b.id ? "› " : "  ", tone: "accent" }, ...l] : [{ text: "  " }, ...l]} />}</For>
+                    <Show when={view().selected === b.id}><Buttons actions={b.actions} isMain /></Show>
+                  </box>
+                </Show>
+                <Show when={b.id === undefined}><For each={b.lines}>{(l) => <Row line={l} />}</For></Show>
+                <Show when={b.id !== undefined && !b.isPlain}>
                   <box id={`foreman-${b.id}`} flexDirection="column" border borderStyle="rounded" paddingLeft={1} paddingRight={1}
                     borderColor={view().selected === b.id ? color("accent") : ctx.theme.border.base}
                     onMouseUp={() => { props.onFocus(); panel.select(b.id ?? "") }}>

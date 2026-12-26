@@ -42,6 +42,16 @@ const screen = () => {
   return { title: v.title, lines: flat(v.lines), selected: v.selected, keys: v.actions.map((a) => a.key),
            blocks: v.blocks.map((b) => ({ id: b.id, heading: b.heading, lines: flat(b.lines), keys: b.actions.map((a) => a.key) })) }
 }
+/** Unfolds every list and selects what starts so; answers whether it is there. */
+const find = (id) => {
+  for (const b of panel.view().blocks.filter((b) => b.id?.startsWith("fold:") && b.actions[0].label === "unfold")) {
+    panel.select(b.id)
+    panel.press("enter")
+  }
+  const at = panel.view().blocks.find((b) => typeof id === "string" ? b.id?.startsWith(id) : id.test(b.id ?? ""))
+  if (at) panel.select(at.id)
+  return at !== undefined
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const until = async (what, test) => {
   for (let i = 0; i < 400; i++) {
@@ -96,15 +106,39 @@ if (scenario === "inbox") {
   out.cancelled = asked.length
   pick = yes
   panel.press("l")
-  await until("put off", () => has("PUT OFF"))
+  await until("put off", () => find("later:"))
   panel.press("l")
-  await until("put back", () => !has("PUT OFF"))
+  await until("put back", () => !has("Put off"))
   out.actions = asked.filter(r => r.event === "act")
   out.dialogs = dialogs
   total = 0
   answers = async () => ({ ...waits(), total, inbox: { certain: false, sentence: "Not checked" } })
   await panel.lookWaiting()
   out.uncertain = [screen().lines[0], panel.status()]
+} else if (scenario === "lists") {
+  const row = (number, more = {}) => ({ number, branch: `b${number}`, title: `T${number}`, repository: "web", slug: "acme/web", path: "/w", current: false, age: 7200, view: "x", said: "why " + number, ...more })
+  answers = async (r) => r.event === "act" ? { reply: "done" } : r.what !== "waiting" ? { refused: "no repository" } : { ...waits(), total: 0,
+    inbox: { total: 0, sentence: "x", headline: "Nothing needs your decision", detail: "checked 2 min ago", certain: false, counts: { blocked: 1, moving: 0, history: 200, later: 0, trials: 2 },
+      unchecked: [{ repo: "acme/slow", why: "timeout" }, { repo: "acme/gone", why: "no such repository", missing: true }, { repo: "acme/new", why: "not asked yet" }] },
+    lists: { blocked: { rows: [row(9)], more: 0 }, moving: { rows: [], more: 0 }, history: { rows: Array.from({ length: 50 }, (_, i) => row(100 + i)), more: 150 },
+      trials: { rows: [row(3, { path: "", slug: "acme/demo" })], more: 0, allows: [exception] } } }
+  await panel.refresh()
+  out.folded = screen()
+  pick = yes
+  find("repo:")
+  panel.press("f")
+  await until("left", () => asked.some((r) => r.action === "unfollow"))
+  await until("free", () => find("row:blocked") && screen().blocks.find((b) => b.id === panel.view().selected).keys.includes("t"))
+  out.unfolded = screen()
+  panel.press("t")
+  await until("marked", () => asked.some((r) => r.action === "trials"))
+  await until("free again", () => find("row:trials") && screen().blocks.find((b) => b.id === panel.view().selected).keys.includes("t"))
+  panel.press("t")
+  await until("and back", () => asked.filter((r) => r.action === "trials").length === 2)
+  out.acts = asked.filter((r) => r.event === "act").map((r) => [r.action, r.repo, r.on ?? null, r.attended])
+  await until("free once more", () => find("fold:history"))
+  panel.press("enter")
+  out.again = screen().blocks.map((b) => b.id).filter((id) => id?.startsWith("row:history"))
 } else if (scenario === "news") {
   let now = { total: 0, news: 0 }
   let verdict = "CLEAN"
@@ -136,6 +170,7 @@ if (scenario === "inbox") {
 } else if (scenario === "merge") {
   await panel.refresh()
   out.home = screen()
+  find(/#7$/)
   panel.press("enter")
   await until("the change", () => has("CLEAN"))
   out.change = screen()
@@ -145,8 +180,8 @@ if (scenario === "inbox") {
   out.cancelled = { dialogs: dialogs.splice(0), screen: screen() }
   panel.press("o")
   out.read = screen().lines
-  // the question ended with its "no": nothing waits, and the pull request is among the others
-  await until("the list again", () => panel.view().selected?.startsWith("pr:"))
+  // the question ended with its "no": nothing waits, and the pull request is in one of the lists
+  await until("the list again", () => panel.count() === 0 && find(/#7$/))
   panel.press("enter")
   await until("the change again", () => has("CLEAN"))
   pick = yes
@@ -156,6 +191,7 @@ if (scenario === "inbox") {
   out.merged = { dialogs: dialogs.splice(0), screen: screen() }
 } else if (scenario === "reject") {
   await panel.refresh()
+  find(/#7$/)
   panel.press("enter")
   await until("the change", () => has("BLOCKED"))
   out.blocked = screen()
