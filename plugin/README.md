@@ -29,6 +29,8 @@ agent  > git commit -am "Treat discount as a percentage"   (passes, nothing to r
 
 That block also holds under `--yolo`: the gate is a plugin hook, not an approval prompt.
 
+**Used Foreman 0.1.0?** Version 0.2.3 is close to a new plugin: [what is new, and what to do when you update](#coming-from-010).
+
 ## Why a plugin and not a prompt
 
 - **Deterministic rules.** The gate is a detector with no model: Python's standard library and git. It reads the
@@ -836,22 +838,41 @@ same-model warning compares with the main model in your config, not one you swit
 
 ## Coming from 0.1.0
 
-- **It needs Hermes 0.23.4 or later.** An older Hermes keeps the version of Foreman it has.
-- **Hermes Desktop has a real panel**: what waits for you, your repository and what you asked for today, each change with
-  its reasons, and buttons to merge, reject, review and allow. A slow command no longer runs twice there.
-- **You can say no** to a finding the agent marked, and the agent is told to fix it. Exceptions you allowed in 0.1.0 no
-  longer count: Foreman asks about them again.
+What 0.2.3 brings, all in one place.
+
+**New**
+
+- **You decide from a pane in Hermes Desktop, without typing a command**: what waits for you, your repository and what you asked
+  for today, each change with its reasons, and buttons to merge, reject, review and allow. It also opens at full width in a tab.
+- **A merge is held to the commit you saw.** In Desktop, the check and the review run in the background; then a card names the
+  exact commit, and confirming it checks everything again and merges that commit or nothing.
+- **A slow command no longer holds the chat** in Desktop, or runs twice there. `/foreman result` prints what it answered.
+- **From your phone**, in Hermes Mobile, `/foreman` asks with Hermes's own question and you answer there (tried on iOS).
+- **You can say no** to a finding the agent marked (`/foreman allow --deny <id>`), and the agent is told to fix it.
+- **A settings page**, a number in the chat list for what waits in each chat, and notices of your computer if you turn them on.
+- **It finds the repository or asks which one**, and says in its reply when it is not the one the chat is in.
+
+**Better at its job**
+
 - **It refuses less of what is not your doing**: a push after a rebase or a merge of the base branch, a history
   scrubber's marker.
-- **It misses less**: commands inside comments, substitutions or `gh api`, changes hidden by git attributes, Jest's
-  settings in `package.json`, what a Makefile includes. Some commands it let through now ask you.
-- **It finds the repository or asks which one**, and says in its reply when it is not the one the chat is in.
+- **It misses less**: commands after an apostrophe in a comment, inside substitutions or through `gh api`, changes hidden by
+  git attributes, Jest's settings in `package.json`, what a Makefile includes.
+- **A review that failed is never a pass**, and a review of your working tree does not send the values in a `.env`, only the names.
+
+**What to do when you update**
+
+- **It needs Hermes 0.23.4 or later.** An older Hermes keeps the version of Foreman it has.
+- **Allow your exceptions again.** The ones you allowed in 0.1.0 no longer count: Foreman asks about each one.
+- **Expect some new questions**: a few commands that 0.1.0 let through unread now ask you first.
 - **In CI, run the detector from Foreman's own folder**, or use the action: see *CI mode*. If you copied the old workflow,
   change it.
 
 The detail, version by version:
 
 ## What changed since 0.2.3
+
+On `main`, for the next version. Version 0.2.3 does not have these changes.
 
 - **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
   was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
