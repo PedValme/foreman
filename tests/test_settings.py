@@ -75,6 +75,7 @@ class Reading(SettingsCase):
             "what": "settings", "problem": None, "age": 0,
             "auto_review": {"value": "merge", "choices": ["merge", "finish", "off"]},
             "max_bounces": {"value": 3, "used": 3, "min": 1, "max": 10, "hermes": 3},
+            "review_minutes": {"value": 3.0, "min": 1, "max": 30},
             "reviewer": {"name": "other / reader-2", "same_model": False, "source": "fallback", "notes": [],
                          "provider": "other", "model": "reader-2", "pick": {"chosen": False, "model": True, "provider": True}},
             "notify": {"on": False, "destination": "not set", "valid": False, "last": None},
@@ -164,6 +165,8 @@ class Changing(SettingsCase):
         self.assertEqual({k: self.ask()["max_bounces"][k] for k in ("value", "used")}, {"value": 8, "used": 3})
         self.set("auto_review", "off")
         self.assertEqual(self.ctx.saved, [("auto_review", "finish"), ("max_bounces", 2), ("max_bounces", 8), ("auto_review", "off")])
+        self.assertEqual(self.set("review_minutes", 10)["text"], "Foreman: each try of the reviewer may now take up to 10 minutes.")
+        self.assertEqual((self.ask()["review_minutes"]["value"], self.ctx.saved[-1]), (10, ("review_minutes", 10)))
 
     def test_only_these_keys(self):
         for key in ("notify_to", "reviewer_model", "reviewer_provider", "auto_review.x", "", None, 3, ["notify"], "__class__"):
@@ -174,6 +177,7 @@ class Changing(SettingsCase):
     def test_only_these_values(self):
         for key, bad in (("auto_review", ("Merge", "on", "", None, False, ["off"], "off\n")),
                          ("max_bounces", (0, 11, -1, True, "3", 3.0, None, [3])),
+                         ("review_minutes", (0, 31, -1, True, "10", 10.0, None, [10])),
                          ("notify", (True, False, "ON", "on telegram:1", "off ", None, ["on"]))):
             for value in bad:
                 with self.subTest(key=key, value=value):

@@ -68,7 +68,8 @@ SCHEMA_VERSION = 1
 REVIEWS_DIR = "reviews"
 GIT_BUDGET_SECONDS = 60.0
 GH_TIMEOUT_SECONDS = 30
-LLM_TIMEOUT_SECONDS = 180.0
+LLM_TIMEOUT_SECONDS = 180.0           # one try, when the person set no time (``llm_seconds``)
+LLM_TIMEOUT_RANGE = (30.0, 1800.0)
 LLM_MAX_TOKENS = 4096
 MAX_TOTAL_CHARS = 120_000   # about 30k tokens of diff, whatever the model
 MAX_FILE_CHARS = 30_000
@@ -570,9 +571,28 @@ def task_route(cfg: dict) -> tuple:
     return provider, model or main_model
 
 
+def llm_seconds(cfg: dict) -> float:
+    """How long one try of the reviewer may take: Foreman's ``review_minutes``, else ``auxiliary.foreman_review.timeout``,
+    where Hermes's own warning sends the person (Hermes lets the caller's limit win over it, so Foreman has to read it)."""
+    from . import pipeline
+    if pipeline.review_minutes():
+        return 60.0 * pipeline.review_minutes()
+    aux = cfg.get("auxiliary") if isinstance(cfg.get("auxiliary"), dict) else {}
+    task = aux.get(TASK) if isinstance(aux.get(TASK), dict) else {}
+    value = task.get("timeout")
+    try:
+        seconds = 0.0 if value is None or isinstance(value, bool) else float(value)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not 0 < seconds < float("inf"):  # not set, or not a time (NaN too)
+        return LLM_TIMEOUT_SECONDS
+    low, high = LLM_TIMEOUT_RANGE
+    return min(max(seconds, low), high)
+
+
 def hermes_config() -> dict:
     """Hermes's config through its documented reader; {} when unavailable. Only the main model, the fallback chain's
-    provider and model names, and the lists of what this plugin may ask for are used from it."""
+    provider and model names, the review's time limit, and the lists of what this plugin may ask for are used from it."""
     try:
         from hermes_cli.config import load_config_readonly
         cfg = load_config_readonly() or {}
@@ -823,7 +843,7 @@ def _call_model_once(ctx: Any, choice: Choice, instructions: str, inputs: list) 
         return None, NO_MODEL_ACCESS
     kwargs = dict(instructions=instructions, input=inputs, json_schema=REVIEW_SCHEMA, schema_name="foreman.review",
                   system_prompt=SYSTEM_PROMPT, temperature=0.0, max_tokens=LLM_MAX_TOKENS,
-                  timeout=LLM_TIMEOUT_SECONDS, purpose="foreman.review")
+                  timeout=llm_seconds(hermes_config()), purpose="foreman.review")
     for attempt in (0, 1):
         call = dict(kwargs)
         if choice.model:

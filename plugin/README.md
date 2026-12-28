@@ -296,6 +296,9 @@ by the loop.
   model of your Hermes fallback chain (`fallback_providers`); without either, your active model. On a Hermes that
   cannot route a plugin's own auxiliary task, the fallback needs the two capabilities, as before. The output
   names the model that reviewed, and says so when it is the same one that wrote the code.
+- **How long it may take.** You set it: **Minutes for the reviewer**, in Foreman's settings page, from 1 to 30 minutes for each try
+  (`review_minutes`). Raise it for a slow or reasoning model. Until you do, it is the `timeout` of **Foreman review** in Hermes's
+  auxiliary models, or 3 minutes. Hermes may try three times before its fallback model.
 - **Cost.** One call per exact diff: up to about 30k tokens of diff (120,000 characters; each file cut at 30,000;
   lockfiles, generated and binary files left out, tests and check files first) plus an answer of at most 4,096
   tokens. The output lists what was left out.
@@ -439,7 +442,7 @@ is in front, the side pane only says so and offers to bring it back.
 It goes with the pane: closing the pane's own tab with ✕ turns Foreman's Desktop half off, and this one closes too.
 
 **Settings**, in the pane's header, opens Foreman's page in Hermes's settings: when a second model reviews, how many times
-a change goes back to the agent, who the reviewer is, and the notices, with a test. It changes the settings of the profile
+a change goes back to the agent, how long the reviewer may take, who it is, and the notices, with a test. It changes the settings of the profile
 of the chat you have open; where notices go stays in Hermes's own form. **Choose a model…** opens Hermes's model menu to pick the
 reviewer, once Hermes lets Foreman use another model (`hermes plugins enable foreman`), and **Use Hermes's pick** goes back to the one
 in Hermes's auxiliary models. **Notify me on this
@@ -545,6 +548,7 @@ review, or a ruleset): a pull request runs its own copy of the workflow, so an u
 | | `sarif_scope` | `changed` | `changed` or `all` |
 | plugin settings | `auto_review` | `merge` | `merge`, `finish` or `off` (see *Second-model review*) |
 | | `max_bounces` | `3` | how often a change goes back to the agent with `finish` |
+| | `review_minutes` | `0` | minutes for each try of the reviewer, 1 to 30; `0`: the timeout set in Hermes's auxiliary models, or 3 minutes |
 | | `reviewer_model` | empty | optional: a reviewer model picked in Foreman's settings page or typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
 | | `reviewer_provider` | empty | its Hermes provider id, when not your active one |
 | | `notify` | `off` | `on` or `off` |
@@ -574,7 +578,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   then the public `ctx.session_cwd()` and `resolve_agent_cwd()`. `/foreman use` lists the directories directly inside
   the session's directories to find git repositories.
 - **Reads Hermes's config** through Hermes's own APIs: its plugin settings (`ctx.get_config`: `auto_review`,
-  `max_bounces`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
+  `max_bounces`, `review_minutes`, `reviewer_model`, `reviewer_provider`, `notify`, `notify_to`), and through Hermes's config reader
   (`load_config_readonly`) your main model and provider, the models and providers you let this plugin ask for
   (`plugins.entries.foreman.llm.allowed_models` and `allowed_providers`), the first fallback's provider and model names (from
   `fallback_providers` or the older `fallback_model`, and whether an entry sets a `base_url`, whose value is not
@@ -585,7 +589,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   Desktop panel that its data changed).
 - **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
   and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
-  (`merge`, `finish`, `off`), `max_bounces` (1 to 10), `notify` (`on` only with a destination already set), and
+  (`merge`, `finish`, `off`), `max_bounces` (1 to 10), `review_minutes` (1 to 30), `notify` (`on` only with a destination already set), and
   `reviewer_model` with `reviewer_provider` (the model you pick, only if Hermes granted it, or both empty), and no other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
   `config.yaml`). No other command changes your config.
 - **Writes files in its Hermes plugin data directory** (`~/.foreman` if Hermes provides none), and nowhere else but a
@@ -918,6 +922,8 @@ On `main`, for the next version. Version 0.2.3 does not have these changes.
   a real password; one with digits or mixed capitals is still refused. By dantebo3010 (#152); gravion-ux proposed the same fix.
 - **A Python string with a form feed or a U+2028 in it is read as one line**, as Python reads it. What followed the character
   could be refused as a skipped test. By lucifer-135 (#192).
+- **You decide how long the reviewer may take**, in Foreman's settings page. It was always 3 minutes a try, and the timeout set in
+  Hermes's auxiliary models was ignored: a slow model never finished with a large change.
 
 ## What changed in 0.2.3
 

@@ -237,6 +237,7 @@ def _choose(params: dict, keys: tuple) -> tuple:
 SETTINGS: dict = {
     "auto_review": lambda v: isinstance(v, str) and v in pipeline.LEVELS,
     "max_bounces": lambda v: type(v) is int and 1 <= v <= pipeline.MOST_BOUNCES,  # not True, which is an int too
+    "review_minutes": lambda v: type(v) is int and 1 <= v <= pipeline.MOST_MINUTES,
     "notify": lambda v: isinstance(v, str) and v in ("on", "off"),
 }
 _LEVEL_SAYS = {"merge": "the second model reviews a pull request before you merge it",
@@ -250,6 +251,8 @@ def _save(key: str, value: Any) -> str:
         return notify.not_saved(problem)
     if key == "auto_review":
         return "Foreman: automatic review is now `%s`: %s." % (value, _LEVEL_SAYS[value])
+    if key == "review_minutes":
+        return "Foreman: each try of the reviewer may now take up to %d minute%s." % (value, "" if value == 1 else "s")
     bound = pipeline.hermes_nudge_bound()
     return "Foreman: a change now goes back to the agent at most %d time%s.%s" % (
         value, "" if value == 1 else "s", " Hermes stops at %d (its `agent.max_verify_nudges`), so that is what counts."

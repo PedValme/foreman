@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from tests_support import GitRepoCase  # first: it puts plugin/ on sys.path
-from foreman import board, commands, review
+from foreman import board, commands, pipeline, review
 
 SKIP = "@pytest.mark." + "skip"
 GHP = "ghp_"  # a GitHub token prefix, completed at runtime
@@ -561,6 +561,23 @@ class ModelChoice(ReviewCase):
         with mock.patch.object(review, "_TASK_DEFAULTS", {}):
             other_main = {"model": {"provider": "mainprov", "default": "newer-model"}}
             self.assertNotEqual(review.reviewer_key(choice, MAIN), review.reviewer_key(choice, other_main))
+
+    def test_the_time_set_in_hermes_is_the_one_a_try_gets(self):
+        # Hermes lets the caller's limit win and tells the person to raise this setting: Foreman has to pass it.
+        for value, seconds in ((600, 600.0), ("420", 420.0), (None, review.LLM_TIMEOUT_SECONDS),
+                               ("soon", review.LLM_TIMEOUT_SECONDS), (True, review.LLM_TIMEOUT_SECONDS),
+                               (0, review.LLM_TIMEOUT_SECONDS), (-5, review.LLM_TIMEOUT_SECONDS),
+                               (float("nan"), review.LLM_TIMEOUT_SECONDS), (1, 30.0), (99999, 1800.0)):
+            with self.subTest(value=value):
+                llm = FakeLlm(parsed=answer())
+                self.review(FakeCtx(llm), fresh=True, cfg=dict(MAIN, auxiliary={"foreman_review": {"timeout": value}}))
+                self.assertEqual(llm.calls[0]["timeout"], seconds)
+        both = dict(MAIN, auxiliary={"foreman_review": {"timeout": 600}})
+        for own, seconds in ((5, 300.0), ("7", 420.0), (99, 1800.0), (0, 600.0), (-1, 600.0), (True, 600.0), ("x", 600.0), (None, 600.0)):
+            with self.subTest(own=own), mock.patch.object(pipeline, "SETTINGS_OVERRIDE", {"review_minutes": own}):
+                self.assertEqual(review.llm_seconds(both), seconds)
+        for broken in ({}, {"auxiliary": None}, {"auxiliary": {"foreman_review": "x"}}):
+            self.assertEqual(review.llm_seconds(broken), review.LLM_TIMEOUT_SECONDS)
 
     def test_a_hermes_that_refuses_the_task_falls_back_to_the_host_model(self):
         class NoTask(FakeLlm):
