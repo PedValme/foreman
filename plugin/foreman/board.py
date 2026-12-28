@@ -2313,6 +2313,7 @@ SUBCOMMANDS: dict = {
     "verdict": (cmd_verdict, "[pr|branch] [--repo r]  the verdict, with reasons"),
     "merge": (cmd_merge, "[pr] [--merge|--rebase] [--yes] [--repo r]  if CLEAN and ready, after you confirm; "
                          "with auto_review merge or finish, the review must not block it"),
-    "reject": (cmd_reject, "<pr> [--close [--yes]] [--repo r] [note]  post the reasons on the PR"),
+    "reject": (cmd_reject, "<pr> [--close [--yes]] [--repo r] [note]  post the reasons on the PR at once, with no preview "
+                           "(--close asks first)"),
     "status": (cmd_status, "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)"),
 }
