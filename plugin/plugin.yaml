@@ -18,6 +18,12 @@ capabilities:
   - llm.model_override     # /foreman review on a model other than the one that wrote the code
   - llm.provider_override  # ...when that model lives on another provider
 config_schema:
+  auto_review:  # first: the installer lists the settings in this order, and this is the one to decide (after-install.md)
+    type: str
+    choices: [merge, finish, "off"]
+    default: "off"
+    label: "Second-model review"
+    description: "A second model reads a change and catches what fixed rules cannot, such as a loosened test; each review sends the diff to the model you choose and uses its quota. off (as installed): the review runs only when you ask for it, with /foreman review or in the pane. merge: /foreman merge suggests to review first when that exact diff has no stored review. finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used; a merge does as with merge. At every level a merge shows the stored review and never waits for a model. Foreman never merges for the agent: /foreman merge waits for you."
   reviewer_model:
     type: str
     default: ""
@@ -28,12 +34,6 @@ config_schema:
     default: ""
     label: "Reviewer provider (optional)"
     description: "Only with a Reviewer model above: its Hermes provider id when it is not your active provider (e.g. openrouter). Needs the llm.provider_override capability."
-  auto_review:
-    type: str
-    choices: [merge, finish, "off"]
-    default: "off"
-    label: "Automatic review"
-    description: "off (as installed): the review runs only when you ask for it, with /foreman review or in the pane. merge: /foreman merge suggests to review first when that exact diff has no stored review. finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used; a merge does as with merge. At every level a merge shows the stored review and never waits for a model. Foreman never merges for the agent: /foreman merge waits for you."
   max_bounces:
     type: int
     default: 3

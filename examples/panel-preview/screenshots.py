@@ -61,6 +61,8 @@ SHOTS = [
     ("12-reject-light", "s=11&theme=light&w=380&click=Repository|Clean%20up|Reject", 1000, 1300),
     ("14-full-width-light", "s=11&theme=light&w=full&click=Full%20width|Repository|Clean%20up", 1280, 900),
     ("13-settings-light", "s=11&theme=light&w=900&click=Settings", 1000, 800),
+    ("16-first-question-light", "s=13&theme=light&w=380", 1000, 900),
+    ("16-first-question-dark", "s=13&theme=dark&w=380", 1000, 900),
     ("13-first-use-light", "s=1&theme=light&w=380", 1000, 700),
     ("15-nothing-waits-light", "s=12&step=0&theme=light&w=380", 1000, 500),
     ("15-not-known-dark", "s=12&step=1&theme=dark&w=380", 1000, 900),

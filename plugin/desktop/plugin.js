@@ -1011,7 +1011,7 @@ function Panel({ ctx, store, refresh, wide = false }) {
             : 'What you ask Foreman today in this chat, here or with /foreman, stays in this list with its result. Another chat’s is in that chat.'))
   } else {
     // Which repository this chat acts on is above its chat box and in Repository; here, only when that needs the person.
-    shown = h('div', { className: 'fm-view' }, where && (!where.target || where.differs) ? chat : null, commands(all.filter(r => !r.read || held.includes(r.id))),
+    shown = h('div', { className: 'fm-view' }, focused ? h(Offer, { key: `offer-${focused}`, ctx, store, sid: focused }) : null, where && (!where.target || where.differs) ? chat : null, commands(all.filter(r => !r.read || held.includes(r.id))),
       allows.length ? h('div', { className: 'fm-list' }, h(Allows, { ctx, list: allows })) : null,
       body)
   }
@@ -1037,6 +1037,51 @@ function Panel({ ctx, store, refresh, wide = false }) {
       h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
       change ? h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change) : null)
       : h('div', { className: 'fm-scroll', role: 'tabpanel', id: 'fm-view', 'aria-labelledby': `fm-tab-${view}` }, shown))
+}
+
+// Asked once per profile, while the person saved no choice: Foreman says whether it is still open (foreman/offer.py). It
+// counts as nothing that waits, and an answer is the setting itself, saved as the settings page saves it.
+function Offer({ ctx, store, sid }) {
+  const read = useRead(sid, { what: 'offer' })
+  const state = useValue(store)
+  const [sent, setSent] = useState(null) // { id, on }
+  const [lost, setLost] = useState(false)
+  const run = sent && runsOf(state).find(r => r.id === sent.id && r.state !== 'running')
+  const saved = Boolean(run) && /^Foreman: automatic review is now /.test(run.headline)
+  const working = Boolean(sent) && !run && !lost
+  useEffect(() => { // its record may never come: the gateway restarted
+    if (!sent) return undefined
+    setLost(false)
+    const t = setTimeout(() => setLost(true), LOST_MS)
+    return () => clearTimeout(t)
+  }, [sent])
+  useEffect(() => { if (run) { read.again(); markSeen(run.id) } }, [Boolean(run)]) // it is read here
+  const [closed, setClosed] = useState(false)
+  if (closed || (saved && !sent.on)) return null
+  if (saved) {
+    return h('section', { className: 'fm-box', 'data-tone': 'merged', 'aria-label': 'The second model’s review' },
+      h('p', { className: 'fm-name', role: 'status' }, 'The second model’s review is on'),
+      h('p', { className: 'fm-reason-why' }, 'A merge of a change nobody reviewed suggests a review first. Now, who reviews: another model than the one that writes the code finds more.'),
+      h('div', { className: 'fm-actions' },
+        canOpenSettings(ctx) ? h(Button, { size: 'sm', onClick: () => { setClosed(true); openSettings() } }, 'Choose the reviewer…') : null,
+        h(Button, { size: 'sm', variant: 'outline', onClick: () => setClosed(true) }, 'Done')))
+  }
+  if (!read.data || read.data.ask !== true) return null
+  const answer = on => async () => {
+    if (working) return
+    const id = await perform(ctx, { form: true, quiet: true, command: 'your answer', act: { action: 'set', key: 'auto_review', value: on ? 'merge' : 'off' } }, sid)
+    if (id) setSent({ id, on })
+  }
+  const problem = run ? run.headline : lost ? 'Foreman did not say how it went. Try again.' : ''
+  return h('section', { className: 'fm-box', 'data-tone': 'owner', 'aria-label': 'Do you want a second model to review changes too?' },
+    h('p', { className: 'fm-name' }, 'Do you want a second model to review changes too?'),
+    h('p', { className: 'fm-reason-why' }, 'It reads a change and catches what fixed rules cannot, such as a test loosened until it passes. Each review sends the change’s diff to the model you choose and uses its quota.'),
+    h('p', { className: 'fm-reason-why' }, 'Turned on, a merge of a change nobody reviewed suggests a review first. It never starts one by itself, and a merge never waits for one.'),
+    problem ? h('p', { className: 'fm-confirm-warn', role: 'alert' }, problem) : null,
+    h('div', { className: 'fm-actions' },
+      h(Button, { size: 'sm', ...hold(working, false), onClick: answer(true) }, 'Turn it on'),
+      h(Button, { size: 'sm', variant: 'outline', ...hold(working, false), onClick: answer(false) }, 'Leave it off')),
+    h('p', { className: 'fm-note' }, 'It is off now, and stays off if you do not answer. Foreman asks this once; you can change it whenever you want in Settings, above.'))
 }
 
 let closeWide = null

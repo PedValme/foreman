@@ -1459,6 +1459,68 @@ async function saysThatNothingWaits() {
   m.unmount()
 }
 
+// The question a new person gets once: two buttons, the setting's own path, and what could not be saved is said.
+async function offersTheReviewOnce() {
+  reset()
+  await sleep(1600)
+  S.preview.where = () => inApp()
+  let answer = { what: 'offer', problem: null, ask: true }
+  S.preview.read = p => (p.what === 'offer' ? answer : { what: p.what, problem: null, allows: [], changes: [], put_off: [] })
+  const said = (id, headline) => Object.assign(boxed([]), { commands: [{ id, command: 'Setting: x', sessions: ['key', 'chat-1'], state: 'done', elapsed: 0, headline, output: headline, read: true }] })
+  let snapshot = boxed([])
+  const m = mount(() => Promise.resolve(snapshot))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(200) }
+  const sets = () => kinds('did').map(JSON.parse).filter(p => p.action === 'set')
+  await sleep(300)
+  check('offer: says what it does, what it sends and that it waits for nothing', ['Do you want a second model', 'sends the change’s diff', 'uses its quota', 'a merge never waits', 'stays off if you do not answer', 'Settings'].every(t => m.text().includes(t)), m.text())
+  check('offer: is not a decision that waits', !/\d/.test(m.chipEl.textContent), m.chipEl.textContent)
+  S.preview.act = () => ({ id: 'abcdef0999aa' })
+  m.buttons('Turn it on')[0].click()
+  await sleep(50)
+  m.buttons('Leave it off')[0].click()
+  await sleep(50)
+  check('offer: one answer, one setting', sets().length === 1 && sets()[0].key === 'auto_review' && sets()[0].value === 'merge', JSON.stringify(sets()))
+  snapshot = said('abcdef0999aa', 'Foreman: cannot save it: PermissionError: managed.')
+  await again()
+  check('offer: what was not saved is said, and it can be answered again', m.text().includes('cannot save it') && m.buttons('Turn it on').length === 1, m.text())
+  await sleep(1600)
+  S.preview.act = () => ({ id: 'abcdef0999bb' })
+  m.buttons('Turn it on')[0].click()
+  await sleep(50)
+  answer = { what: 'offer', problem: null, ask: false }
+  snapshot = said('abcdef0999bb', 'Foreman: automatic review is now `merge`: x.')
+  await again()
+  check('offer: then who reviews', m.text().includes('review is on') && !m.buttons('Turn it on').length, m.text())
+  m.buttons('Choose the reviewer')[0].click()
+  await sleep(50)
+  check('offer: in the settings page, and the card is gone', kinds('action').some(t => t.startsWith('navigate /settings')) && !m.text().includes('review is on'), JSON.stringify(kinds('action')))
+  m.unmount()
+
+  answer = { what: 'offer', problem: null, ask: true }
+  snapshot = boxed([])
+  await sleep(1600)
+  const off = mount(() => Promise.resolve(snapshot))
+  await sleep(300)
+  S.preview.act = () => ({ id: 'abcdef0999cc' })
+  off.buttons('Leave it off')[0].click()
+  await sleep(50)
+  answer = { what: 'offer', problem: null, ask: false }
+  snapshot = said('abcdef0999cc', 'Foreman: automatic review is now `off`: x.')
+  off.env.emit('plugin.foreman.pipeline.updated')
+  await sleep(200)
+  check('offer: off is an answer too', sets().slice(-1)[0].value === 'off' && !off.text().includes('second model to review changes'), off.text())
+  off.unmount()
+
+  S.preview.read = p => (p.what === 'offer' ? { refused: 'Foreman does not know that question.' } : { what: p.what, problem: null, allows: [], changes: [], put_off: [] })
+  const older = mount(() => Promise.resolve(boxed([])))
+  await sleep(300)
+  check('offer: an older Foreman asks nothing', !older.text().includes('Do you want a second model'), older.text())
+  older.unmount()
+  delete S.preview.act
+  delete S.preview.read
+  delete S.preview.where
+}
+
 // GitHub is asked when the pane comes on screen, at Refresh and when a turn ends with it on screen; never by a poll.
 async function asksGitHubOnlyWhenLookedAt() {
   reset()
@@ -1475,7 +1537,7 @@ async function asksGitHubOnlyWhenLookedAt() {
   check('look: a hidden pane asks nothing', asked.length === 0, JSON.stringify(asked))
   S.preview.paneVisible.set(true)
   await sleep(150)
-  check('look: once when it is shown', looked() === 1 && asked.every(p => p.what === 'waiting'), JSON.stringify(asked))
+  check('look: once when it is shown', looked() === 1 && asked.filter(p => p.what === 'offer' && !p.look).length === 1 && asked.filter(p => p.what !== 'offer').every(p => p.what === 'waiting'), JSON.stringify(asked))
   asked = []
   for (let i = 0; i < 3; i++) { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
   check('look: a change of Foreman\'s own is read without GitHub', asked.length > 0 && looked() === 0, JSON.stringify(asked))
@@ -1597,7 +1659,7 @@ async function readsForemansOwnAnswers() {
 }
 
 ;(async () => {
-  for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk, drawsWhatForemanDecides, saysThatNothingWaits, asksGitHubOnlyWhenLookedAt, noticesOnlyWhatIsNew, readsForemansOwnAnswers, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
+  for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk, drawsWhatForemanDecides, saysThatNothingWaits, asksGitHubOnlyWhenLookedAt, offersTheReviewOnce, noticesOnlyWhatIsNew, readsForemansOwnAnswers, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
     chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, commandsOfEachChat, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, goesOnWithoutTheReviewer, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()

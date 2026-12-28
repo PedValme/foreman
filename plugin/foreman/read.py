@@ -3,7 +3,8 @@ person (``ctx.register_rpc("read")``, read-only).
 
 - One core: every verdict, reason, CI phrase, readiness and coverage comes from the function its ``/foreman`` command uses,
   as data. Unlike the command, nothing is recorded: a marked finding is not noted as waiting, no gate goes on the line. What
-  waits for the person asked with ``look`` is the exception: GitHub's facts are saved first (``reconcile``).
+  waits for the person asked with ``look`` is the exception: GitHub's facts are saved first (``reconcile``). And ``offer``
+  notes that the question about the review was shown.
 - The call shares the chat's connection with everything the person sends, and ``gh`` or a verdict may take a minute. So
   the work runs in a thread, one per question; what is not ready after ``WAIT_SECONDS`` is ``{"pending": true}``, and when
   it lands an event makes the pane ask again.
@@ -24,7 +25,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import act, board, commands, detector, gate, grants, inbox, notify, panel_api, pipeline, reconcile, review, running, where
+from . import act, board, commands, detector, gate, grants, inbox, notify, offer, panel_api, pipeline, reconcile, review, running, where
 from .detector import MARKER, GitError, Repo
 from .verdicts import ALL, CLEAN
 
@@ -649,10 +650,11 @@ def _answer(key: tuple, work: Callable[[Callable[[], None]], dict], keep: float,
 def read(params: Any, sid: str) -> dict:
     params = params if isinstance(params, dict) else {}
     what, cwd, repo, change = params.get("what"), params.get("cwd"), None, None
-    if what in ("settings", "commands"):
+    if what in ("settings", "commands", "offer"):
         # Answered in the call: small local files, no repository, and never the value before a change.
         try:
-            return dict({"what": what, "problem": None, "age": 0}, **(_settings() if what == "settings" else _commands(sid)))
+            return dict({"what": what, "problem": None, "age": 0}, **(
+                _settings() if what == "settings" else {"ask": offer.pending()} if what == "offer" else _commands(sid)))
         except Exception as e:
             logger.warning("foreman: cannot read the %s", what, exc_info=True)
             return {"problem": _failed(e)}

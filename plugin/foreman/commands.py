@@ -575,6 +575,10 @@ SUBCOMMANDS.update(_notify.SUBCOMMANDS)
 from . import running  # noqa: E402
 
 SUBCOMMANDS.update(running.SUBCOMMANDS)
+
+from . import offer  # noqa: E402
+
+SUBCOMMANDS.update(offer.SUBCOMMANDS)
 _AT_ONCE = ("help", "result")  # nothing to wait for: they never go through ``running``
 
 
@@ -597,7 +601,10 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
     platform = kwargs.get("platform")
     platform = platform if isinstance(platform, str) else gate._session_env("HERMES_SESSION_PLATFORM")
     with running.called_by(getattr(kwargs.get("source"), "user_id", None), platform.lower() in gate.LOCAL_PLATFORMS):
-        return running.shown(_reply(raw_args, session_id, session_key, **kwargs))
+        out = _reply(raw_args, session_id, session_key, **kwargs)
+        said = running.shown(out)
+        # A reply that asks something of its own is not given a second question.
+        return said if isinstance(out, (running.Choice, running.MergeCard)) else offer.after(said, raw_args or "", _board._CTX, platform)
 
 
 # A phone's keyboard writes two dashes as one long one: `\u2014close` would be posted as the words of a public comment, and

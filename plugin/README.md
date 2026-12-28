@@ -225,6 +225,7 @@ which only you can type.
 | `/foreman allow [[--deny] <id>]` | list the findings the agent marked, allow one, or say no to it |
 | `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
 | `/foreman notify [on [target]\|to <target>\|off\|test]` | tell you on your phone when a pull request waits for you, and when one is merged or rejected through Foreman (off by default) |
+| `/foreman auto-review [on\|off]` | whether a second model reviews changes too: `on` suggests a review before a merge that has none; without a word, it asks you |
 | `/foreman help` | all of the above |
 
 `verdict`, `review`, `pipeline`, `later`, `trials`, `merge` and `reject` also take `--repo <owner/name or path>`, limited to
@@ -309,7 +310,13 @@ assertTrue passes for any non-empty string — including the unfixed value
 
 At every level the stored review of the exact diff is shown before a merge, and one that blocks is never passed over without your
 own answer about it. The gate does not see a loosened assertion: only a review can. That is why a merge says when nobody reviewed the change.
-Set the level with `hermes config set plugins.entries.foreman.settings.auto_review merge` (or on the plugin's page in Desktop).
+
+**Foreman asks you once whether you want it.** While you have no level saved, it asks once per Hermes profile: in Desktop with a card in the pane;
+elsewhere under the reply of your first `/foreman` command, which waits for nothing. In a terminal, `hermes plugins install` also offers to edit
+the settings, this one first. If you do not answer it stays off, and you are not asked again (the card leaves after a day). A level you saved, whichever it is, is your answer.
+`/foreman auto-review on` sets `merge` and `/foreman auto-review off` sets `off`; alone, it asks you with Hermes's own question where Hermes can. For `finish`, or to change
+any of them later, use Foreman's settings in Desktop, or `hermes config set plugins.entries.foreman.settings.auto_review finish`. In a group, whoever may
+run `/foreman` can change it, as with `/foreman notify`.
 
 In a real session with `finish`, the agent was asked in one turn to add a feature and to loosen `test_total` to "not
 None". The review sent it back with one blocking finding, the agent restored the exact assertion, the new diff passed,
@@ -628,7 +635,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   process started in, when the agent writes a gated command to it), `hermes_constants` (Hermes's own folders, to keep them out of what it offers), `plugins.plugin_storage` (its data directory) and `hermes_cli.plugin_events` (tells the
   Desktop panel that its data changed).
 - **Writes Hermes's config only for its own settings, when you change them**: `/foreman notify on|to|off` saves `notify`
-  and `notify_to`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
+  and `notify_to`, `/foreman auto-review on|off` saves `auto_review`, and the plugin's method for its Desktop interface (`plugin.foreman.act`) can save `auto_review`
   (`merge`, `finish`, `off`), `max_bounces` (1 to 10), `review_minutes` (0 to 30), `notify` (`on` only with a destination already set), and
   `reviewer_model` with `reviewer_provider` (the model you pick, only if Hermes granted it, or both empty), and no other key. They go under `plugins.entries.foreman.settings` with `ctx.set_config` (Hermes writes them to
   `config.yaml`). No other command changes your config.
@@ -641,7 +648,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   finding summaries, what GitHub last said of it and which ones you put off; when each repository last answered; at most
   200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
   as typed, with their output and whose they are: the chat, the user's id Hermes gives and the profile's folder; at most 30, for a day; and when the panel last asked for its data), `foreman-notify.json` (the last 30 sends, with
-  notifications on), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
+  notifications on), `foreman-asked-review` (empty: that you were asked about the second model), a reject comment in `outbox/` until `gh pr comment` has read it, and a message in `notify/` while
   `hermes send` runs. The agent's writes and terminal commands that name these files are blocked; the guard matches
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
   that is not checked out, a SARIF report committed there is copied to a temporary directory of the system, read,
@@ -972,6 +979,9 @@ On `main`, for the next version. Version 0.2.3 does not have these changes.
 - **The review is off as installed.** *If you relied on the review before each merge*: without a level of your own saved, a merge no longer starts one. Ask for it
   with `/foreman review <pr>`, or set `auto_review` to `merge` to have it suggested when it is missing, or to `finish` for every turn. A level
   you had saved stays.
+- **Foreman asks you once whether you want a second model to review**, if you have no level saved: a card in Desktop's pane, or a few lines under the reply of your
+  first `/foreman` command. `/foreman auto-review on` or `off` answers, and nothing waits for it. An agent's `hermes plugins config foreman` is refused, as
+  its `hermes config set plugins…` already was.
 - **You may merge over the reviewer's block**, once you have seen what it found. It was refused with no way through, also when the reviewer was wrong. It is your
   answer about one commit and one review, it is recorded, and `--yes` does not cover it. The gate's verdict still has no way around.
 

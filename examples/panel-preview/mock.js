@@ -224,10 +224,12 @@
     { id: 9, name: 'Where: here, another repository, none', steps: [0, 1, 2].map(function () { return several() }) },
     { id: 10, name: 'Merge: confirm, without review', steps: [0, 1].map(confirms) },
     { id: 11, name: 'The views: for you, repository, one change', steps: [several({ asks: [{ id: 'bf281514:1', root: '/home/dev/app' }], later: [17] })] },
-    { id: 12, name: 'Nothing waits: known, not known', steps: [0, 1].map(quiet) }
+    { id: 12, name: 'Nothing waits: known, not known', steps: [0, 1].map(quiet) },
+    { id: 13, name: 'First use: a second model or not', steps: [snap([])] }
   ]
   // What `plugin.foreman.read` answers in scenario 11; elsewhere it is not there.
   window.__PREVIEW_READ__ = function (scenario, asked) {
+    if (asked.what === 'offer') return { what: 'offer', problem: null, age: 0, ask: scenario === 13 }
     if (scenario !== 11 && asked.what === 'waiting') return { what: 'waiting', problem: null, age: 0, more: 0, changes: [], put_off: [], allows: [] }
     if (scenario !== 11) return null
     var now = new Date().toISOString()

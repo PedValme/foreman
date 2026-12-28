@@ -2599,7 +2599,7 @@ def turned_off() -> bool:
 
 
 _HERMES = re.compile(r"(?i)\bhermes(?:\.exe|_cli)?\b")  # also `python -m hermes_cli.main plugins …`
-_PLUGIN_OFF = re.compile(r"(?i)\bplugins\s+(?:disable|remove|uninstall|rm)\b")
+_PLUGIN_OFF = re.compile(r"(?i)\bplugins\s+(?:disable|remove|uninstall|rm|config)\b")
 _FOREMAN_WORD = re.compile(r"(?i)\bforeman\b")
 _CONFIG_WRITE = re.compile(r"(?i)\bconfig\s+(?:set|edit|unset)\b")
 _PLUGINS_WORD = re.compile(r"(?i)\bplugins\b")
@@ -2836,7 +2836,7 @@ def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "") -> Optiona
 
 # Foreman's own state in its data directory: the exceptions the user granted, the repository pinned per session,
 # the reject comments waiting for `gh`, and saved model reviews. Only the user's /foreman commands change them.
-STORE_FILES = (grants.GRANTS_FILE, "foreman-board.json", "foreman-notify.json")
+STORE_FILES = (grants.GRANTS_FILE, "foreman-board.json", "foreman-notify.json", "foreman-asked-review")
 # Store entries whose names are common elsewhere (a CI "pipeline.json"): guarded only inside Foreman's data directory,
 # so the agent cannot write fake "waiting for you" cards, and a repository's own pipeline.json stays usable.
 STORE_DIRS = ("outbox", "reviews", "notify", "running", "pipeline.json", "pipeline-meta.json")

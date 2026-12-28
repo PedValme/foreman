@@ -75,6 +75,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     A review is bound to the exact diff: the same diff never calls the model twice, asked for at once included. The
     second model informs and never holds a person: its minutes are a total for all its tries, and what its verified blocking findings
     do to a merge is rule 14's.
+    While no level is saved, the person is asked once per profile whether they want it, after the reply of a command or on a card of
+    the pane; it holds nothing, an unanswered question leaves it off, and the agent can neither see nor answer it ([0021](decisions/0021.md)).
 17. **One vocabulary.** CLEAN, BLOCKED, INCOMPLETE (something it was told to inspect could not be read) and NEEDS
     YOUR OK (waiting for `/foreman allow`), the same in every view, the tool and CI.
 18. **The agent never merges.** An agent-run `gh pr merge` is blocked in every approval mode; only a person's
@@ -88,7 +90,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     checks and confirmations (rules 14 and 18). It is asked through a plugin method Hermes opens only to a window that
     may control that chat; no tool and no REST route leads to it. What it shows of a repository or a change it asks
     Foreman for (`plugin.foreman.read`), which reads git and the user's `gh`, never a model, and writes nothing but, for
-    what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)). The
+    what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)), and that rule 16's question was shown. The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
     names it exactly: a merge, a rejection and a "not now" are held to the commit it showed, a rejection to its comment too, an
     allow or a no to one finding in one repository, and what is said of a whole repository to its name or folder. Of the settings that method changes four, each to a value of a
