@@ -405,8 +405,10 @@ def _send_waiting(key: str) -> None:
                         ours = False
                         return
                     _sending[key][0] = left - 1
-                with _lock:
-                    event = next(iter(_load_meta()["pending_notifications"]), None)
+                if not _notices_on():  # turned off since: nothing more goes out
+                    _change_waiting(lambda waiting: waiting.clear())
+                    return
+                event = _next_to_send(key)
                 if event is None:
                     with _sending_lock:
                         if _sending[key][1] == asked:  # else one came while this looked
@@ -417,7 +419,7 @@ def _send_waiting(key: str) -> None:
                 said = _send(event)
                 if _closing.is_set() and not (isinstance(said, dict) and said.get("sent")):
                     return  # cut short by the end of the process: it stays
-                _sent_away(event)
+                _sent_away(event, key)
     except Exception:
         logger.warning("foreman: cannot send the notices that wait", exc_info=True)
     finally:
@@ -426,12 +428,65 @@ def _send_waiting(key: str) -> None:
                 _sending.pop(key, None)
 
 
-def _sent_away(event: dict) -> None:
-    with _alone():
+MAX_TRIES = 2  # processes that may end while they send one notice, before it goes behind the others for its last try
+_tried: dict = {}  # the state's folder -> the notices this process has sent, or tried to: once each at most
+
+
+def _name_of(event: dict) -> str:
+    return json.dumps({k: v for k, v in event.items() if k not in ("tries", "last")}, sort_keys=True, default=str)
+
+
+def _change_waiting(change: Callable[[list], Any]) -> Any:
+    """``change`` applied to the notices that wait, and saved; None, and nothing written, without the store's lock."""
+    with _alone() as mine:
+        if not mine or not _meta_usable():
+            return None
         meta = _load_meta()
-        if _meta_usable() and event in meta["pending_notifications"]:
-            meta["pending_notifications"].remove(event)
-            _write(META_FILE, meta)
+        out = change(meta["pending_notifications"])
+        _write(META_FILE, meta)
+        return out
+
+
+def _next_to_send(key: str) -> Optional[dict]:
+    """The first notice this process has not tried, with the try noted in the store before it is made: a process that dies
+    sending it has counted. After ``MAX_TRIES`` it goes to the back, for one more, and then it is dropped."""
+    tried = _tried.setdefault(key, set())
+
+    def pick(waiting: list) -> Optional[dict]:
+        waiting[:] = [e for e in waiting if _name_of(e) not in tried]  # one that could not be taken out when it was sent
+        for event in list(waiting):
+            tries = event.get("tries") if type(event.get("tries")) is int else 0
+            if event.get("last"):
+                if tries > MAX_TRIES:
+                    waiting.remove(event)
+                    logger.warning("foreman: a notice about %s was dropped: %d processes ended while they sent it", _label(event), tries)
+                    continue
+            elif tries >= MAX_TRIES:
+                waiting.remove(event)
+                waiting.append(dict(event, last=True))
+                continue
+            event["tries"] = tries + 1
+            return event
+        later = next((e for e in waiting if e.get("last") and e.get("tries") == MAX_TRIES), None)
+        if later is not None:
+            later["tries"] = MAX_TRIES + 1
+        return later
+    event = _change_waiting(pick)
+    if event is not None:
+        tried.add(_name_of(event))
+        event = {k: v for k, v in event.items() if k not in ("tries", "last")}
+    return event
+
+
+def _sent_away(event: dict, key: str) -> None:
+    """Out of the store. Without its lock it stays there, and ``_tried`` keeps this process from sending it again."""
+    name = _name_of(event)
+
+    def out(waiting: list) -> bool:
+        waiting[:] = [e for e in waiting if _name_of(e) != name]
+        return True
+    if _change_waiting(out):
+        _tried[key].discard(name)  # a later one that says the same is another notice
 
 
 @atexit.register
