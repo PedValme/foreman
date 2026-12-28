@@ -321,8 +321,9 @@ gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-he
   or `git fetch --unshallow origin` in a shallow one);
 - **no review stored in Foreman blocks it.** Only you go over a block, with `/foreman merge`.
 
-If GitHub does not answer within the hook's 18 seconds it is refused, and so is a change too large to be read in them (git and `gh` may answer 2 MiB in
-all, about 700 KB of change): that one is yours to merge. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
+If GitHub does not answer within the hook's 18 seconds it is refused, and so is a change too large to be read in them: a diff of about 700 KB in one commit (less
+when several go over the same lines), or a line of more than 10,000 characters, also one that did not change in a file or a part of it that is read (a minified file, a notebook with
+images). That one is yours to merge. A SARIF report committed in the repository and named in `.foreman.json` counts in that size. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
 command stay refused, and so does everything where the option is not there. The change's line in `/foreman pipeline` says that the
 agent was allowed to merge and under which check, and with notices on you are told; since that is written in a hook, the notice goes out with the next
 `/foreman` command or Foreman tool call. Once GitHub shows that commit merged, it says *merged on GitHub, after Foreman let the agent merge it*: not who

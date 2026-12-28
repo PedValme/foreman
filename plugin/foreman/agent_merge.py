@@ -26,8 +26,8 @@ KEY = "agent_merge"
 # GitHub Actions publishes its checks as this one App, whatever workflow runs, the pull request's own included. The number is
 # github.com's; on another host the name says it.
 ACTIONS_APP, ACTIONS_SLUG = 15368, "github-actions"
-# What git and gh may answer in all during one check, in bytes: the detector looks at the clock between two lines and not inside one,
-# and a hook that outlasts its harness's limit (30 seconds) stops nothing. Measured in docs/decisions/0022.md.
+# What git may answer of the change in all during one check, in bytes (and ``detector.LONGEST_LINE`` in one line): a hook that
+# outlasts its harness's limit (30 seconds) stops nothing. Measured in docs/decisions/0022.md.
 MOST_READ = 2 << 20
 # The whole command, as it is typed: matched as text, so no wrapper, second command, variable, redirection or option that is
 # not here can be in it.
@@ -77,7 +77,8 @@ def decide(command: str, args: list, where: Callable[[], str], deadline: float, 
     finally:
         detector.WITHIN.reset(token)
     if known and limit.most < 0:  # whatever was said for want of it
-        why = "This change is too large for Foreman to read in the time that a command's check has, so it is the user's to merge."
+        why = ("This change is too large, or has a line too long, for Foreman to read in the time that a command's check has, so it is the "
+               "user's to merge.")
     return {"action": "block", "message": refusal + ("\n" + why if why else "")}
 
 
@@ -183,13 +184,18 @@ def _permit(typed, root: str, pr: dict, files: dict, option) -> None:
                  "into it and push." % (detector.CONFIG_FILE, base, base))
     slug = _green(host, "%s/%s" % (owner, name), head, check, app, root, no)
     v = _inspected(root, number, where, pr, no)
-    limit = detector.WITHIN.get()
-    if limit.left() <= 0:
-        raise board.GhError("the time for a command's check ran out")
-    limit.took(0)  # what was too large may have been taken for "there is none" on the way
+    _still_within()
     ref = board._pipeline_pr(root, v, merging=True)
     if ref is None or pipeline.record_agent_merge(ref, typed["method"], "%s (%s)" % (under, slug)) is not True:
         raise no("Foreman could not write it down in its own record.")
+
+
+def _still_within() -> None:
+    """Raises when the time or the size ran out: what they left without an answer may have been taken for "there is none"."""
+    limit = detector.WITHIN.get()
+    if limit.left() <= 0:
+        raise board.GhError("the time for a command's check ran out")
+    limit.took()
 
 
 _ACTIONS = ("The `%s` of this repository names GitHub Actions, so it allows nothing: any workflow publishes its checks as that App, a "
@@ -229,6 +235,7 @@ def _inspected(root: str, number: int, where: str, pr: dict, no: Callable[[str],
     v = board.pr_verdict(root, number)
     if v.get("error"):
         raise board.GhError(v["error"])
+    _still_within()
     if board._on_repo(v)[8:].lower() != where.lower():
         raise no("the clone this runs in is another repository's. Run it from its own.")
     if v["head_oid"] != pr["headRefOid"] or v.get("base") != pr.get("baseRefName"):

@@ -163,8 +163,8 @@ def _ask_gh(args: list, cwd: str, timeout: float) -> str:
         failed = _classify(err or out, list(args))
         failed.out = out
         raise failed
-    if limit is not None:
-        limit.took(len(out))
+    if limit is not None and list(args[:2]) == ["pr", "diff"]:  # the rest is JSON, some of it as large as the repository is busy
+        limit.took(len(out), max(map(len, out.split("\n"))))
     return out
 
 

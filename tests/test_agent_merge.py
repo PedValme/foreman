@@ -388,6 +388,23 @@ class NotAnswered(AgentMergeCase):
         self.assertLessEqual(max(limits), gate.HOOK_BUDGET_SECONDS)
         self.assertEqual(sorted(limits, reverse=True), limits)
 
+    def test_an_option_the_clone_does_not_have_yet_is_known_once_github_said_it(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.hub.fail = {"runs": (1, "", "HTTP 502")}
+        self.refused("Foreman could not check whether the agent may merge it: `gh api repos/acme", lets=False)
+        self.hub.fail = {"files": (1, "", "HTTP 502")}  # before that, not a word
+        self.assertEqual(self.terminal(), {"action": "block", "message": REFUSED % 7})
+
+    def test_a_check_that_ran_out_of_time_says_that(self):
+        real = board.pr_verdict
+
+        def late(*args):
+            v = real(*args)
+            detector.WITHIN.get().end = 0
+            return v
+        with mock.patch.object(board, "pr_verdict", late):  # not that the clone has no such commit, which is what git's silence reads as
+            self.refused("the time for a command's check ran out", lets=False)
+
     def test_a_check_that_ended_late_allows_nothing(self):
         real = agent_merge._inspected
 
@@ -565,12 +582,15 @@ class TheVerdict(AgentMergeCase):
 
 
 class TooLarge(AgentMergeCase):
-    SAID = "This change is too large for Foreman to read in the time that a command's check has, so it is the user's to merge."
+    SAID = ("This change is too large, or has a line too long, for Foreman to read in the time that a command's check has, so it is the user's "
+            "to merge.")
+    QUOTES = '\\"' * 6000  # the slowest line known: 12,000 characters
+    STEPS = "jobs:\n  a:\n    steps:\n      - run: "
 
     def giant(self, name="data.json"):
-        self.change(name, '{"a": [%s{}]}' % ('{"id": 1, "name": "x"},' * 20000))  # one line, 460 KB
+        self.change(name, '{"a": [\n%s{}]}\n' % ('{"id": 1, "name": "x"},\n' * 20000))  # 480 KB
 
-    def test_a_giant_line_is_refused_without_being_read(self):
+    def test_a_giant_change_is_refused_without_being_read(self):
         self.giant()
         with mock.patch.object(agent_merge, "MOST_READ", 200000), mock.patch.object(detector, "detect", side_effect=AssertionError("read")):
             self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID)
@@ -606,13 +626,126 @@ class TooLarge(AgentMergeCase):
         with mock.patch.object(agent_merge, "_inspected", swallowed):
             self.assertIn(self.SAID, self.refused(lets=False))
 
-    def test_what_gh_answers_counts_too(self):
-        self.hub.view = {"title": "x" * 300000}
-        with mock.patch.object(agent_merge, "MOST_READ", 200000):
+    def refused_unread(self, what):
+        real = detector._one_line_finding
+
+        def short(path, line, text, *more):
+            self.assertLessEqual(len(text), detector.LONGEST_LINE, path)
+            return real(path, line, text, *more)
+        with mock.patch.object(detector, "_one_line_finding", short), \
+                mock.patch.object(detector, "_soft_tests", side_effect=AssertionError("read")):
+            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID, what)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_long_line_is_refused_whatever_it_holds_and_wherever_it_is(self):
+        for path, text in ((".github/workflows/w.yml", self.STEPS + "pytest " + self.QUOTES), ("src/a.js", "it.sk" + "ip('a', " + self.QUOTES + ")"),
+                           ("data.json", "[" + "1," * 5000 + "1]"), ("a.md", "a" * 10001), ("Makefile", "x:\n\techo " + "a " * 5000),
+                           ("a.js", "a\r" * 5001)):
+            self.change(path, text + "\n")
+            with mock.patch.object(detector, "detect", side_effect=AssertionError("read")):
+                self.refused_unread(path)
+
+    def test_nor_is_a_file_read_whole_that_has_one_elsewhere(self):
+        """The change is far from it, so its diff does not show it."""
+        far = "test:\n\tpytest\n" + "# more\n" * 20
+        self.git("checkout", "-q", "main")
+        self.write("Makefile", far + "x = %s\n" % self.QUOTES)
+        self.commit("a long line at the base")
+        self.hub.base = self.hub.default = self.sha()
+        self.git("checkout", "-q", "feature")
+        self.git("rebase", "-q", "main")
+        self.change("Makefile", "# first\n" + far + "x = %s\n" % self.QUOTES)
+        self.assertNotIn(self.QUOTES, self.git("diff", "main", "feature"))
+        with mock.patch.object(detector, "_make_rules", side_effect=AssertionError("read")):
             self.assertIn(self.SAID, self.refused(lets=False))
 
+    def test_so_is_one_that_several_lines_make(self):
+        third = self.QUOTES[:4000]
+        for path, text in ((".github/workflows/w.yml", self.STEPS + "|\n" + "".join("          pytest %s \\\n" % third for _ in range(3))),
+                           (".github/workflows/w.yml", self.STEPS + ">\n" + "".join("          pytest %s\n" % third for _ in range(3))),
+                           (".github/workflows/w.yml", self.STEPS + "|\n" + "".join("          pytest %s ||\n" % third for _ in range(3)))):
+            self.change(path, text + "          true\n")
+            self.refused_unread(text[:80])
+        token = detector.WITHIN.set(detector.Deadline(60, 1 << 20))
+        try:
+            self.assertRaises(detector.GitError, detector._make_lines, "a: " + "b \\\n" * 5000)
+        finally:
+            detector.WITHIN.reset(token)
+
+    def test_so_is_one_in_the_history_or_in_a_message(self):
+        self.change("a.md", "a" * 10001 + "\n")
+        self.change("a.md", "short\n")
+        self.assertIn(self.SAID, self.refused(lets=False))
+        self.git("reset", "-q", "--hard", "HEAD~2")
+        self.write("app.py", "x = 4\n")
+        self.commit("more\n\n" + "a" * 10001)
+        self.hub.head = self.sha()
+        self.assertIn(self.SAID, self.refused(lets=False))
+
+    def test_a_line_of_that_length_is_still_read(self):
+        self.change("a.md", "a" * (detector.LONGEST_LINE - 1) + "\n")
+        self.assertIsNone(self.terminal())
+        self.change("a.md", "a" * detector.LONGEST_LINE + "\n")  # with the sign that the diff puts before it
+        self.assertIn(self.SAID, self.refused(lets=False))
+
+    def test_an_include_that_would_take_minutes(self):
+        self.change("a" * 120 + ".mk", "x = 1\n")
+        self.change("Makefile", "include %sb.mk\ntest:\n\tpytest\n" % ("*a" * 5))  # eight take minutes; five, a second
+        self.refused("a Makefile's `include` names files by a pattern with more than three `*`", lets=False)
+        self.assertFalse(detector._glob_match("abc.mk", "*a*b*c*.mkx"))  # elsewhere it is read as ever
+
+    def test_the_clock_is_read_between_the_pieces_of_a_file(self):
+        from foreman import grants
+        diff = ("diff --git a/tests/test_a.py b/tests/test_a.py\n--- a/tests/test_a.py\n+++ b/tests/test_a.py\n@@ -1 +1 @@\n-def test_a(): pass\n"
+                "+def _test_a(): pass\n")
+        rows = list(detector._iter_new_side(diff))
+        for read in (lambda: detector._tox_settings("[tox]\n"), lambda: detector._make_rules("a: b\n"), lambda: detector._make_lines("a\n"),
+                     lambda: detector._logical_lines([("a", 0), ("\n", 0)]), lambda: detector._glob_match("a", "*"), grants._load,
+                     lambda: detector._shell_commands("a"),
+                     lambda: detector.message_secrets([("m", "a")]), lambda: detector._renamed_tests(rows, diff, None)):
+            read()
+            for limit, raised in ((detector.Deadline(-1, 1000), detector.GitTimeout), (detector.Deadline(60, -1), detector.GitError)):
+                token = detector.WITHIN.set(limit)
+                try:
+                    self.assertRaises(raised, read)
+                    limit.most = None  # another command's
+                    read()
+                finally:
+                    detector.WITHIN.reset(token)
+
+    def test_what_is_as_large_as_the_repository_does_not_count(self):
+        """The names of its files, what a merge of the base brings, its own configuration, a report of one line, an image and how busy it is
+        on GitHub: the change is one line."""
+        report = json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}}, "results": [], "properties": {"a": "b" * 15000}}]})
+        self.git("checkout", "-q", "main")
+        self.write("report.sarif", report)
+        self.write(".foreman.json", json.dumps(dict(ON, sarif="report.sarif", note="n" * 30000)))
+        for n in range(300):
+            self.write("lib/%s/%d.py" % ("long-name" * 20, n), "")
+        self.commit("the base grows")
+        self.hub.base = self.hub.default = self.sha()
+        self.git("checkout", "-q", "feature")
+        self.write("blob.dat", "a\0b\n")
+        with open(os.path.join(self.root, "logo.png"), "wb") as fh:
+            fh.write(b"\x89PNG\0" + bytes(range(1, 256)) * 400)
+        self.commit("an image")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.hub.head = self.sha()
+        self.hub.view = {"statusCheckRollup": [{"name": "x" * 60000, "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        listing = self.git("ls-tree", "-r", "--name-only", "HEAD")
+        self.assertGreater(len(listing), 50000)
+        with mock.patch.object(agent_merge, "MOST_READ", 40000):
+            self.assertIsNone(self.terminal())
+
+    def test_a_diff_that_gh_gives_counts(self):
+        token = detector.WITHIN.set(detector.Deadline(60, 100))
+        try:
+            self.assertRaises(detector.GitError, board.gh, ["pr", "diff", "7"], self.root)
+        finally:
+            detector.WITHIN.reset(token)
+
     def test_both_limits_are_read_inside_a_line_too(self):
-        self.change("data.json", "a\r" * 50000)  # one line for git, 50,000 to judge
+        self.change("data.json", "a\r" * 4000)  # one line for git, 4,000 to judge
         real = detector._one_line_finding
         for name, said in (("end", "time budget exhausted"), ("most", self.SAID)):
             judged = []

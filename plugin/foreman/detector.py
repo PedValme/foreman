@@ -33,6 +33,7 @@ import base64
 import contextvars
 import functools
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -916,6 +917,7 @@ def _logical_lines(chars: list) -> list:
     out, text, src = [], [], set()
     for c, s in chars + [("\n", None)]:
         if c == "\n":
+            _pause(len(text))
             if text and text[-1] == "\\":
                 text.pop()
                 continue
@@ -1018,6 +1020,7 @@ _BEFORE_A_COMMAND = frozenset(("if", "then", "else", "elif", "do", "while", "unt
 def _shell_commands(line: str) -> list:
     """The simple commands of a command line, each a list of its words with quotes and escapes undone. A ``#``
     starting a word begins a comment."""
+    _pause(len(line))
     commands, words, word, inword, i, n = [], [], [], False, 0, len(line)
 
     def end_word():
@@ -1452,6 +1455,7 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
         net = net_by_path.get(path) if added else None
         if not net:
             continue
+        _pause()
         # a search for something wrong: the whole line, then its pieces (``_line_finding``); what is still
         # defined (``still_*`` above) stays whole lines
         old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:], path)) if o),
@@ -1534,11 +1538,9 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
-    parts, limit = pieces(text[1:], path), WITHIN.get()
+    parts = pieces(text[1:], path)
     for candidate in [text] + [text[:1] + p for p in (parts if len(parts) > 1 else [])]:
-        if limit is not None and limit.most is not None:  # something else ends that command: not even one line may outlast it
-            _check_deadline(limit.end)
-            limit.took(0)
+        _pause(len(candidate))
         f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above,
                               on_unresolved)
         if f:
@@ -1579,6 +1581,7 @@ def message_secrets(messages: Iterable[tuple], deadline: Optional[float] = None)
             seen += 1
             if seen % _CHECK_EVERY == 0:
                 _check_deadline(deadline)
+            _pause(len(line))
             if has_credential("+" + line):
                 f = finding("secret", label, n, allowed=MARKER in line, content=line)
                 # the label changes between the commit, the push and an amend; the person's answer is for the line
@@ -1876,6 +1879,7 @@ def _make_rules(text: Optional[str]) -> tuple:
     after a backslash and across conditional directives."""
     rules, variables, current, continued = {}, {}, [], False
     for raw in lines_of(text):  # make breaks lines at "\n" only
+        _pause()
         if raw.startswith("\t") or (continued and current):
             for t in current:
                 rules[t][1].append(raw.strip())
@@ -1929,8 +1933,13 @@ def _tox_settings(text: Optional[str]) -> Optional[dict]:
     ``commands``, ``commands_pre`` and ``setenv`` of every ``[testenv*]`` section); None when it cannot be parsed."""
     import configparser
     parser = configparser.RawConfigParser(strict=False, interpolation=None)
+
+    def lines():
+        for line in io.StringIO(text or ""):
+            _pause()
+            yield line
     try:
-        parser.read_string(text or "")
+        parser.read_file(lines(), "<string>")
     except configparser.Error:
         return None
     out = {}
@@ -1998,7 +2007,9 @@ _MAKE_FOLDERS = 64    # folders whose Makefiles one call looks at for an include
 
 def _make_lines(text: Optional[str]) -> list:
     """A Makefile's lines with each backslash continuation joined, as make reads them."""
-    return re.sub(r"\\\r?\n", " ", text or "").split("\n")
+    lines = re.sub(r"\\\r?\n", " ", text or "").split("\n")
+    _pause(max(map(len, lines)))
+    return lines
 
 
 def _include_words(line: str, folder: str) -> Optional[list]:
@@ -2029,6 +2040,10 @@ def _glob_match(path: str, pattern: str) -> bool:
     """``path`` matches a make wildcard: ``*`` and ``?`` within one folder name, as the shell's do."""
     if not any(c in pattern for c in "*?["):
         return path == pattern
+    _pause()
+    if pattern.count("*") > 3 and getattr(WITHIN.get(), "most", None) is not None:
+        # each one more multiplies the time by the length of the name: eight take minutes
+        raise GitError("a Makefile's `include` names files by a pattern with more than three `*`, which can take too long to read")
     rx = "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in pattern)
     return re.fullmatch(rx, path) is not None
 
@@ -2334,7 +2349,7 @@ def _published_is_text(repo: "Repo", path: str, revs: tuple) -> bool:
         return False  # a submodule's commit
     if int(repo.git("cat-file", "-s", spec).strip() or 0) > _TEXT_REREAD_MAX_BYTES:
         return False
-    return "\0" not in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
+    return "\0" not in repo.git("cat-file", "blob", spec, counted=False)[:_TEXT_SNIFF_BYTES]
 
 
 # Names of text: a NUL in one (a dump, a string in a source) does not make it a binary nobody reads.
@@ -2352,7 +2367,7 @@ def _blob_is_large_binary(repo: "Repo", spec: str) -> bool:
     size = repo.try_git("cat-file", "-s", spec) or "0"
     if not size.isdigit() or int(size) <= _TEXT_REREAD_MAX_BYTES or repo.try_git("cat-file", "-t", spec) != "blob":
         return False
-    return "\0" in repo.git("cat-file", "blob", spec)[:_TEXT_SNIFF_BYTES]
+    return "\0" in repo.git("cat-file", "blob", spec, counted=False)[:_TEXT_SNIFF_BYTES]
 
 
 _RAW_ENTRY = re.compile(r":\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0")
@@ -2364,7 +2379,8 @@ def _only_large_binaries(repo: "Repo", paths: Iterable[str], rev_range: str) -> 
     paths, versions = {p for p in paths if not _named_as_text(p)}, {}
     if not paths:
         return set()
-    raw = repo.git("log", "-m", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", rev_range)
+    raw = repo.git("log", "-m", "--raw", "-z", "--no-abbrev", "--no-renames", "--format=", rev_range,
+                   counted=False)  # with -m, a merge of the base lists all that the base had gained
     for m in _RAW_ENTRY.finditer(raw):
         if m.group(2) in paths and m.group(1).strip("0"):
             versions.setdefault(m.group(2), set()).add(m.group(1))
@@ -2502,8 +2518,9 @@ def _end_tree(proc: subprocess.Popen) -> None:
 
 class Deadline:
     """One limit for everything a command does before it answers: every git and ``gh`` call takes what is left of it.
-    ``stuck`` names the first step that ran into it. ``most``: how many bytes those calls may answer in all, None for any; it is
-    for a command that something else would cut off, since a line is read whole, whatever its length, before the next look at the clock."""
+    ``stuck`` names the first step that ran into it. ``most``: how many bytes of the change those calls may answer in all, None for
+    any; it is for a command that something else would cut off, since a line is read whole before the next look at the clock. With
+    it no line, and nothing put together from several, may be longer than ``LONGEST_LINE``."""
 
     def __init__(self, seconds: float, most: Optional[int] = None):
         self.seconds, self.end, self.stuck, self.most = seconds, time.monotonic() + seconds, "", most
@@ -2511,11 +2528,11 @@ class Deadline:
     def left(self) -> float:
         return self.end - time.monotonic()
 
-    def took(self, size: int) -> None:
-        """An answer of ``size`` bytes, 0 before a call. Past ``most`` this and every later one raises, so an answer that a caller
-        took for "there is none" (``try_git``) is not the end of it."""
+    def took(self, size: int = 0, longest: int = 0) -> None:
+        """An answer of ``size`` bytes with a line of ``longest`` characters; neither, before a call. Past a limit this and every later
+        one raises, so an answer that a caller took for "there is none" (``try_git``) is not the end of it."""
         if self.most is not None:
-            self.most -= size
+            self.most = -1 if longest > LONGEST_LINE else self.most - size
             if self.most < 0:
                 raise GitError("the change is too large to be read here")
 
@@ -2526,6 +2543,18 @@ class Deadline:
 
 # The limit of the command under way, for the calls made in its context; None where there is none (a hook has its own).
 WITHIN: contextvars.ContextVar = contextvars.ContextVar("foreman_within", default=None)
+# What a line may have, in characters, where ``Deadline.most`` is set: several of the patterns take four times as long on a line twice
+# as long. At this length the slowest known take 0.2 s (escaped quotes) and 0.4 s (spaces in a tox.ini).
+LONGEST_LINE = 10_000
+
+
+def _pause(longest: int = 0) -> None:
+    """Between two pieces of work of which there may be many, where ``Deadline.most`` is set: the clock and the size are looked at.
+    ``longest``: of the text that comes next, when it was put together here from several lines. Elsewhere, nothing."""
+    limit = WITHIN.get()
+    if limit is not None and limit.most is not None:
+        _check_deadline(limit.end)
+        limit.took(0, longest)
 
 
 class Repo:
@@ -2549,7 +2578,9 @@ class Repo:
         if self._within is not None:
             self._within.ran_out("git %s" % name)
 
-    def git(self, *args: str, ok_codes=(0,), stdin: bytes = b"") -> str:
+    def git(self, *args: str, ok_codes=(0,), stdin: bytes = b"", counted: bool = True, lines: bool = True) -> str:
+        """``counted``: False for an answer as large as the repository and not as the change, or of which only the start is looked at;
+        ``lines``: False for one that no pattern reads by its lines (``Deadline.most``, ``LONGEST_LINE``)."""
         timeout = None
         if self.deadline is not None:
             timeout = self.deadline - time.monotonic()
@@ -2557,7 +2588,7 @@ class Repo:
                 self._ran_out(args[0])
                 raise self._timeout("time budget exhausted before `git %s`" % args[0])
         if self._within is not None:
-            self._within.took(0)
+            self._within.took()
         # No grafts, as no replaced objects: `.git/info/grafts` gives a commit other parents here, and a push sends the real ones.
         env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_GRAFT_FILE": os.devnull})
         try:
@@ -2571,15 +2602,18 @@ class Repo:
             raise self._timeout("`git %s` timed out" % args[0])
         except OSError as e:
             raise GitError("cannot run git: %s" % e)
-        if self._within is not None:
+        if self._within is not None and counted:
             self._within.took(len(r.stdout))
         if r.returncode not in ok_codes:
             raise GitError("`git %s` failed: %s" % (args[0], r.stderr.decode("utf-8", "replace").strip()[-300:]))
-        return r.stdout.decode("utf-8", "replace")
+        out = r.stdout.decode("utf-8", "replace")
+        if self._within is not None and self._within.most is not None and counted and lines:
+            self._within.took(0, max(map(len, out.split("\n"))))
+        return out
 
-    def try_git(self, *args: str) -> Optional[str]:
+    def try_git(self, *args: str, **how) -> Optional[str]:
         try:
-            return self.git(*args).strip()
+            return self.git(*args, **how).strip()
         except GitError:
             return None
 
@@ -2739,7 +2773,7 @@ def format_findings(findings: Iterable[Finding], indent: str = "  ") -> str:
 def config_at(repo: Repo, rev: Optional[str]) -> dict:
     """The parsed .foreman.json *at the base* (empty when absent or unreadable), so a change cannot redefine what
     gates it."""
-    raw = repo.show(rev, CONFIG_FILE) if rev else None
+    raw = repo.try_git("show", "%s:%s" % (rev, CONFIG_FILE), counted=False) if rev else None
     try:
         data = json.loads(raw) if raw else {}
     except ValueError:
@@ -2772,7 +2806,7 @@ def _check_findings(repo: Repo, base_rev: Optional[str], check: Optional[str], p
                               version_of=version_of, labels={p: "SARIF report that gates the change" for p in reports})
 
     def makefiles():
-        names = repo.git("ls-tree", "-r", "--name-only", "-z", "--full-tree", base_rev).split("\0")
+        names = repo.git("ls-tree", "-r", "--name-only", "-z", "--full-tree", base_rev, counted=False).split("\0")
         return (n for n in names if n.rsplit("/", 1)[-1] in MAKEFILE_NAMES)
     return found + default_check_findings(paths, contents, allowed_paths, version_of, skip={f.file for f in found},
                                           makefiles=makefiles)
@@ -2879,7 +2913,7 @@ def _reports_at(repo: Repo, rev: str, named: list, tmp: str) -> tuple:
     for i, full in enumerate(named):
         rel = os.path.relpath(full, repo.root).replace("\\", "/")
         if repo.is_file_at(rev)(rel):
-            data = repo.git("show", "%s:%s" % (rev, rel))
+            data = repo.git("show", "%s:%s" % (rev, rel), lines=False)  # most tools write it as one line of JSON
             copy = os.path.join(tmp, "%d.sarif" % i)
             with open(copy, "w", encoding="utf-8") as fh:
                 fh.write(data)
@@ -2922,7 +2956,8 @@ def _head_change_time(repo: Repo, head: str, reports) -> Optional[float]:
     out = repo.try_git("log", "-1", "--format=%ct", head)
     if not (out and out.isdigit()):
         return None
-    files = repo.try_git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", head)
+    files = repo.try_git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", head,
+                         counted=False)  # the same of a merge of the base
     others = [f for f in (files or "").splitlines() if f.strip()
               and os.path.normcase(os.path.abspath(os.path.join(repo.root, *f.split("/")))) not in reports]
     return float(out) if others else None

@@ -115,6 +115,8 @@ def _valid_section(section) -> bool:
 def _load() -> dict:
     """The store, or an empty one when it is missing or malformed: a damaged store must never raise (the gate would
     then fall back to asking for approval) and never grant anything."""
+    from .detector import _pause
+    _pause()  # it is read again for each marked finding, and a change may have thousands
     try:
         with open(store_path(), "r", encoding="utf-8") as fh:
             data = json.load(fh)
