@@ -25,7 +25,9 @@ this way, in [docs/decisions/](docs/decisions/). Code, documents, commits and me
 From the root, before every commit:
 - `python -m unittest discover -s tests -q` (`tests/tests_support.py` puts `plugin/` and `adapters/` on `sys.path`;
   import it before `foreman`). `python tests/parallel.py` runs the same tests several at a time, one
-  process per class: it does not see what one class leaves behind for another, so the first command decides.
+  process per class: it does not see what one class leaves behind for another, so the first command decides. CI deals the
+  Windows tests among three machines (`--part 1/3`), and skips the tests of a pull request that only changes documents no test
+  reads: `docs/`, `plugin/README.md` and the root's `.md`. A test that starts to read one of them takes it out of that list.
 - `hermes plugins validate plugin --install-deps`, where Hermes is installed.
 - `claude plugin validate .` when the Claude Code plugin's files change, and `claude plugin test .` when its panel does
   (CI has no Claude Code: neither runs there).
