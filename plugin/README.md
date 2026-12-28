@@ -11,7 +11,8 @@ Foreman is a [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin
 code in a git repository. A coding agent under pressure can make the check pass by skipping a test, deleting it,
 loosening an assertion or editing what the check runs. Foreman reads the real diff before every commit, push, pull
 request and merge, and blocks those shortcuts; a second model reviews what rules cannot see; and Foreman never
-merges for the agent: an agent-run `gh pr merge` is blocked, and `/foreman merge` waits for you. It guards against
+merges for the agent: an agent-run `gh pr merge` is blocked, and `/foreman merge` waits for you (unless your repository
+[names an outside check that decides](#letting-the-agent-merge-under-an-external-check)). It guards against
 the shortcuts an agent takes in the open; it is not a sandbox against one that hides its commands, so protect the
 base branch and the CI check on GitHub too (*Known limits*).
 
@@ -39,7 +40,8 @@ That block also holds under `--yolo`: the gate is a plugin hook, not an approval
   read at the merge-base, so a change cannot loosen the rules that judge it.
 - **Only a person allows an exception; Foreman never merges for the agent.** The agent can mark a false positive,
   but the mark waits for you to type `/foreman allow <id>`; an agent-run `gh pr merge` is blocked, and `/foreman
-  merge` waits for your confirmation. Slash commands are typed by you; the model has no tool that runs them. (Other
+  merge` waits for your confirmation. The one exception is yours to turn on, in the base branch: [an external check that
+  decides](#letting-the-agent-merge-under-an-external-check). Slash commands are typed by you; the model has no tool that runs them. (Other
   ways to merge are not blocked: see *Known limits*.)
 - **The same rules in CI.** `python -m foreman.detector` runs the same detector as a required check, where the
   agent cannot edit it once the workflow file is protected (a pull request can change its own workflow).
@@ -288,6 +290,55 @@ request, after asking like a merge.
 **Pull requests not checked out.** When the clone has the pull request's head commit, the verdict covers its whole
 history. Otherwise Foreman reads `gh pr diff` without touching your working tree, and says that a secret added and
 removed in an earlier commit cannot be seen that way.
+
+### Letting the agent merge under an external check
+
+Off unless you turn it on. If an independent reviewer publishes a check on your pull requests, as a GitHub App of its own, the agent may merge
+its own pull requests while that check is green. Commit this to `.foreman.json` on the default branch (and on the base, when
+that is another branch):
+
+```json
+{"agent_merge": {"check": "independent-review", "app": 7654321}}
+```
+
+`check` is the check's exact name and `app` the number of the App that publishes it: `gh api apps/<the App's name> --jq .id`, or
+`gh api repos/<owner>/<name>/commits/<sha>/check-runs --jq '.check_runs[] | [.name, .app.slug, .app.id]'`. To turn it off, take it
+out of the base: it counts at once.
+
+One command goes through, alone in its call and as it is written here; when the agent types another, the refusal prints this one filled in:
+
+```
+gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit <the full commit>
+```
+
+(`--merge` or `--rebase` instead of `--squash`; `--delete-branch` may be left out.) Before it runs, Foreman asks GitHub and refuses unless all of this holds:
+
+- **the check** ran on the pull request's present commit, published by that App, every run of it has ended, and the newest of each suite
+  is a success. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
+- **the pull request** is open, from the same repository, opened by the account that merges, at the commit in the command, not a draft, without conflicts
+  or a merge queue, and does not change `.foreman.json`;
+- **Foreman's own verdict** is CLEAN (a finding you allowed counts as allowed), read from your clone, which needs both commits (`git fetch origin`);
+- **no review stored in Foreman blocks it.** Only you go over a block, with `/foreman merge`.
+
+If GitHub does not answer within the hook's 18 seconds it is refused. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
+command stay refused, and so does everything where the option is not there. The change's line in `/foreman pipeline` says that the
+agent was let to merge and under which check, and with notices on you are told; since that is written in a hook, the notice goes out with the next
+`/foreman` command or Foreman tool call.
+
+**What it trusts, and its limits:**
+
+- **The App.** Only an App can publish a check, and GitHub writes on it which one did. A commit status, which anyone who can push may write, never
+  counts. **GitHub Actions is refused**: every workflow publishes as that one App, the pull request's own included. Do not name a CI
+  service that runs what the pull request says either (GitHub does not tell Foreman which ones do), and keep the App's private key out
+  of the repository's secrets, where a workflow of the pull request could use it.
+- **Your base branch.** Who can push to it can turn this on. Protect it, and make the check required there, with
+  the App as its source: GitHub then holds the merge too, whatever happens on the agent's machine.
+- **A check is about a commit, not a pull request.** One that was given while the pull request went into another base, or to another
+  pull request with the same commit, counts here as it does for GitHub.
+- **Nobody looks at the rest.** Failing CI is not a reason to refuse here: make what has to pass required on GitHub. A commit that somebody else
+  pushed to the agent's own branch is not told apart.
+- **It is the same gate.** An agent that hides its commands gets past this as past the rest (*Known limits*): it does not give
+  the agent's account anything that it could not do already.
 
 ## Second-model review
 
@@ -593,6 +644,7 @@ review, or a ruleset): a pull request runs its own copy of the workflow, so an u
 | | `sarif` | none | SARIF report paths to read |
 | | `sarif_threshold` | `error` | `error`, `warning` or a number 0-10 |
 | | `sarif_scope` | `changed` | `changed` or `all` |
+| `.foreman.json` (read from GitHub, at the base and the default branch) | `agent_merge` | none | `{"check": name, "app": number}`: [the external check](#letting-the-agent-merge-under-an-external-check) under which the agent merges its own pull request |
 | plugin settings | `auto_review` | `off` | `off`, `merge` or `finish` (see *Second-model review*) |
 | | `max_bounces` | `3` | how often a change goes back to the agent with `finish` |
 | | `review_minutes` | `0` | minutes a review may take, all its tries together, 1 to 30; `0`: the timeout set in Hermes's auxiliary models, or 3 minutes |
@@ -653,20 +705,22 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   text, so a glob, a relative path after `cd` or Hermes's `execute_code` gets past it. For a pull request or branch
   that is not checked out, a SARIF report committed there is copied to a temporary directory of the system, read,
   and deleted.
-- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, or the repository or
-  change the pane is showing** (read again about once a minute while it is on screen), with its own login, in the repository's
-  directory. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
+- **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, the repository or
+  change the pane is showing** (read again about once a minute while it is on screen)**, or the agent's own merge**, with its own login, in the repository's
+  directory. For that merge, inside the hook and only to read: `gh api graphql`, `gh api repos/<owner>/<name>/commits/<sha>/check-runs`, `gh pr view`
+  and `gh pr diff`, when the agent types the one command that `agent_merge` lets through, and `gh pr view` when it types another and your clone's default
+  branch has that option. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
   `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). And when you type
   `/foreman` or `/foreman pipeline`, or the pane shows what waits for you, `gh api graphql`: one read-only request per
   repository, at most ten at once and once a minute for each (less often after a failure), for the state, the commit, the base, the
   title and the checks of its open pull requests and of the changes Foreman follows. The repositories are those of the changes
-  on the line, the ones you used last and the ones inside the chat's folder. Never from a hook and never on a timer. Foreman never reads
+  on the line, the ones you used last and the ones inside the chat's folder. This one never from a hook and never on a timer. Foreman never reads
   `gh`'s token or configuration, nor any other credential.
 - **Writes to GitHub only on your command**: `/foreman merge` runs `gh pr merge` (after your confirmation or typed
   `--yes`; `--delete-branch` also deletes the pull request's branch on GitHub; your local branches and worktrees stay as
   they are), `/foreman reject` runs `gh pr comment`, at once when it is typed (and `gh pr close` with `--close`, after confirmation).
   These run through Hermes's terminal tool (`ctx.dispatch_tool("terminal", …)`), never from Foreman's own subprocess,
-  and never on the agent's request.
+  and never on the agent's request. A merge that `agent_merge` lets through is the agent's own command, run by the agent.
 - **Model calls** only through Hermes (`ctx.llm`; Foreman never sees your keys), when you ask for a review
   or, with `auto_review` `finish`, in the agent's turn; never by a merge: one call per exact diff, sending the bounded diff, the pull request or branch title,
   commit subjects (for a branch) and the detector's findings to the provider you configured. It spends tokens. With
@@ -890,7 +944,7 @@ followed by the same line in another test of that file is covered by it.
   home is itself a git repository (your project lives there), the message says so: pin it with
   `/foreman use <path>` (after that, `--repo` names it too), since Foreman never picks a Hermes home on its own.
 - In a shared chat, anyone Hermes authorises can type `/foreman merge … --yes`: restrict who can talk to your Hermes.
-- A merge is blocked as `gh pr merge` and as `gh api` to GitHub's merge endpoints (`-X PUT …/pulls/7/merge` or
+- The agent's merge is blocked as `gh pr merge` (but for the one command of `agent_merge`) and as `gh api` to GitHub's merge endpoints (`-X PUT …/pulls/7/merge` or
   `…/merge-async`, `POST …/merges`, a GraphQL `mergePullRequest` or `enablePullRequestAutoMerge`; a GraphQL query
   Foreman cannot read whole counts as one, also one the shell writes when it runs, `-f query="$(cat q.graphql)"`). Not blocked: an approval with `gh pr review --approve`, a merge through
   a `gh` alias or extension or another client (`curl` to the API), a query file changed between the check and the
@@ -984,6 +1038,9 @@ On `main`, for the next version. Version 0.2.3 does not have these changes.
   its `hermes config set plugins…` already was.
 - **You may merge over the reviewer's block**, once you have seen what it found. It was refused with no way through, also when the reviewer was wrong. It is your
   answer about one commit and one review, it is recorded, and `--yes` does not cover it. The gate's verdict still has no way around.
+- **You may let the agent merge under an external check**, off as installed: your base branch names the check and the App that
+  publishes it, and the agent merges its own pull request only while that check is green on that very commit
+  ([how, and what it trusts](#letting-the-agent-merge-under-an-external-check)).
 
 ## What changed in 0.2.3
 

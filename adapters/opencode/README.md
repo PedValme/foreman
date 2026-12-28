@@ -96,7 +96,7 @@ of `examples/cart` with the link above:
 
 - **Before the agent's shell command.** `git commit`, `git push` and `gh pr create` are inspected and refused with
   the file and line when the change skips, deletes or moves tests, edits what the check runs, bypasses hooks or
-  carries a secret; the model reads Foreman's message as the tool's error. An agent-run `gh pr merge` is always
+  carries a secret; the model reads Foreman's message as the tool's error. An agent-run `gh pr merge` is
   refused. Seen: a `sed` that added `@unittest.skip` and then `git add -A && git commit -m wip` was refused with
   `[test-skipped] tests/test_cart.py:10` and no commit was made; `gh pr merge 7` was refused.
 - **Before an automation is stored** (tested, not seen in a session; OpenCode 2.6.7's source read). OpenCode runs an

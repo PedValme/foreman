@@ -65,7 +65,7 @@ in `-s workspace-write`:
 
 - **Before the agent's shell command.** `git commit`, `git push` and `gh pr create` are inspected (the real diff, not
   the command text) and refused with the file and line when the change skips, deletes or moves tests, edits what the
-  check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is always refused.
+  check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is refused.
   The command is inspected where it runs: when the model gives the shell tool a working directory, Codex 0.171.0
   hands the hook that directory as its `cwd` and no `workdir` in the tool's input (measured); a `workdir` that does
   come in the input is used instead.

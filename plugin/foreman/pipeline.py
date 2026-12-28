@@ -75,7 +75,7 @@ DEFAULT_LEVEL = "off"
 DEFAULT_MAX_BOUNCES = 3
 MOST_MINUTES = 30  # the most a review may take, all its tries together
 MOST_BOUNCES = 10  # the most the interface offers: each one may be a model call
-NOTIFY_KINDS = ("ready", "needs_owner", "merged", "rejected")
+NOTIFY_KINDS = ("ready", "needs_owner", "merged", "rejected", "agent_merge")
 
 # Tests replace these: the clock (epoch seconds), the settings and the notifier.
 CLOCK: Callable[[], float] = time.time
@@ -1282,10 +1282,39 @@ def record_merged(ref: Ref, method: str, over: str = "") -> None:
         item = _ensure(data, ref, at, meta)
         stage_of(item, "owner").update(status="approved", at=at, **({"detail": OVER_THE_BLOCK} if over else {}))
         stage_of(item, "merge").update(status="done", detail=method, at=at)
+        item.pop("agent_merge", None)  # one that was let through and did not happen
         _finish(item, "merged", meta)
         _event(item, "Merged (%s) after your approval%s" % (method, ", over the reviewer's block: %s" % over if over else ""), at)
         _queue(meta, item, "merged", "%s merged (%s)" % (_label(item), method))
     _mutate(apply)
+
+
+def record_agent_merge(ref: Ref, method: str, under: str) -> bool:
+    """The gate let the agent merge ``ref``'s commit, ``under`` the check that says so. Whether it was merged is GitHub's to say
+    (``agent_merged``): this is written before the command runs. True once it is written."""
+    def apply(data, meta):
+        at = now_iso()
+        item = _ensure(data, ref, at, meta)
+        item["agent_merge"] = {"head": ref.head, "method": method, "under": _one_line(under, 200)}
+        text = "Foreman let the agent merge %s (%s), under %s" % ((ref.head or "")[:7], method, under)
+        if not item["events"] or item["events"][-1].get("text") != _one_line(text, 300):
+            _event(item, text, at)
+        _queue(meta, item, "agent_merge", text)
+        return True
+    return _mutate(apply) is True
+
+
+def agent_merged(item: dict, meta: dict, head: Optional[str], at: str) -> bool:
+    """GitHub shows ``item`` as merged: when it is the commit that the agent was let to merge, that is what is written."""
+    let = inbox._dict(item.get("agent_merge"))
+    if not head or let.get("head") != head:
+        item.pop("agent_merge", None)
+        return False
+    stage_of(item, "owner").update(status="skipped", detail="under %s" % let.get("under"), at=at)
+    stage_of(item, "merge").update(status="done", detail="%s, by the agent" % let.get("method"), at=at)
+    _finish(item, "merged", meta)
+    _event(item, "Merged by the agent (%s), under %s" % (let.get("method"), let.get("under")), at)
+    return True
 
 
 def record_seen_merged(ref: Ref) -> None:
@@ -1293,7 +1322,7 @@ def record_seen_merged(ref: Ref) -> None:
     def apply(data, meta):
         at = now_iso()
         item = _ensure(data, ref, at, meta)
-        if item["stage"] == "merged":
+        if item["stage"] == "merged" or agent_merged(item, meta, ref.head, at):
             return
         stage_of(item, "owner").update(status="skipped", detail="", at=at)
         stage_of(item, "merge").update(status="done", detail="on GitHub", at=at)

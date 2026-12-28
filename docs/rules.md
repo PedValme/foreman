@@ -43,7 +43,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 11. **Works without GitHub.** Without `gh` or a remote, everything that only needs local git still works.
 12. **Catalog rules are product rules.** Public surfaces only, credentials only through Hermes, approvals never
     bypassed, clean failure when unattended, every risky behaviour disclosed in the README, declared capabilities
-    equal to registered ones. No telemetry. The gate itself makes no network call; three things reach the network,
+    equal to registered ones. No telemetry. The gate itself makes no network call, but for the agent's own merge (rule 18): then it
+    asks GitHub, with the user's `gh`, whether it may. Three things reach the network,
     all asked for and disclosed: the user's own `gh` (the board, verdicts, merge, reject, what the open panel
     shows of a repository or a change, and, when a view of Foreman is opened, refreshed or on screen, how the followed
     changes stand on GitHub: never from a hook, never on a timer), the review's model call
@@ -51,7 +52,7 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 13. **Clean is not ready.** Foreman says CLEAN or BLOCKED about rigging; whether a pull request can merge
     (conflicts, draft, GitHub still computing) is said apart. CI is shown and never decides, also not whether a pull
     request waits for the person. What GitHub says never approves, unblocks or counts as a review.
-14. **A merge needs a person, and waits for nobody else.** `/foreman merge` asks before merging; with nobody to ask it merges
+14. **A merge needs a person (or what rule 18 lets the base name), and waits for nobody else.** `/foreman merge` asks before merging; with nobody to ask it merges
     nothing and prints the command to confirm by typing it. The gate's refusals (BLOCKED, INCOMPLETE, a finding not allowed) and
     GitHub's (conflicts, draft, a merge queue) cannot be overridden. It never waits for a model or calls one, at any level: it shows
     the stored review of that exact diff, or says that there is none and offers to review first, apart. When the reviewer
@@ -79,8 +80,12 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     the pane; it holds nothing, an unanswered question leaves it off, and the agent can neither see nor answer it ([0021](decisions/0021.md)).
 17. **One vocabulary.** CLEAN, BLOCKED, INCOMPLETE (something it was told to inspect could not be read) and NEEDS
     YOUR OK (waiting for `/foreman allow`), the same in every view, the tool and CI.
-18. **The agent never merges.** An agent-run `gh pr merge` is blocked in every approval mode; only a person's
-    `/foreman merge` merges.
+18. **The agent does not merge, unless the repository names who decides instead.** An agent-run `gh pr merge` is blocked in
+    every approval mode; a person's `/foreman merge` merges. The one exception is off by default: when the base's
+    `.foreman.json`, read from GitHub at that moment and never from the change, names an external check and the App that
+    publishes it (`agent_merge`), the agent may merge its own pull request, by one exact command held to its commit, while
+    that check is green there and everything else a merge asks holds. What cannot be read is refused, and what Foreman or a
+    stored review blocks stays blocked ([0022](decisions/0022.md)).
 19. **Notices are off until asked for.** A notification is plain text through the user's own Hermes gateway, sent
     only after the person turns them on (`/foreman notify on`, or the same setting) or asks for a test; the commands in it pass every check again. No command waits for one: they go out one at a time in the
     background, and what was not tried yet stays queued.

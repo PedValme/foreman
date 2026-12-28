@@ -75,7 +75,7 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 
 | | Claude Code | Codex | pi | OpenCode 2 |
 |---|---|---|---|---|
-| A rigged commit, push or pull request; an agent-run merge | refused | refused | refused | refused |
+| A rigged commit, push or pull request; an agent-run merge (unless the base names [an external check](../plugin/README.md#letting-the-agent-merge-under-an-external-check); tested, not seen in a session) | refused | refused | refused | refused |
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
@@ -281,7 +281,7 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
 - **Before the agent's shell command** (`Bash`, `PowerShell`, and `Monitor`'s; the last one tested, not seen in a
   session). `git commit`, `git push` and `gh pr create` are inspected (the real diff,
   not the command text) and denied with the file and line when the change skips, deletes or moves tests, edits what
-  the check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is always denied. The denial holds
+  the check runs, bypasses hooks or carries a secret. An agent-run `gh pr merge` is denied. The denial holds
   in every permission mode, `bypassPermissions` included.
   A command that a skill injects while it loads (`` !`…` ``) is judged the same way from Claude Code 2.1.332, where one
   Foreman would ask about is refused (seen on 2.1.358: an injected `gh pr merge` did not run, the rest of the skill did).

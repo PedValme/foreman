@@ -1,7 +1,7 @@
 """Foreman's hooks inside the Hermes agent loop.
 
 ``pre_tool_call`` runs on every tool call, so it returns at once for anything that is not a git commit or push, a
-``gh pr create`` or ``gh pr merge`` (always refused: merging is the user's ``/foreman merge``), a ``git config
+``gh pr create`` or ``gh pr merge`` (refused: merging is the user's ``/foreman merge``, but for ``agent_merge``), a ``git config
 core.hooksPath``, or a write to a test file. It never raises: a callback that raises or times out
 makes Hermes fail closed for that tool. ``pre_verify`` runs when the agent is about to finish a turn in which it
 edited code, and asks it to undo what would rig the check.
@@ -2882,7 +2882,8 @@ def _store_guard() -> dict:
                                           "only through the user's `/foreman` commands."}
 
 
-def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "") -> Optional[dict]:
+def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "", at_once: bool = True) -> Optional[dict]:
+    """``at_once``: it runs now and as it is written, by a shell of its own; the input of a process that is already running does not."""
     deadline = time.monotonic() + HOOK_BUDGET_SECONDS
     first = parse_actions(command, os.sep)
     if not first:  # nothing gated: skip resolving the session directory
@@ -2914,8 +2915,11 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         if merge.args == [_UNSEEN_GH]:
             return {"action": "block", "message": "Foreman blocked this `gh` command: the shell fills in which command "
                     "it is when it runs, so Foreman cannot read whether it merges. Write the command out."}
-        return {"action": "block", "message": "Merging is the user's decision. Ask them to run `/foreman merge %s`."
-                % _merge_target(merge.args)}
+        refusal = "Merging is the user's decision. Ask them to run `/foreman merge %s`." % _merge_target(merge.args)
+        if not at_once:
+            return {"action": "block", "message": refusal}
+        from . import agent_merge  # what the repository's base says of it, and one exact command
+        return agent_merge.decide(command, merge.args, where, deadline, refusal)
     if any(a.kind == "hooks-config" for a in first):
         return {"action": "block", "message": "Foreman blocked `git config core.hooksPath`: it switches the "
                 "repository's git hooks off or elsewhere. Leave the hooks in place; if a hook fails, fix what it "
@@ -3032,7 +3036,7 @@ def gate_process_input(data: str, session_id=None, task_id: str = "") -> Optiona
     if not parse_actions(data, os.sep):
         return None
     cwd = _process_cwd(session_id)
-    result = gate_command(data, cwd or _UNKNOWN_DIR, task_id=task_id)  # unknown: refused as a place Foreman cannot tell
+    result = gate_command(data, cwd or _UNKNOWN_DIR, task_id=task_id, at_once=False)  # unknown: refused as a place Foreman cannot tell
     if result is not None and result.get("action") == "block":
         return result
     note = ("This is input to the background process %s, read as a command run in %s, where it started. A process can "

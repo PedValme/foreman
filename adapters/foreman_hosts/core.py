@@ -1430,8 +1430,8 @@ def _help(host: Host) -> str:
     lines += ["", "Verdicts:", verdicts.table(), "",
               "Foreman blocks git commit, git push and gh pr create when the change skips, deletes or moves tests, "
               "edits or weakens what the check runs, bypasses hooks or carries a secret; an agent-run gh pr merge is "
-              "always blocked (merging is yours%s)." % (": `%s`" % host.person("merge <pr>")
-                                                        if "merge" in host.board else ""),
+              "blocked (merging is yours%s), unless the base's %s names the external check that decides (`agent_merge`)."
+              % (": `%s`" % host.person("merge <pr>") if "merge" in host.board else "", detector.CONFIG_FILE),
               "A false positive is marked on its line with `%s` (or, for a file, a commit-message line `%s <path>: "
               "<reason>`). The mark never passes alone: it waits until you run `%s`."
               % (MARKER, MARKER, host.person("allow <id>"))]

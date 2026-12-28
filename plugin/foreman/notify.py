@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 SEND_TIMEOUT = 60           # the terminal tool's timeout for `hermes send`
 LOG_FILE = "foreman-notify.json"
 MAX_LOG = 30
-KINDS = ("ready", "needs_owner", "merged", "rejected")
+KINDS = ("ready", "needs_owner", "merged", "rejected", "agent_merge")
 CODE_PLATFORMS = {"telegram", "discord", "slack"}   # render `code`; Telegram copies it with one tap
 LOCAL_SURFACES = {"", "cli", "tui", "desktop", "local", "acp", "api_server", "webhook"}
 
@@ -167,7 +167,8 @@ def render(event: dict, platform: str = "") -> str:
     head = {"ready": "Foreman: PR #%d is ready to merge and waits for you",
             "needs_owner": "Foreman: PR #%d needs your decision",
             "merged": "Foreman: PR #%d was merged",
-            "rejected": "Foreman: PR #%d was rejected"}[kind] % number
+            "rejected": "Foreman: PR #%d was rejected",
+            "agent_merge": "Foreman let the agent merge PR #%d"}[kind] % number
     lines = [head]
     lines.append("Repository: %s" % (clean(repo, 100) if repo else "unknown"))
     if target.get("title"):

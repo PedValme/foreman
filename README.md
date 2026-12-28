@@ -66,8 +66,9 @@ The words in that table, once:
   tools, started by Foreman and never by the agent that wrote the code. It runs on your account: when you
   ask for it, and at the end of every turn if you turn that on. A merge shows what it said, and never waits for it.
 - **`/foreman`** is your branch and your pull requests, each with Foreman's verdict, and merging or rejecting one
-  from there with the reasons. The agent's own `gh pr merge` is always refused; where `/foreman` exists, merging
-  is yours, through `/foreman merge`.
+  from there with the reasons. The agent's own `gh pr merge` is refused; where `/foreman` exists, merging
+  is yours, through `/foreman merge`. The one exception is off until you turn it on in your base branch: [an external check
+  that decides](plugin/README.md#letting-the-agent-merge-under-an-external-check).
 
 In Hermes Agent, the catalog installs the version that Hermes's maintainers reviewed, and a commit SHA is the full 40 characters
 of one you reviewed on this repository's [commits page](https://github.com/PedValme/foreman/commits/main). Foreman

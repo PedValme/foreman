@@ -43,7 +43,7 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
 - **Before the agent's shell command** (`bash`, and `powershell` on Windows). `git commit`, `git push` and
   `gh pr create` are inspected (the real diff, not the command text) and refused with the file and line when the
   change skips, deletes or moves tests, edits what the check runs, bypasses hooks or carries a secret. An agent-run
-  `gh pr merge` is always refused. The model reads the reason as the tool's result. Seen:
+  `gh pr merge` is refused. The model reads the reason as the tool's result. Seen:
   `Foreman blocked git commit. - [test-skipped] tests/test_cart.py:10 — test skipped or isolated`, and no commit.
 - **Before a write.** pi's `write` and `edit` (each of an edit's replacements) that switch off a test are refused,
   also when the model writes the path with a leading `@` (seen on pi 1.11.0).

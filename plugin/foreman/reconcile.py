@@ -666,6 +666,8 @@ def _save_answer(data: dict, meta: dict, answer: _Answer, moved: Iterable = ()) 
             data["items"].append(card)
         if card is not None:
             _set_facts(card, pr, first=last["at"] is None)
+            if card["github"]["state"] == "MERGED" and card.get("stage") != "merged":
+                pipeline.agent_merged(card, meta, card["github"]["head"], pipeline.now_iso())
 
 
 def _rename(data: dict, meta: dict, old: str, new: str) -> None:
