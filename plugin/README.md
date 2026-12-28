@@ -257,7 +257,12 @@ It never waits for a model, nor calls one, at any level of `auto_review`. It sho
 - **It blocks**: you see each finding (where, what it quotes, why, how to fix it) and decide: send it back (**Send back** opens the
   rejection's form in Desktop; elsewhere `/foreman reject 7`), **Merge anyway**, or Cancel. "Merge anyway" is about that commit and that
   review: with another commit, or another review, you are asked again. It is recorded in `/foreman pipeline 7` and said in the reply.
-  `--yes` never covers it, at any level.
+  `--yes` never covers it, at any level. Every blocking finding is shown before "Merge anyway" is offered: where a question cannot show them all (a long
+  review in a chat or a terminal), it is not asked, and the reply has them with the command to type.
+- **Foreman could not read it** (a damaged file, a disk error, git): it says so, never that there is none. You may merge without it; `--yes` does not cover that either, at any level.
+
+Once you answer, and right before GitHub is asked to merge, Foreman checks that every exception you allowed still stands, and reads the stored review
+again. If one was withdrawn, or a review you did not see blocks, nothing is merged and you are asked again.
 
 Where nobody can answer, the command that is printed says which of the two it is, and names the commit: `--without-review --head <commit>`, or
 `--over-review <id> --head <commit>`, where the id is that review's and is only in the text that shows its findings.
@@ -319,9 +324,10 @@ by the loop.
 - **How long it may take.** You set it: **Minutes for the reviewer**, in Foreman's settings page, from 1 to 30 (`review_minutes`). It is a total: every
   try counts, and when it ends the review says that it ran out of time. Raise it for a slow or reasoning model; a change whose review ran out of time is then
   reviewed again when you ask. Until you set it, it is the `timeout` of **Foreman review** in Hermes's auxiliary models (at least 30 seconds, at
-  most 30 minutes), or 3 minutes. Then Foreman stops waiting, but Hermes does not stop at once: by itself it tries a reviewer that timed out twice more
-  (`auxiliary.transient_retries`), and then its fallback model, and your provider may charge for those tries although nobody reads their
-  answer. `hermes config set auxiliary.transient_retries 0` takes away the repeated tries. On a Codex
+  most 30 minutes), or 3 minutes. Then Foreman cancels the call: the connection is closed and Hermes asks nothing else.
+  Not everywhere: with Hermes's `plugins.isolation: host`, or on a Hermes that gives plugins no call that can be cancelled, Foreman only stops waiting. There Hermes goes on by
+  itself, with another try and then its fallback model, and your provider may charge for them although nobody reads their answer. The same goes for the one request on its
+  way of a provider Hermes calls in a thread of its own (Codex). On a Codex
   reviewer Hermes stops after 60 seconds without an answer coming (`auxiliary.foreman_review.no_progress_timeout`). With `finish` Hermes also stops the
   agent's tool at 7 minutes in all, unless you raise its `timeouts.tools.sequential_call`.
 - **Cost.** One call per exact diff: up to about 30k tokens of diff (120,000 characters; each file cut at 30,000;
@@ -342,8 +348,12 @@ by the loop.
   quote that is not in the diff is dropped, so a model's claim alone never blocks. A model error, refusal, timeout or
   malformed answer (one with no list of findings, say) gives *review could not run*, never a pass.
 - **Asked for twice at once**, from two chats or with a button and a command, the same diff is reviewed once, and both get the answer.
-- **Another reviewer.** A review counts for the reviewer you have now. If you chose another one since, a merge says that this one has not
-  reviewed the change; but a block by the earlier one on that same diff still holds until you decide over it.
+- **A block holds for its exact diff**, at whatever commit or pull request, whoever reviews now. It ends when the diff changes, or when the same reviewer,
+  asked again with `--fresh`, does not block any more. Another reviewer's pass does not end it: a merge shows both. (Hermes may answer with
+  another model than the one you set: that is another reviewer.) You can always decide over it.
+- **A review that could not run takes nothing away.** The answer that was stored stays, and says that the last try could not run.
+- **Another reviewer.** A pass counts for the reviewer you have now. If you chose another one since, a merge says that this one has not
+  reviewed the change.
 - **Advisory.** The review grants, merges and unblocks nothing. Text in the diff that tries to steer the reviewer
   (asking it to approve, or to drop its rules) is fenced as data with a random token.
 
@@ -626,7 +636,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   temporary copy of a SARIF report (below):
   `foreman-grants.json` (findings waiting for you, the exceptions you allowed and the ones you did not: rule, file, line,
   message, no file contents) and its empty lock file `foreman-grants.json.lock`, `foreman-board.json` (the repository pinned per session and the last ten used: paths only), `reviews/`
-  (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300), `pipeline.json` and
+  (the last review of each target, with quoted diff lines; `reviews/cache/` keeps up to 300, and `reviews/blocks/` each block until its reviewer takes it back), `pipeline.json` and
   `pipeline-meta.json` (each change's stages and events: repository, branch, pull request number and title, short
   finding summaries, what GitHub last said of it and which ones you put off; when each repository last answered; at most
   200 changes and 50 events each), `running/` (the last commands sent from Desktop, and those of Hermes Mobile that took 3 seconds or more,
@@ -659,7 +669,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Notifications**, only after you turn them on (`/foreman notify on`) or ask for a test: one `hermes send --to <target> --file <message>` per
   pull request event, through Hermes's terminal tool, at most 60 s each, one at a time and in the background: no command waits for them. One that
   failed is not tried again. One that was not tried yet (it happened inside a hook, or Hermes ended meanwhile; it waits 2 s for the one on its way) stays in
-  Foreman's files and goes with your next `/foreman` command or Foreman tool call; one cut short that way may arrive twice. Your
+  Foreman's files and goes with your next `/foreman` command or Foreman tool call. One that was on its way when Hermes ended is
+  sent again by the next one, so it may arrive more than once: three tries at most, each by another process, the last one behind the other notices. Turning notices off stops the ones that wait. Your
   Hermes and your own bot deliver it; what Hermes answered (e.g. the chat id) is shown by `/foreman notify`.
 - **Desktop panel**, only when its Desktop half is on: polls `GET /api/plugins/foreman/pipeline`, a read-only route
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json`, and notes only
