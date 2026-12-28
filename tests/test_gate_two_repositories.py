@@ -63,6 +63,10 @@ class TwoRepositories(GitRepoCase):
     def stage_of(self, root):
         return pipeline.stage_of(pipeline.items_for(root=root)[0], "gate")
 
+    def named(self, root):
+        """How a message names ``root``, on Windows too: there the temporary folder has a short name and a long one."""
+        return os.path.join(os.path.basename(self.tmp), os.path.basename(root))
+
     def orders(self):
         return (self.a, self.b), (self.b, self.a)
 
@@ -73,16 +77,16 @@ class TwoRepositories(GitRepoCase):
                 d = gate.directive(WHAT, self.merged(*roots))
                 self.assertEqual((d or {}).get("action"), "block")
                 self.assertIn("the user did not allow", d["message"])
-                self.assertIn(self.b, d["message"])
-                self.assertNotIn(self.a, d["message"])
+                self.assertIn(self.named(self.b), d["message"])
+                self.assertNotIn(self.named(self.a), d["message"])
 
     def test_allowed_in_one_still_waits_in_the_other(self):
         self.answer(allowed=[self.a])
         for roots in self.orders():
             d = gate.directive(WHAT, self.merged(*roots))
             self.assertEqual((d or {}).get("action"), "block")
-            self.assertIn(self.b, d["message"])
-            self.assertNotIn(self.a, d["message"])
+            self.assertIn(self.named(self.b), d["message"])
+            self.assertNotIn(self.named(self.a), d["message"])
 
     def test_allowed_in_both_passes(self):
         self.answer(allowed=[self.a, self.b])
@@ -90,8 +94,8 @@ class TwoRepositories(GitRepoCase):
 
     def test_both_are_shown_each_with_an_id_that_allow_takes(self):
         d = gate.directive(WHAT, self.merged(self.a, self.b))
-        self.assertIn(self.a, d["message"])
-        self.assertIn(self.b, d["message"])
+        self.assertIn(self.named(self.a), d["message"])
+        self.assertIn(self.named(self.b), d["message"])
         ids = re.findall(r"; id ([0-9a-f:]+)\)", d["message"])
         self.assertEqual(len(set(ids)), 2)
         self.assertTrue(all(grants.grant(i)[0] for i in ids))
@@ -107,7 +111,7 @@ class TwoRepositories(GitRepoCase):
 
     def test_one_repository_reads_as_ever(self):
         d = gate.directive(WHAT, self.merged(self.a))
-        self.assertNotIn(self.a, d["message"])
+        self.assertNotIn(self.named(self.a), d["message"])
         self.assertRegex(d["message"], r"; id [0-9a-f]{8}\)")
 
     def test_a_finding_of_no_known_repository_matches_no_answer(self):
@@ -124,7 +128,7 @@ class TwoRepositories(GitRepoCase):
             actions = [self.action(root, unread="Foreman cannot read it.") for root in roots]
             d = gate._unread(actions, actions, WHAT, time.monotonic() + 30)
             self.assertEqual(d["action"], "block")
-            self.assertIn(self.b, d["message"])
+            self.assertIn(self.named(self.b), d["message"])
             self.assertEqual((self.stage_of(self.a)["status"], self.stage_of(self.b)["status"]), ("pending", "fail"))
         self.answer(allowed=[])
         self.assertTrue(grants.grant([k for k in grants._load()["denied"]][0])[0])
