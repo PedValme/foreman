@@ -63,8 +63,8 @@ The words in that table, once:
   left in the working tree.
 - **The review** is a second look at the diff by a model, for what rules cannot see (an assertion made weaker). In
   Hermes it is by default a second model; in the others, a fresh session of the agent's own program, without
-  tools, started by Foreman and never by the agent that wrote the code. It runs on your account there: when you
-  ask for it; before a merge, where `/foreman merge` exists; and at the end of every turn if you turn that on.
+  tools, started by Foreman and never by the agent that wrote the code. It runs on your account: when you
+  ask for it, and at the end of every turn if you turn that on. A merge shows what it said, and never waits for it.
 - **`/foreman`** is your branch and your pull requests, each with Foreman's verdict, and merging or rejecting one
   from there with the reasons. The agent's own `gh pr merge` is always refused; where `/foreman` exists, merging
   is yours, through `/foreman merge`.
@@ -132,7 +132,7 @@ the check unless you drop that flag.
 
 The detector reads files, markers and what the check runs. It cannot tell that an assertion was made weaker or
 that a test was emptied of its body. Only the review can, and the review is a model's second look: it can be wrong,
-and it holds a merge only if you merge through `/foreman merge` (Hermes, pi and OpenCode's terminal). The cases the
+and it informs you, no more: `/foreman merge` shows what it found, or says that nobody reviewed the change, and you decide. The cases the
 gate does not follow are listed in [`plugin/README.md`](plugin/README.md), under "Known limits".
 
 ## Seen working

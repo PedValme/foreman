@@ -82,7 +82,8 @@ in `-s workspace-write`:
 - **What only you can decide is asked in Codex's own dialog.** `foreman allow [--deny] <id>`, `foreman merge [pr]`,
   `foreman reject <pr> [--close] [note]` and `foreman reviewer <model> [effort]` do nothing until you accept them there
   (`foreman reviewer choose` lists Codex's own models and their efforts to pick from): a prompt does not show who
-  typed it, and the dialog only you can answer. A merge shows the commit, the CI and the review's notes; a rejection,
+  typed it, and the dialog only you can answer. A merge shows the commit, the CI and what the stored review of that diff found, or that there
+  is none, with **Review first** and, over a block, **Merge anyway**; it never waits for a reviewer by itself; a rejection,
   the comment it posts. The first option is always the one that does nothing, but for the choice of a repository.
 - **The status line** counts decisions across repositories from local files, including ready open pull requests even
   with failing CI. Confirm `foreman later <pr>` in the dialog for **Not now** until the pull request changes, or
@@ -182,7 +183,7 @@ Limits in Codex:
   "Reviewer:" line, with the tools that could not be switched off.
   Neither `-c project_doc_max_bytes=0` (it only silenced the warning) nor `-c model_instructions_file=` (the warning
   and the global file stayed) removed it. The file is not Foreman's, and the session has no tool to act on it.
-- **It takes as long as the model takes**, up to 7 minutes (retries included). Meanwhile Codex's terminal shows
+- **It takes as long as the model takes**, up to 3 minutes (retries included). Meanwhile Codex's terminal shows
   "Foreman is working", and on 0.180.0 the seconds too (seen with the plugin installed); the hook's timeout above is 600 seconds for that. A rate limit (429) or a server error (5xx) is retried by the review.
 
 ## Limits to know

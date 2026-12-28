@@ -92,11 +92,12 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   without a GitHub remote ("GitHub is not available here"), and the board and `verdict <pr>` on one with ten open
   pull requests. `/foreman use` alone in the selector was run in the tests, not seen in a session.
 - **Merge**, `/foreman merge <pr> [--merge|--rebase]`: only for you at pi's interface. The verdict must be CLEAN and
-  GitHub must call it mergeable; then a fresh pi session that did not write the code reviews that exact commit
-  (the stored review when `/foreman review <pr>` already did), and a verified blocking finding refuses the merge;
-  then pi's selector asks you, naming the repository, the commit and the command; then Foreman's own `gh` merges
-  that commit or nothing (`--match-head-commit`). `--yes` skips the selector, never the verdict or the review, and
-  does nothing with nobody attending. Seen in pi's terminal UI on a throwaway pull request: reviewed (PASS, with
+  GitHub must call it mergeable;
+  then pi's selector asks you, naming the repository, the commit and the command, with what the stored review of that exact diff
+  found, or that there is none; then Foreman's own `gh` merges
+  that commit or nothing (`--match-head-commit`). It never waits for a reviewer: **Review first**, in the selector, starts one and asks again after it.
+  A block is shown with its findings, and only **Merge anyway** goes over it. `--yes` skips the selector, never the verdict nor a block, and
+  does nothing with nobody attending. Seen in pi's terminal UI on a throwaway pull request, when a merge still made the review itself: reviewed (PASS, with
   who reviewed in plain words), asked, merged by squash; `pi -p "/foreman merge 19 --yes"` answered "nobody is
   attending" and merged nothing.
 - **Reject**, `/foreman reject <pr> [--close] [note]`: posts the verdict's reasons and your note on the pull request
@@ -166,9 +167,8 @@ Each of these was seen in a real session on pi 1.5.0 (macOS, the default model, 
   request and ends). The second run checks everything again and your answer counts only for the same question, so
   a pull request that got a new commit or a new CI state while the selector was open is asked again (at most
   three times). `/foreman pipeline` shows that merge's gate, review and "waiting for your decision" lines twice.
-  A review that could not run on the first run is tried once more on the second (minutes again); if it then
-  answers, you are asked the new question. The selector shows the review's notes and "could not run"; its verdict
-  line and who reviewed come with the reply, after the merge (`/foreman review <pr>` shows them before).
+  Neither run starts a reviewer. The selector shows the review's verdict and notes, or why it could not run;
+  who reviewed comes with the reply, after the merge (`/foreman review <pr>` shows it before).
 - pi gives no id for one run of the agent, so Foreman starts a run at `before_agent_start` (once per prompt; a
   continuation does not fire it) and sends the agent back at most once until the next prompt for what the gate
   finds, and at most three times in all where the review at the end of every turn is on.

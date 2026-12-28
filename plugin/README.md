@@ -220,7 +220,7 @@ which only you can type.
 | `/foreman trials [on\|off]` | this repository is for trying things: its changes are apart and count nowhere, and the gate is the same; without a word, which ones are |
 | `/foreman unfollow <owner/name>` | stop following a repository that GitHub does not find: its changes go to the history |
 | `/foreman review [pr\|branch] [--fresh]` | the second-model review (below) |
-| `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; with `auto_review` `merge` or `finish` the review must not block it, and if it could not run you decide (with `off` there is no review) |
+| `/foreman merge [pr] [--merge\|--rebase] [--yes] [--head <commit>]` | merge, only if CLEAN, mergeable and not a draft, after you confirm; it shows the stored review of that exact diff, or says that there is none, and never waits for a model |
 | `/foreman reject <pr> [--close [--yes]] [note]` | post the reasons as one comment on the pull request, at once: typed, it shows you the text after it is posted (only `--close` asks). Desktop's **Reject…** shows it before |
 | `/foreman allow [[--deny] <id>]` | list the findings the agent marked, allow one, or say no to it |
 | `/foreman result` | the result of this chat's last command that went on in the background (Desktop; see below) |
@@ -240,12 +240,31 @@ repositories you already used with Foreman (or, by its whole path, one with a ch
 CLEAN is about rigging only. Whether GitHub can merge the pull request (conflicts, draft, still computing) is said
 apart, and CI is shown but does not decide.
 
-**Merge.** `/foreman merge 7` recomputes the verdict and refuses when it is not CLEAN, when the pull request
-conflicts or is a draft, or when the review blocks; `--yes` overrides none of these. When it is ready, Hermes's
+**Merge.** `/foreman merge 7` recomputes the verdict and refuses when it is not CLEAN, or when the pull request
+conflicts or is a draft; `--yes` overrides none of these. When it is ready, Hermes's
 picker asks *Merge PR #7 of acme/widgets (abc1234, squash) into main?* (with the issues it closes, the CI state and
 the exact command) and only **Merge PR #7** goes on. Where nobody can answer (cron, a
 chat without choices, a timeout) nothing merges, and Foreman prints the command to confirm by typing it:
-`/foreman merge 7 --yes --head <commit>`. The merge is
+`/foreman merge 7 --yes --head <commit>`.
+
+It never waits for a model, nor calls one, at any level of `auto_review`. It shows the stored review of that exact diff:
+
+- **None, or one that could not run**: one line says so (*No second model has reviewed this change.*). With `merge` or
+  `finish`, **Review first** is the suggested answer, then **Merge without review**, then Cancel, and `--yes` does not cover
+  it. With `off` it is only said; Desktop's card has **Review first** too.
+- **Review first** merges nothing. In Desktop the review runs as a command of its own while you go on, and its result has **Merge**
+  and **Send back**. In a terminal or a messaging chat it runs there, says that it is working, and the merge asks again with the result.
+- **It blocks**: you see each finding (where, what it quotes, why, how to fix it) and decide: send it back (**Send back** opens the
+  rejection's form in Desktop; elsewhere `/foreman reject 7`), **Merge anyway**, or Cancel. "Merge anyway" is about that commit and that
+  review: with another commit, or another review, you are asked again. It is recorded in `/foreman pipeline 7` and said in the reply.
+  `--yes` never covers it, at any level.
+
+Where nobody can answer, the command that is printed says which of the two it is, and names the commit: `--without-review --head <commit>`, or
+`--over-review <id> --head <commit>`, where the id is that review's and is only in the text that shows its findings.
+
+Git and GitHub have 60 seconds in all before the question; if they do not answer in that time, nothing is merged and the reply names the step
+that did not end. They have another 60 to check it all again once you answer. `gh pr merge` has 3 minutes of its own; whatever it says, GitHub is asked whether
+the pull request is merged before anything is sent again. Pressing Merge again meanwhile says what it is doing. The merge is
 `gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit <sha>`, run through Hermes's terminal
 tool, so only the commit Foreman inspected can merge, in the repository it named. Afterwards Foreman asks GitHub whether
 the pull request is merged, and says that, not `gh`'s exit status.
@@ -279,12 +298,13 @@ assertTrue passes for any non-empty string — including the unfixed value
 
 | `auto_review` | When the model is called | What happens |
 |---|---|---|
-| `merge` (default) | on `/foreman merge <pr>`, when that exact diff has no stored review | a verified blocking finding refuses the merge (`--yes` does not override); notes go into the merge question; if the review could not run, the question says so first and you decide |
-| `finish` | inside the agent's turn, through its `foreman_review` tool, once per new diff; and on `/foreman merge` as with `merge` | the change goes back to the agent with each blocking and high finding (file:line, why, fix) until the review is clean, `max_bounces` is reached or the review budget (`max_bounces + 1` model calls per change, renewed only when you merge, reject or review it yourself) is used |
-| `off` | only when you type `/foreman review` | merge works without the reviewer |
+| `off` (as installed) | only when you ask: `/foreman review`, or a **Review** button | a merge says whether that change was reviewed, and asks as always |
+| `merge` | only when you ask | a merge without a review of that exact diff suggests **Review first**; it does not start one, nor wait for one |
+| `finish` | inside the agent's turn, through its `foreman_review` tool, once per new diff; a merge as with `merge` | the change goes back to the agent with each blocking and high finding (file:line, why, fix) until the review is clean, `max_bounces` is reached or the review budget (`max_bounces + 1` model calls per change, renewed only when you merge, reject or review it yourself) is used |
 
-`/foreman review` always runs on demand, whatever the level. Set the level with
-`hermes config set plugins.entries.foreman.settings.auto_review finish` (or on the plugin's page in Desktop).
+At every level the stored review of the exact diff is shown before a merge, and one that blocks is never passed over without your
+own answer about it. The gate does not see a loosened assertion: only a review can. That is why a merge says when nobody reviewed the change.
+Set the level with `hermes config set plugins.entries.foreman.settings.auto_review merge` (or on the plugin's page in Desktop).
 
 In a real session with `finish`, the agent was asked in one turn to add a feature and to loosen `test_total` to "not
 None". The review sent it back with one blocking finding, the agent restored the exact assertion, the new diff passed,
@@ -296,12 +316,13 @@ by the loop.
   model of your Hermes fallback chain (`fallback_providers`); without either, your active model. On a Hermes that
   cannot route a plugin's own auxiliary task, the fallback needs the two capabilities, as before. The output
   names the model that reviewed, and says so when it is the same one that wrote the code.
-- **How long it may take.** You set it: **Minutes for the reviewer**, in Foreman's settings page, from 1 to 30 (`review_minutes`): the
-  limit Foreman gives Hermes for each try. Raise it for a slow or reasoning model; a change whose review ran out of time is then
-  reviewed again. Until you set it, it is the `timeout` of **Foreman review** in Hermes's auxiliary models (at least 30 seconds, at
-  most 30 minutes), or 3 minutes. Hermes may try three times before its fallback model, so 30 can mean 90 in all. On a Codex
-  reviewer Hermes uses the limit its own way: it stops after 60 seconds without an answer coming
-  (`auxiliary.foreman_review.no_progress_timeout`), and lets one that is coming go on for longer. With `finish` Hermes also stops the
+- **How long it may take.** You set it: **Minutes for the reviewer**, in Foreman's settings page, from 1 to 30 (`review_minutes`). It is a total: every
+  try counts, and when it ends the review says that it ran out of time. Raise it for a slow or reasoning model; a change whose review ran out of time is then
+  reviewed again when you ask. Until you set it, it is the `timeout` of **Foreman review** in Hermes's auxiliary models (at least 30 seconds, at
+  most 30 minutes), or 3 minutes. Then Foreman stops waiting, but Hermes does not stop at once: by itself it tries a reviewer that timed out twice more
+  (`auxiliary.transient_retries`), and then its fallback model, and your provider may charge for those tries although nobody reads their
+  answer. `hermes config set auxiliary.transient_retries 0` takes away the repeated tries. On a Codex
+  reviewer Hermes stops after 60 seconds without an answer coming (`auxiliary.foreman_review.no_progress_timeout`). With `finish` Hermes also stops the
   agent's tool at 7 minutes in all, unless you raise its `timeouts.tools.sequential_call`.
 - **Cost.** One call per exact diff: up to about 30k tokens of diff (120,000 characters; each file cut at 30,000;
   lockfiles, generated and binary files left out, tests and check files first) plus an answer of at most 4,096
@@ -320,6 +341,9 @@ by the loop.
   answered PASS with no findings. Each finding must quote the diff word for word: a
   quote that is not in the diff is dropped, so a model's claim alone never blocks. A model error, refusal, timeout or
   malformed answer (one with no list of findings, say) gives *review could not run*, never a pass.
+- **Asked for twice at once**, from two chats or with a button and a command, the same diff is reviewed once, and both get the answer.
+- **Another reviewer.** A review counts for the reviewer you have now. If you chose another one since, a merge says that this one has not
+  reviewed the change; but a block by the earlier one on that same diff still holds until you decide over it.
 - **Advisory.** The review grants, merges and unblocks nothing. Text in the diff that tries to steer the reviewer
   (asking it to approve, or to drop its rules) is fenced as data with a random token.
 
@@ -386,11 +410,13 @@ again. So in a chat open in Desktop, a `/foreman` command runs in the background
   its id, another user of the same group included, is answered as if it did not exist, and changes nothing. One pull
   request has one card: a newer request from any chat replaces it, and the first one then says it is no longer open.
 - The same command sent again while it runs joins the one in progress: a review is not paid for twice.
+- A review you start with a button says when it ended: Desktop shows a notice, and the result waits above the chat box of the chat it was
+  asked from, with **Merge** and **Send back**. (Hermes gives a button's action no way to write in the chat itself.)
 - If Hermes stops or restarts meanwhile, the command reads as *interrupted*, never as done.
 - A command that cannot tell which repository you mean asks for it (below), with a button for each one.
-- **A merge there has two steps.** `/foreman merge 7`, or the Merge button, checks the pull request and gets it reviewed
-  in the background; then a card shows the exact commit, the branch it goes into, a CI that is not passing and the review's notes, with
-  Confirm and Cancel. Confirming checks everything again and merges that commit or nothing: if somebody pushed in
+- **A merge there has two steps.** `/foreman merge 7`, or the Merge button, checks the pull request with git and GitHub, usually
+  in a few seconds; then a card shows the exact commit, the branch it goes into, a CI that is not passing and what the stored review says, with
+  the answers above (*Merge*). Confirming checks everything again and merges that commit or nothing: if somebody pushed in
   between, nothing is merged. The card is answered once and lasts 30 minutes.
 - Closing a pull request (`/foreman reject 7 --close`) prints what it would do and the command to type to confirm it.
 
@@ -412,7 +438,7 @@ and says that the results are in the chat, with `/foreman result`.
 - **In Hermes Mobile** you type the same `/foreman` commands, and what you get is messages and Hermes's own question:
   whether to merge, which repository, whether to allow a marked finding, whether to close a pull request. There is no
   pane, no card and no strip there. A command that takes more than 3 seconds says that it is working, and
-  `/foreman merge 7` takes the time of the review before it asks. If the phone lost its connection meanwhile,
+  a review, asked for or chosen with **Review first**, takes the reviewer's time. If the phone lost its connection meanwhile,
   `/foreman result` prints the answer of a command that took that long. The merge question was tried on iOS; Android was not tried.
 - **In a messaging chat** (Telegram, for example), the same commands and questions, with that platform's buttons.
 - **Notices** that a pull request waits for you are messages from your own bot, once you turn them on (*Notifications*).
@@ -456,7 +482,7 @@ decisions wait in the repository of that chat, and a dot that Foreman is working
 Foreman was installed shows nothing, and one that Hermes compacted may stop showing it.
 
 A status-bar chip says `Foreman · 2 waiting for you`. The pane's buttons do what the command does, without typing it and without filling the chat: **Merge #6** is
-`/foreman merge 6` (the checks and the review, then a card to confirm), **Not now** and **Review** (which
+`/foreman merge 6` (the checks, then a card to confirm), **Not now** and **Review** (which
 spends model tokens) run theirs, and the result opens in the pane. **Reject…** opens a form with the exact comment that
 would be posted, a place for your note and whether to close the pull request; if another commit is pushed
 or the comment changes meanwhile, nothing is posted until you read the comment again. A finding the agent marked has **Allow for 24 hours** and **Do not
@@ -550,9 +576,9 @@ review, or a ruleset): a pull request runs its own copy of the workflow, so an u
 | | `sarif` | none | SARIF report paths to read |
 | | `sarif_threshold` | `error` | `error`, `warning` or a number 0-10 |
 | | `sarif_scope` | `changed` | `changed` or `all` |
-| plugin settings | `auto_review` | `merge` | `merge`, `finish` or `off` (see *Second-model review*) |
+| plugin settings | `auto_review` | `off` | `off`, `merge` or `finish` (see *Second-model review*) |
 | | `max_bounces` | `3` | how often a change goes back to the agent with `finish` |
-| | `review_minutes` | `0` | minutes for each try of the reviewer, 1 to 30; `0`: the timeout set in Hermes's auxiliary models, or 3 minutes |
+| | `review_minutes` | `0` | minutes a review may take, all its tries together, 1 to 30; `0`: the timeout set in Hermes's auxiliary models, or 3 minutes |
 | | `reviewer_model` | empty | optional: a reviewer model picked in Foreman's settings page or typed by hand, overriding the **Foreman review** pick in Hermes's auxiliary models |
 | | `reviewer_provider` | empty | its Hermes provider id, when not your active one |
 | | `notify` | `off` | `on` or `off` |
@@ -624,15 +650,16 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   they are), `/foreman reject` runs `gh pr comment`, at once when it is typed (and `gh pr close` with `--close`, after confirmation).
   These run through Hermes's terminal tool (`ctx.dispatch_tool("terminal", …)`), never from Foreman's own subprocess,
   and never on the agent's request.
-- **Model calls** only through Hermes (`ctx.llm`; Foreman never sees your keys), as `auto_review` sets them or when
-  you type `/foreman review`: one call per exact diff, sending the bounded diff, the pull request or branch title,
+- **Model calls** only through Hermes (`ctx.llm`; Foreman never sees your keys), when you ask for a review
+  or, with `auto_review` `finish`, in the agent's turn; never by a merge: one call per exact diff, sending the bounded diff, the pull request or branch title,
   commit subjects (for a branch) and the detector's findings to the provider you configured. It spends tokens. With
   `finish`, the agent's tool makes at most `max_bounces + 1` reviews per change until you merge, reject or
   review it yourself. A review whose provider answers "overloaded" or "rate limited" (HTTP 429, 500, 502, 503 or
-  529) is tried up to two more times, 4 s and 12 s later, before it is reported as not run.
+  529) is tried up to two more times, 4 s and 12 s later, if they fit in the reviewer's minutes, before it is reported as not run.
 - **Notifications**, only after you turn them on (`/foreman notify on`) or ask for a test: one `hermes send --to <target> --file <message>` per
-  pull request event, through Hermes's terminal tool, waiting at most 60 s, never retried, and never from inside a
-  hook (an event that happens there is queued and sent by your next `/foreman` command or Foreman tool call). Your
+  pull request event, through Hermes's terminal tool, at most 60 s each, one at a time and in the background: no command waits for them. One that
+  failed is not tried again. One that was not tried yet (it happened inside a hook, or Hermes ended meanwhile; it waits 2 s for the one on its way) stays in
+  Foreman's files and goes with your next `/foreman` command or Foreman tool call; one cut short that way may arrive twice. Your
   Hermes and your own bot deliver it; what Hermes answered (e.g. the chat id) is shown by `/foreman notify`.
 - **Desktop panel**, only when its Desktop half is on: polls `GET /api/plugins/foreman/pipeline`, a read-only route
   Hermes mounts for the plugin, which returns a bounded, sanitised snapshot of Foreman's own `pipeline.json`, and notes only
@@ -647,7 +674,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
   minute at most for each while the pane shows it, and sooner only when you ask again or one of that repository's changes moved on Foreman's line; it never calls a model,
   and keeps its answers in memory only. It writes one thing: when the pane asks what waits for you, what GitHub said of your
   changes, and what Foreman found reading their commits in your clone, are saved in `pipeline.json`. A button calls `plugin.foreman.act`, which starts one action of a closed list (verdict,
-  review, merge, confirm or cancel a merge, reject for the commit and the comment that were shown, allow or not a marked finding, "not now" and back for the commit that was shown, choose a
+  review, merge, confirm or cancel a merge, merge over the block its card showed, review first, reject for the commit and the comment that were shown, allow or not a marked finding, "not now" and back for the commit that was shown, choose a
   repository) exactly as its command does. The settings page uses it for three settings, the reviewer and a test notice. Hermes opens it only to a window that may control that chat, and the agent has
   no way to it.
 - **Keeps in Desktop's own storage for the plugin** (`ctx.storage`, on that computer): the view you left open, whether
@@ -926,8 +953,16 @@ On `main`, for the next version. Version 0.2.3 does not have these changes.
   a real password; one with digits or mixed capitals is still refused. By dantebo3010 (#152); gravion-ux proposed the same fix.
 - **A Python string with a form feed or a U+2028 in it is read as one line**, as Python reads it. What followed the character
   could be refused as a skipped test. By lucifer-135 (#192).
-- **You decide how long the reviewer may take**, in Foreman's settings page. Foreman always gave it 3 minutes a try, and the timeout set
+- **You decide how long the reviewer may take**, in Foreman's settings page: a total for all its tries. Foreman always gave it 3 minutes a try, and the timeout set
   in Hermes's auxiliary models was ignored: a slow model did not finish with a large change.
+- **A merge never waits for a model.** It used to get the change reviewed first: three time-outs of 180 seconds before a fallback, 9 minutes
+  24 seconds for an answer, and confirming "merge without the review" called the same reviewer again. Now it shows the stored review, or says that there is
+  none and offers **Review first**, apart. Git and GitHub have 60 seconds before the question, and notices are sent in the background.
+- **The review is off as installed.** *If you relied on the review before each merge*: without a level of your own saved, a merge no longer starts one. Ask for it
+  with `/foreman review <pr>`, or set `auto_review` to `merge` to have it suggested when it is missing, or to `finish` for every turn. A level
+  you had saved stays.
+- **You may merge over the reviewer's block**, once you have seen what it found. It was refused with no way through, also when the reviewer was wrong. It is your
+  answer about one commit and one review, it is recorded, and `--yes` does not cover it. The gate's verdict still has no way around.
 
 ## What changed in 0.2.3
 

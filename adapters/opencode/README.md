@@ -160,10 +160,10 @@ terminal, a plugin the agent plants):
   pick. Seen: `use` with two repositories, picked and pinned; the same dialog stayed open in a TUI started with
   `--auto`.
 - **Merge and reject**: `/foreman merge <pr>` and `/foreman reject <pr> [--close] [note]`, as on pi (see
-  `../README.md`): the review first, then your confirmation in the select dialog, then exactly `gh pr merge <pr>
+  `../README.md`): your confirmation in the select dialog, with what the stored review found or **Review first** when there is none, then exactly `gh pr merge <pr>
   --repo <host/owner/name> --squash --delete-branch --match-head-commit <the commit inspected>`. Seen on the demo repository: `/foreman reject
   3 --close` asked "Post the comment and close PR #3?" with its three options, and Escape posted nothing; `/foreman
-  merge 3` refused a BLOCKED pull request before any review; `/foreman merge 21`, on a throwaway pull request,
+  merge 3` refused a BLOCKED pull request before any review; `/foreman merge 21`, on a throwaway pull request, when a merge still made the review itself,
   started the review (an OpenCode session of its own; about a minute with only the "Foreman is working" notice),
   asked "Merge PR #21 of PedValme/foreman-demo (8ef72a5, squash) into main?" in the select dialog and, on Merge,
   merged it by squash and showed the review's verdict and who reviewed. `/foreman reject 3 <note>` posted the
