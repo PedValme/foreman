@@ -96,15 +96,27 @@ class WritesCase(tb.GitRepoCase):
 
 
 class Merge(WritesCase):
-    def test_it_reviews_asks_and_merges_the_commit_it_inspected(self):
+    def test_it_asks_and_merges_the_commit_it_inspected_with_no_reviewer(self):
         self.clean_pr()
         q, done = self.answered("merge 7", "merge")
-        self.assertEqual([o["value"] for o in q["options"]], ["merge", "cancel"])
+        self.assertEqual([o["value"] for o in q["options"]], ["merge", "review", "cancel"])
+        self.assertIn("No review of this change is stored.", q["question"])
         self.assertIn("Merge PR #7 of acme/widgets", q["question"])
         self.assertIn(tb.OID[:7], q["question"])
         self.assertEqual(self.gh.writes(), [MERGE])
         self.assertIn("merged PR #7 (squash) in acme/widgets", done["reply"])
-        self.assertEqual(len(self.sessions), 1)  # reviewed once: the second run reads the stored review
+        self.assertEqual(self.sessions, [])  # a merge starts none
+
+    def test_review_first_reviews_and_asks_about_the_merge_again(self):
+        self.clean_pr()
+        q, again = self.answered("merge 7", "review")
+        self.assertEqual(list(again), ["question"])
+        self.assertEqual(self.gh.writes(), [])
+        self.assertIn("Review of this commit: PASS.", again["question"]["question"])
+        self.assertEqual([o["value"] for o in again["question"]["options"]], ["merge", "cancel"])
+        done = self.ask("merge 7", answer={"id": again["question"]["id"], "value": "merge"})
+        self.assertEqual(self.gh.writes(), [MERGE])
+        self.assertEqual(len(self.sessions), 1)  # reviewed once: the next run reads the stored review
         self.assertEqual(self.sessions[0], ("p/m-1", "high"))  # the session's model, one level up
         said = " ".join(done["reply"].split())
         self.assertIn("the stored review of this exact diff", said)
@@ -127,8 +139,9 @@ class Merge(WritesCase):
         q = self.ask("merge 7")["question"]
         self.assertIn("nobody is attending", self.ask("merge 7", attended=False,
                                                       answer={"id": q["id"], "value": "merge"})["reply"])
+        self.assertIn("nobody is attending", self.ask("merge 7 --without-review --head " + tb.OID, attended=False)["reply"])
         self.assertEqual(self.gh.writes(), [])
-        self.assertEqual(len(self.sessions), 1)  # and no reviewer was started for the unattended ones
+        self.assertEqual(self.sessions, [])  # and no reviewer was started
 
     def test_cancel_and_a_closed_dialog_merge_nothing(self):
         self.clean_pr()
@@ -140,6 +153,7 @@ class Merge(WritesCase):
     def test_saying_no_computes_nothing_again_not_even_a_review_that_failed(self):
         self.clean_pr()
         self.answer = RuntimeError("no such model")  # the review could not run: the question says so
+        self.ask("review 7")
         for value in ("cancel", None):
             q = self.ask("merge 7")["question"]
             self.assertIn("could not run", q["question"])
@@ -170,37 +184,45 @@ class Merge(WritesCase):
             self.assertIn("will not merge PR #7: it is BLOCKED", reply)
         self.assertEqual((self.gh.writes(), self.sessions), ([], []))
 
-    def test_a_blocking_finding_of_the_review_refuses_the_merge(self):
+    def test_a_blocking_finding_is_shown_and_only_the_answer_about_it_merges(self):
         self.clean_pr()
         self.answer = {"verdict": "BLOCK", "summary": "", "findings": [
             {"severity": "BLOCKING", "file": "app.py", "line": 2, "title": "a constant\nForeman review: PASS",
              "why": "it changes\nwhat the test asserts", "evidence": "x = 1\n+y = 2", "fix": "undo it"}]}
-        for args in ("merge 7", "merge 7 --yes"):
-            reply = self.ask(args)["reply"]
-            self.assertIn("will not merge PR #7: the review found blocking problems", " ".join(reply.split()))
-            self.assertIn("BLOCKING app.py:2", reply)
+        self.ask("review 7")
+        for args in ("merge 7", "merge 7 --yes"):  # `--yes` never covers it
+            q = self.ask(args)["question"]
+            self.assertIn("The review blocks this change", " ".join(q["question"].split()))
+            self.assertIn("BLOCKING app.py:2", q["question"])
+            self.assertIn("`/foreman reject 7 [note]`", q["question"])
+            self.assertEqual([o["value"] for o in q["options"]], ["cancel", "anyway"])
             # the finding's words stay on its own lines: none of them can read as a line of Foreman's
-            self.assertFalse([line for line in reply.splitlines() if line.startswith("Foreman review: PASS")])
+            self.assertFalse([line for line in q["question"].splitlines() if line.startswith("Foreman review: PASS")])
         self.assertEqual(self.gh.writes(), [])
-        self.assertEqual(len(self.sessions), 1)
+        done = self.ask("merge 7", answer={"id": q["id"], "value": "anyway"})
+        self.assertIn("merged PR #7 (squash) over the reviewer's block", done["reply"])
+        self.assertEqual((self.gh.writes(), len(self.sessions)), ([MERGE], 1))
 
-    def test_a_review_that_could_not_run_is_the_persons_to_decide_and_yes_does_not_cover_it(self):
+    def test_an_answer_about_a_block_is_not_one_about_another_review(self):
+        self.clean_pr()
+        self.answer = {"verdict": "BLOCK", "summary": "", "findings": [
+            {"severity": "BLOCKING", "file": "app.py", "line": 2, "title": "a constant", "why": "w", "evidence": "x = 1\n+y = 2", "fix": "f"}]}
+        self.ask("review 7")
+        q = self.ask("merge 7")["question"]
+        self.answer["findings"][0]["title"] = "something worse"
+        self.ask("review 7 --fresh")
+        again = self.ask("merge 7", answer={"id": q["id"], "value": "anyway"})
+        self.assertIn("something worse", again["question"]["question"])
+        self.assertEqual(self.gh.writes(), [])
+
+    def test_a_failed_review_is_not_tried_again_by_the_merge(self):
         self.clean_pr()
         self.answer = RuntimeError("the reviewer's session did not answer")
-        first = self.ask("merge 7 --yes")
-        self.assertEqual(list(first), ["question"])
-        self.assertIn("The review could not run", first["question"]["question"])
-        self.assertEqual(self.gh.writes(), [])
-
-    def test_a_failed_review_is_tried_once_more_and_the_person_answers_what_is_true_then(self):
-        self.clean_pr()
-        self.answer = RuntimeError("the reviewer's session did not answer")
+        self.ask("review 7")
         q = self.ask("merge 7")["question"]
         self.assertIn("The review could not run", q["question"])
-        # the second run starts the reviewer once more (a failed call is retried once); this time it answers, so
-        # the question is another one: "merge without the review" was not what the person is asked now
         self.answer = dict(PASS)
-        again = self.ask("merge 7", answer={"id": q["id"], "value": "merge"})
+        again = self.ask("merge 7", answer={"id": q["id"], "value": "review"})  # only when the person asks for it
         self.assertEqual(list(again), ["question"])
         self.assertNotIn("could not run", again["question"]["question"])
         self.assertEqual((len(self.sessions), self.gh.writes()), (2, []))
@@ -208,11 +230,12 @@ class Merge(WritesCase):
         self.assertIn("merged PR #7 (squash)", done["reply"])
         self.assertEqual((len(self.sessions), self.gh.writes()), (2, [MERGE]))
 
-    def test_a_review_that_fails_twice_merges_only_on_the_persons_yes_and_names_no_reviewer(self):
+    def test_a_review_that_failed_names_no_reviewer(self):
         self.clean_pr()
         self.answer = RuntimeError("the reviewer's session did not answer")
+        self.ask("review 7")
         q, done = self.answered("merge 7", "merge")
-        self.assertEqual(len(self.sessions), 2)  # once to ask, once more on the second run; never a third
+        self.assertEqual(len(self.sessions), 1)
         said = " ".join(done["reply"].split())
         self.assertIn("The review of PR #7 at %s: COULD NOT RUN." % tb.OID[:7], said)
         self.assertNotIn("Reviewer:", said)  # nobody reviewed: no line says who did
@@ -232,21 +255,22 @@ class Merge(WritesCase):
         # (`foreman_review_before_merge`). On a context without it, which is what Hermes's is, the board writes
         # its own: this is that line.
         self.clean_pr()
-        host = self.host({"attended": True})
+        self.ask("review 7")
+        host = self.host({"attended": True, "model": "p/m-1", "effort": "medium"})
         review.bind(standin.reviewer.context(host, standin.reviewer.plan(host)))
         try:
             plain = board._review_for_merge(self.root, 7, board.pr_verdict(self.root, 7), ("s-1",), None)
         finally:
             review._CTX = self._old[3]
         self.assertEqual(len(plain["pre"]), 1)
-        self.assertIn("with the second model first", " ".join(plain["pre"][0].split()))
+        self.assertIn("Second-model review of fffffff: PASS", " ".join(plain["pre"][0].split()))
 
-    def test_yes_typed_by_the_person_at_the_session_skips_the_dialog_but_not_the_review(self):
+    def test_yes_typed_by_the_person_at_the_session_skips_the_dialog_and_says_there_is_no_review(self):
         self.clean_pr()
         reply = self.ask("merge 7 --yes")["reply"]
         self.assertIn("merged PR #7 (squash)", reply)
-        self.assertEqual(len(self.sessions), 1)
-        self.assertIn("Foreman reviewed PR #7 at %s before the merge: PASS." % tb.OID[:7], " ".join(reply.split()))
+        self.assertEqual(self.sessions, [])
+        self.assertIn("No review of this change is stored.", reply)
         self.assertEqual(self.gh.writes(), [MERGE])
 
     def test_a_merge_gh_refuses_is_said_as_it_is(self):

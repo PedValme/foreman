@@ -410,7 +410,7 @@ def bound(host: core.Host, p: Plan, level: str = ""):
 
 def when(host: core.Host) -> str:
     """One line: when the review runs in this harness."""
-    usual = "when you ask" + (" and before a merge" if "merge" in host.board else "")
+    usual = "when you ask" + (" (a merge never waits for it)" if "merge" in host.board else "")
     if not host.turn_review:
         return "It reviews %s." % usual
     if each_turn(host):

@@ -88,6 +88,9 @@ if (scenario === "reads") {
   out.dismissed = await type("merge 7")
   pick = (options) => options.find((o) => o.value === "cancel")?.value
   out.cancelled = await type("merge 7")
+  const answers = ["review", "cancel"] // the review runs, and the merge asks again with it
+  pick = (options) => options.find((o) => o.value === answers[0])?.value && answers.shift()
+  out.reviewed = await type("merge 7")
   pick = (options) => options.find((o) => o.value === "merge")?.value
   out.merged = await type("merge 7")
 } else if (scenario === "reject") {

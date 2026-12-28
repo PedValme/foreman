@@ -18,8 +18,9 @@ board the part of that context it uses, for the length of one command:
   those three. In Hermes that tool sits behind Hermes's approval; here what stands in its place is that ``merge``
   and ``reject`` run only for a command the person typed with someone attending (docs/rules.md, rule 24), and that a
   merge is confirmed in the harness's dialog. The agent's own ``gh pr merge`` stays refused by the gate.
-- **The review before a merge** is the board's own step (rule 16), with this harness's reviewer: a fresh session
-  that did not write the code (``reviewer.py``). The board's two sentences about "the second model" are Hermes's;
+- **A merge starts no reviewer** (rule 16): it shows the stored review of that exact diff, or says that there is none, and
+  its dialog offers "Review first". Only that answer starts this harness's reviewer, a fresh session that did not write the
+  code (``reviewer.py``); then the merge asks again. The board's two sentences about "the second model" are Hermes's;
   here they say who really reviewed, in the words every review in this harness uses (rule 25).
 
 Everything the board prints is its own text, put into the harness's words by ``core.reword``.
@@ -48,7 +49,7 @@ DOCS = {
     "prs": "open pull requests: head, CI, the issues each one closes",
     "issues": "open issues and the pull request that closes each",
     "use": "[path|n]  pin the repository for this session",
-    "merge": "[pr] [--merge|--rebase] [--repo r]  if CLEAN and ready: the review first, then you confirm",
+    "merge": "[pr] [--merge|--rebase] [--repo r]  if CLEAN and ready, once you confirm; it shows the stored review",
     "reject": "<pr> [--close] [--repo r] [note]  post the reasons on the pull request",
 }
 # What Foreman's own gh may be started for: the board's three writes, and nothing else it might be handed.
@@ -81,18 +82,16 @@ class _Context:
         self.foreman_host_label = host.label  # the board signs what it posts with it (``board.host_label``)
 
     def foreman_review_before_merge(self, number: int, head: str, record: dict) -> list:
-        """The board's lines about the review before a merge (``board._review_for_merge`` asks for them): what
+        """The board's lines about the stored review a merge shows (``board._review_for_merge`` asks for them): what
         was reviewed and, when a reviewer's session answered for this diff, who reviewed, in the words every
         review in this harness uses (rule 25). Always a list: the board's own lines name "the second model" and
         how Hermes routed it, which is never true here."""
         verdict = record.get("verdict")
         if record.get("error"):  # it could not run, or there was nothing to review: nobody reviewed
             first = "The review of PR #%d at %s: %s." % (number, head, verdict)
-        elif record.get("cached"):
+        else:
             first = ("Review of PR #%d at %s: %s (the stored review of this exact diff, %s; the reviewer was not "
                      "started again)." % (number, head, verdict, record.get("time") or "earlier"))
-        else:
-            first = "Foreman reviewed PR #%d at %s before the merge: %s." % (number, head, verdict)
         said = reviewer.who(self.host, self.plan, record) if self.plan is not None \
             and isinstance(record.get("model"), dict) and not record.get("error") else []
         return [board.wrap(first)] + said
@@ -118,7 +117,8 @@ class _Context:
         values = [o["value"] for o in options]
         asked = question_id(str(question), values)
         if self.answer.get("id") == asked:
-            picked = self.answer.get("value")
+            # Once: after "Review first" the same command may ask the same words again, and that is another question.
+            picked, self.answer = self.answer.get("value"), {}
             if isinstance(picked, str) and picked in values:
                 return picked
             return _DISMISSED if _DISMISSED in values else None  # the dialog was closed without a choice
@@ -162,8 +162,8 @@ def _bound(host: core.Host, ctx: _Context):
         board.bind(ctx)
         gate.bind(ctx)
         if host.fresh_session is not None:
-            # The review reads its reviewer from its context: the one `/foreman review` uses here, so a pull
-            # request reviewed with it is not sent to a model again at merge time.
+            # The review reads its reviewer from its context: the one `/foreman review` uses here, so the review of a
+            # pull request made with it is the one its merge shows.
             ctx.plan = reviewer.plan(host)
             review.bind(reviewer.context(host, ctx.plan))
         yield

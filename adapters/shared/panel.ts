@@ -534,7 +534,8 @@ export function createPanel(host: Host) {
       lines: [line(`${c.slug} · ${c.branch}${c.base === null ? "" : ` → ${c.base}`}`, "dim"), ...stations(c.line?.stages, c.line?.stale === true), ...news()],
       blocks,
       actions: [
-        ...(isFree && c.number !== null && c.waits.length === 0 ? [mergeAction(c.number, c.path)] : []),
+        // a review that blocks does not take the merge away: its question shows what was found
+        ...(isFree && c.number !== null && c.waits.every((w) => w.kind === "review") ? [mergeAction(c.number, c.path)] : []),
         ...(isFree ? [{ key: "v", label: "review", run: go_(() => run(`Review ${target}`, `review ${target}${on(c.path)}`)) }] : []),
         ...(isFree && c.number !== null ? [rejectAction(c.number, c.path)] : []),
         back,
@@ -589,7 +590,7 @@ export function createPanel(host: Host) {
           if (text?.trim()) await setReviewer(text.trim())
         }) },
         { key: "t", label: "review every turn", run: go_(() => setReviewer("every-turn on")) },
-        { key: "f", label: "only when I ask or merge", run: go_(() => setReviewer("every-turn off")) },
+        { key: "f", label: "only when I ask", run: go_(() => setReviewer("every-turn off")) },
         { key: "d", label: "the default", run: go_(() => setReviewer("default")) },
         { key: "n", label: "notices on this computer, on or off", run: go_(() => setReviewer("switch", "notify")) },
       ] : []), back],

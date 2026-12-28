@@ -474,7 +474,7 @@ export const register: Register = (hook, options) => {
               <Button
                 key={`pick-${i}`}
                 label={o.label}
-                variant={o.value === 'cancel' ? 'secondary' : 'primary'}
+                variant={o.value === 'cancel' || o.value === 'anyway' ? 'secondary' : 'primary'}
                 onPress={() => run($, o.label, at.args, { id: at.question.id, value: o.value })}
               />
             ))}
@@ -495,7 +495,7 @@ export const register: Register = (hook, options) => {
         </Box>,
         <Box gap={2} flexWrap="wrap">
           <Button key="turn-on" label="review every turn" onPress={() => setReviewer($, 'every-turn on')} />
-          <Button key="turn-off" label="only when I ask or merge" onPress={() => setReviewer($, 'every-turn off')} />
+          <Button key="turn-off" label="only when I ask" onPress={() => setReviewer($, 'every-turn off')} />
           <Button key="default" label="default reviewer" onPress={() => setReviewer($, 'default')} />
         </Box>,
       )
@@ -595,7 +595,7 @@ export const register: Register = (hook, options) => {
         c.waits.length === 0 ? null : section('BEFORE IT CAN MERGE'),
         ...c.waits.map(w => <Text>{w.text}</Text>),
         <Box gap={2} marginTop={1} flexWrap="wrap">
-          {!isBusy && c.number !== null && c.waits.length === 0 && (
+          {!isBusy && c.number !== null && c.waits.every(w => w.kind === 'review') && (
             <Button
               key="merge"
               label="merge"

@@ -231,10 +231,14 @@ class Writes(TuiCase):
         for name in ("dismissed", "cancelled"):
             self.assertEqual(kinds(out[name]), ["select", "alert"], name)
             self.assertIn("PR #7 was not merged", alerts(out[name])[0])
+        first, then = [s for s in out["reviewed"] if s[0] == "select"]
+        self.assertIn("No review of this change is stored.", first[1])
+        self.assertEqual([o["value"] for o in first[2]], ["merge", "review", "cancel"])
+        self.assertIn("Review of this commit: PASS.", then[1])
         select = out["merged"][0]
         self.assertEqual(select[0], "select")
         self.assertIn("Merge PR #7 of acme/widgets", select[1])
-        self.assertEqual([o["value"] for o in select[2]], ["merge", "cancel"])
+        self.assertEqual([o["value"] for o in select[2]], ["merge", "cancel"])  # reviewed: nothing to suggest
         self.assertIn("merged PR #7 (squash) in acme/widgets", alerts(out["merged"])[0])
         self.assertEqual(self.writes(), [MERGE])                    # exactly one gh write, pinned to the commit
         reviews = [c for c in self.calls() if c[0] == "review"]

@@ -84,7 +84,7 @@ class SharedPanel(tui.Writes):
         self.assertIn(["▸ Other pull requests here 1"], [b["lines"] for b in out["home"]["blocks"]])
         self.assertEqual(out["change"]["title"], "#7 Change things")
         self.assertIn("m", out["change"]["keys"])
-        self.assertEqual([d[1] for d in out["cancelled"]["dialogs"]], [["cancel", "merge"]])  # it starts on doing nothing
+        self.assertEqual([d[1] for d in out["cancelled"]["dialogs"]], [["cancel", "merge", "review"]])  # it starts on doing nothing
         self.assertIn("Merge PR #7 of acme/widgets", out["cancelled"]["dialogs"][0][0])
         self.assertNotIn("was not merged", "".join(out["read"]))      # read: it leaves the panel
         self.assertIn("Merge #7", "".join(out["running"]["lines"]))   # in view from its start

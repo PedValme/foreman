@@ -97,7 +97,7 @@ class TheChoice(TurnsCase):
             self.assertFalse(reviewer.each_turn(self.host), value)
 
     def test_a_harness_where_merge_exists_says_so(self):
-        self.assertIn("It reviews when you ask and before a merge.",
+        self.assertIn("It reviews when you ask (a merge never waits for it).",
                       neutral.answer(pi.host({}), {"event": "command", "args": "reviewer", "cwd": self.root})["reply"])
 
     def test_the_agent_cannot_switch_it_through_a_nested_harness(self):
