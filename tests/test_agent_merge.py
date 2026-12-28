@@ -720,8 +720,8 @@ class TooLarge(AgentMergeCase):
         self.git("checkout", "-q", "main")
         self.write("report.sarif", report)
         self.write(".foreman.json", json.dumps(dict(ON, sarif="report.sarif", note="n" * 30000)))
-        for n in range(300):
-            self.write("lib/%s/%d.py" % ("long-name" * 20, n), "")
+        for n in range(900):  # many, not long: Windows takes no path over 260 characters
+            self.write("lib/%s/%d.py" % ("long-name" * 6, n), "")
         self.commit("the base grows")
         self.hub.base = self.hub.default = self.sha()
         self.git("checkout", "-q", "feature")
