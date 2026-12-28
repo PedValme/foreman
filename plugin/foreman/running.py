@@ -16,9 +16,13 @@ ran twice while the person saw nothing, and then an error, although both runs ha
 A question (``ctx.ask_choice``) cannot be answered inside a Desktop command, so none is asked there (``may_ask``) and
 the command says what to type instead. Terminals and messaging chats have no such deadline: a command there runs as
 it always did, in the call itself.
+
+A record, a question and a merge's card belong to the chat, the user and the profile that asked (``owner``): anyone else
+reads and answers them as if they did not exist (``mine``).
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -28,9 +32,9 @@ import tempfile
 import threading
 import time
 import uuid
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
-from . import detector, grants
+from . import detector, gate, grants
 
 logger = logging.getLogger(__name__)
 
@@ -98,9 +102,51 @@ CARD_ID = "<card>"  # in a card's text, the place of the id it gets here (``_wor
 _cards: dict = {}  # id -> MergeCard, in memory only, like the questions
 
 
-def keep_card(card: MergeCard) -> None:
-    """Hold ``card``; an older one of the same pull request is closed: one pull request, one decision."""
-    same = (card.held["root"], card.held["number"])
+# ─── Whose it is ─────────────────────────────────────────────────────────────
+
+# Who runs the command: the user Hermes names, whether the chat is one of this machine's own (a terminal, Desktop) and
+# not a messaging one, and whether the interface calls. There Hermes authorized the window for that chat and names no
+# user: the chat is the proof, and only for a local one, whose owner is who Hermes let in.
+_CALLER: contextvars.ContextVar = contextvars.ContextVar("foreman_caller", default=("", True, False))
+
+
+@contextlib.contextmanager
+def called_by(user: Any = None, local: bool = True, window: bool = False) -> Iterator[None]:
+    token = _CALLER.set((str(user) if user else "", local, window))
+    try:
+        yield
+    finally:
+        _CALLER.reset(token)
+
+
+def owner(sessions: Iterable) -> dict:
+    """Who a command's record, question and card belong to: the chat, its user and the profile."""
+    user, local, _window = _CALLER.get()
+    return {"sessions": list(sessions), "home": gate.hermes_home() or "", "user": user, "local": local}
+
+
+def caller(keys: Iterable) -> dict:
+    """The one who asks now, for ``mine``."""
+    return dict(owner(keys), window=_CALLER.get()[2])
+
+
+def mine(owned: dict, who: dict) -> bool:
+    """Whether ``who`` may see and answer what belongs to ``owned``. A record that names no profile is an older
+    Foreman's: it has its chat only. No chat on either side: nobody's."""
+    sessions = owned.get("sessions")
+    if not isinstance(sessions, list) or not any(k and k in sessions for k in who["sessions"]):
+        return False
+    if "home" not in owned:
+        return True
+    if owned["home"] != who["home"] or owned.get("local") is not who["local"]:
+        return False
+    return who["window"] or owned.get("user") == who["user"] or (who["local"] and not owned.get("user"))
+
+
+def keep_card(card: MergeCard, sessions: list) -> None:
+    """Hold ``card``; an older one of the same pull request is closed, whatever chat asked for it: one pull request, one
+    decision."""
+    same, card.owner = (card.held["root"], card.held["number"]), owner(sessions)
     with _lock:
         old = [i for i, c in _cards.items() if (c.held["root"], c.held["number"]) == same
                or time.time() - c.asked > CHOICE_SECONDS]
@@ -121,59 +167,72 @@ def close_cards(root: str, number: int) -> None:
         close_card(i)
 
 
-def card(card_id: str) -> Optional[MergeCard]:
-    """The open card ``card_id`` names, left open."""
+def card(card_id: str, keys: tuple) -> Optional[MergeCard]:
+    """The open card ``card_id`` names, left open; None too when it is not the caller's."""
+    who = caller(keys)
     with _lock:
         found = _cards.get(card_id)
-    return found if found is not None and time.time() - found.asked < CHOICE_SECONDS else None
+        return found if found is not None and mine(found.owner, who) and _open(found) else None
 
 
-def take_card(card_id: str) -> Optional[MergeCard]:
-    """The card ``card_id`` names, for one caller only; None when it was answered, replaced, or is too old."""
+def take_card(card_id: str, keys: tuple) -> Optional[MergeCard]:
+    """The card ``card_id`` names, for one caller only; None when it was answered, replaced, or is too old, or is not
+    the caller's: then it stays open for whom it belongs to."""
+    who = caller(keys)
     with _lock:
-        found = _cards.pop(card_id, None)
-    close_card(card_id)
-    return found if found is not None and time.time() - found.asked < CHOICE_SECONDS else None
+        found = _cards.get(card_id)
+        if found is not None:
+            if not mine(found.owner, who):
+                return None
+            del _cards[card_id]
+    close_card(card_id, who)
+    return found if found is not None and _open(found) else None
 
 
-# The question each chat has open, in memory only: what a click goes on with is never read from a file.
+def _open(asked: Any) -> bool:
+    return time.time() - asked.asked < CHOICE_SECONDS
+
+
+# id -> the question a chat's user has open, in memory only: what a click goes on with is never read from a file.
 _choices: dict = {}
 
 
 def open_choice(keys: tuple) -> Optional[Choice]:
+    who = caller(keys)
     with _lock:
-        choice = next((_choices[k] for k in keys if k in _choices), None)
-    return choice if choice is not None and time.time() - choice.asked < CHOICE_SECONDS else None
+        return next((c for c in reversed(list(_choices.values())) if mine(c.owner, who) and _open(c)), None)
 
 
 def take_choice(keys: tuple, choice: Choice) -> bool:
     """Close ``choice`` to answer it: True for one caller only, however many clicks or windows answer it."""
+    who = caller(keys)
     with _lock:
-        held = [k for k, c in _choices.items() if c is choice]
-        for k in held:
-            del _choices[k]
+        held = _choices.get(choice.id) is choice and mine(choice.owner, who)
+        if held:
+            del _choices[choice.id]
     if held:
         close_choice(keys)
-    return bool(held)
+    return held
 
 
 def close_choice(keys: tuple) -> None:
-    """The chat's question is answered, replaced or left behind: nothing on screen offers it any more."""
+    """The caller's question is answered, replaced or left behind: nothing on screen offers it any more."""
+    who = caller(keys)
     with _lock:
-        gone = [_choices[k] for k in keys if k in _choices]
-        for k in [k for k, c in _choices.items() if any(c is g for g in gone)]:
-            del _choices[k]
+        for i in [i for i, c in _choices.items() if mine(c.owner, who)]:
+            del _choices[i]
     for record in records():
-        if record.get("state") == "choose" and any(k in (record.get("sessions") or []) for k in keys):
+        if record.get("state") == "choose" and mine(record, who):
             record.update(state="done", delivered=True)
             _save(record)
     _changed()
 
 
-def close_card(run_id: str) -> None:
-    """A question or a merge that was answered, or that a reload forgot: its card leaves the screen."""
+def close_card(run_id: str, who: Optional[dict] = None) -> None:
+    """A question or a merge that was answered, or that a reload forgot: its card leaves the screen. ``who``: the caller
+    that names it, where one does; another's stays as it is."""
     for record in records():
-        if record["id"] == run_id and record.get("state") in OPEN:
+        if record["id"] == run_id and record.get("state") in OPEN and (who is None or mine(record, who)):
             record.update(state="done", delivered=True)
             _save(record)
             _changed()
@@ -181,9 +240,11 @@ def close_card(run_id: str) -> None:
 
 def keep_choice(choice: Choice, sessions: list) -> None:
     close_choice(tuple(sessions))
+    choice.owner = owner(sessions)
     with _lock:
-        for k in sessions:
-            _choices[k] = choice
+        for i in [i for i, c in _choices.items() if not _open(c)]:
+            del _choices[i]
+        _choices[choice.id] = choice
 
 
 def may_ask() -> bool:
@@ -393,7 +454,7 @@ class _Job:
         self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
         self.quiet = False
         now = time.time()
-        self.record = {"id": uuid.uuid4().hex[:12], "command": command, "sessions": sessions, "state": "running",
+        self.record = {"id": uuid.uuid4().hex[:12], "command": command, **owner(sessions), "state": "running",
                        "started": now, "beat": now, "finished": None, "text": "", "background": False, "delivered": False}
 
 
@@ -418,7 +479,7 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
         state, job.record["options"] = "choose", text.options
     elif isinstance(text, MergeCard):
         text.id = job.record["id"]
-        keep_card(text)
+        keep_card(text, job.record["sessions"])
         state, job.record["card"] = "confirm", text.shown
         text = text.replace(CARD_ID, text.id)
     with _lock:
@@ -492,15 +553,19 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
     chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which.
     ``setting``: a change of a setting, read on the page it was made from: it is never news, nor a chat's last result."""
     shown = detector.one_line(command, 160)
-    key = (sessions[0], " ".join(command.split()), at) if sessions else None  # no session, nothing to join on
+    who = caller(sessions)
+    # No session, nothing to join on.
+    key = (who["home"], sessions[0], " ".join(command.split()), at) if sessions else None
     earlier = records()
     with _lock:
         for k in [k for k, j in _jobs.items() if j.done.is_set()]:
             del _jobs[k]
         job = _jobs.get(key) if key else None
+        if job is not None and not mine(job.record, who):  # another user of the chat typed the same
+            job = key = None
         if job is None:
             # A run this module does not hold: the plugin was reloaded while its thread went on.
-            other = next((r for r in earlier if key and r.get("sessions") and r["sessions"][0] == key[0]
+            other = next((r for r in earlier if key and mine(r, who) and r["sessions"][0] == sessions[0]
                           and r.get("command") == shown and r.get("at") == at and state_of(r) == "running"), None)
             if other is not None:
                 return None, other
@@ -559,15 +624,15 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
     wanted = (args or "").strip().lower()
     if wanted and not _ID.fullmatch(wanted):
         return "Usage: /foreman result   (the last command of this chat that went on in the background)"
-    choice = open_choice(keys)
+    choice, who = open_choice(keys), caller(keys)
     if choice is not None and wanted in ("", choice.id):  # what waits for the person comes first
         return str(choice)
     if wanted:
-        found = [r for r in records() if r["id"] == wanted]
+        found = [r for r in records() if r["id"] == wanted and mine(r, who)]
     else:  # never one that answered in the chat by itself: one to read, else one still running, else the last read
         found = [r for r in records() if r.get("background") and r.get("state") != "choose" and not r.get("setting")
-                 and any(k in (r.get("sessions") or []) for k in keys)
-                 and not (r.get("state") == "confirm" and card(r["id"]) is None)]  # one nobody can answer any more
+                 and mine(r, who)
+                 and not (r.get("state") == "confirm" and card(r["id"], keys) is None)]  # one nobody can answer any more
         found.sort(key=lambda r: 2 if r.get("delivered") else 1 if state_of(r) == "running" else 0)
     if not found:
         return "Foreman: no command of this chat went on in the background in the last 24 hours."
@@ -579,7 +644,7 @@ def cmd_result(args: str = "", keys: tuple = (), platform: Optional[str] = None)
         record["delivered"] = True
         _save(record)
         _changed()
-    if state == "confirm" and card(record["id"]) is None:
+    if state == "confirm" and card(record["id"], keys) is None:
         return "Foreman: the confirmation `%s` asked for was not given in time, so it merged nothing." % command
     if state == "interrupted":
         return ("Foreman: `%s` was interrupted: Hermes stopped or restarted while it ran, so its result is not known. "

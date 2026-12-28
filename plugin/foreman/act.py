@@ -182,7 +182,7 @@ def _choose(params: dict, keys: tuple) -> tuple:
     wanted, option = _id(params), params.get("option")
     choice = running.open_choice(keys)
     if choice is None or choice.id != wanted:
-        running.close_card(wanted)
+        running.close_card(wanted, running.caller(keys))
         raise Refused("Foreman: that question is no longer open, so nothing was changed.")
     if isinstance(option, bool) or not isinstance(option, int) or not 1 <= option <= len(choice.options):
         raise Refused("Foreman: that repository is not one of the options.")
@@ -281,7 +281,8 @@ def rpc(params: Any = None, *, session_id: Optional[str] = None, **_kwargs) -> d
     if not isinstance(session_id, str) or not 0 < len(session_id) <= where.MAX_ID:
         return {"refused": "Foreman: open a chat first; an action belongs to one."}
     try:
-        return act(params, session_id)
+        with running.called_by(window=True):
+            return act(params, session_id)
     except Refused as e:
         return {"refused": str(e)}
     except Exception as e:  # the answer to a click is always something to read
