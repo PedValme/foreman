@@ -1775,13 +1775,13 @@ class Performance(GitRepoCase):
 
     def count_git(self):
         calls = []
-        real = detector.subprocess.run
+        real = detector.run
 
         def counting(args, *a, **k):
             if args and os.path.splitext(os.path.basename(args[0]))[0] == "git":  # a full path on Windows
                 calls.append(list(args))
             return real(args, *a, **k)
-        return calls, mock.patch.object(detector.subprocess, "run", side_effect=counting)
+        return calls, mock.patch.object(detector, "run", side_effect=counting)
 
     def test_an_ordinary_write_runs_no_git(self):
         calls, patch = self.count_git()

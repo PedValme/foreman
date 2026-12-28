@@ -39,6 +39,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -2460,6 +2461,42 @@ _MAX_ADDED_BYTES = 10 * 1024 * 1024
 _MAX_LARGE_BYTES = 4 * 1024 * 1024
 
 
+def run(argv: list, cwd: Optional[str] = None, timeout: Optional[float] = None, env: Optional[dict] = None,
+        input: Optional[bytes] = None) -> subprocess.CompletedProcess:
+    """``subprocess.run`` with its output captured, that never waits past ``timeout``: it ends the program and all it started
+    (a wrapper's real program, a credential helper), and does not wait for who keeps their output open. ``input``: none is
+    an empty one."""
+    kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    try:
+        out, err = proc.communicate(input or b"", timeout=timeout)
+    except BaseException:  # its time, or the person's Ctrl-C, which no longer reaches a group of its own
+        _end_tree(proc)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _end_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        taskkill = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "taskkill.exe")
+        try:
+            ending = subprocess.Popen([taskkill, "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ending.wait(5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # its own group, also once the program itself has ended
+        except OSError:
+            pass
+    try:
+        proc.kill()
+        proc.communicate(timeout=2)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass  # something that left the group holds its output open: not waited for
+
+
 class Deadline:
     """One limit for everything a command does before it answers: every git and ``gh`` call takes what is left of it.
     ``stuck`` names the first step that ran into it."""
@@ -2508,16 +2545,12 @@ class Repo:
                 self._ran_out(args[0])
                 raise self._timeout("time budget exhausted before `git %s`" % args[0])
         env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
-        kwargs = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             # --no-replace-objects: a `git replace` of the commit being read would show another commit's content,
             # while a push sends the real one.
-            r = subprocess.run([program("git"), "--no-replace-objects", "-c", "core.quotePath=false",
-                                "-c", "log.showSignature=false", "-c", "color.ui=false", *args],
-                               cwd=self.root, input=stdin,
-                               capture_output=True, timeout=timeout, env=env, **kwargs)
+            r = run([program("git"), "--no-replace-objects", "-c", "core.quotePath=false",
+                     "-c", "log.showSignature=false", "-c", "color.ui=false", *args],
+                    cwd=self.root, input=stdin, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             self._ran_out(args[0])
             raise self._timeout("`git %s` timed out" % args[0])

@@ -1424,7 +1424,7 @@ class ChildEnvironment(GitRepoCase):
             return mock.Mock(returncode=0, stdout=b"", stderr=b"")
 
         with mock.patch.dict(os.environ, {self.KEY: "x"}), \
-                mock.patch.object(detector.subprocess, "run", side_effect=fake_run):
+                mock.patch.object(detector, "run", side_effect=fake_run):
             detector.Repo(self.root).git("status")
         self.assertNotIn(self.KEY, seen)
         self.assertEqual(seen.get("GIT_TERMINAL_PROMPT"), "0")

@@ -62,7 +62,7 @@ class OnWindows(GitRepoCase):
             started.append(argv[0])
             return mock.Mock(returncode=0, stdout=b"", stderr=b"")
         open(os.path.join(self.bin, "gh.EXE"), "w").close()
-        with mock.patch.object(subprocess, "run", side_effect=run):
+        with mock.patch.object(detector, "run", side_effect=run):
             detector.Repo(self.root).git("status")
             board._default_runner(["pr", "list"], self.root, 5)
         self.assertEqual(started, [os.path.join(self.bin, "git.EXE"), os.path.join(self.bin, "gh.EXE")])

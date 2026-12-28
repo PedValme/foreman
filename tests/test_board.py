@@ -110,7 +110,7 @@ class GhChildEnvironment(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "x1", "GH_HOST": "github.example"}), \
                 mock.patch.object(board.shutil, "which", return_value="gh"), \
-                mock.patch.object(board.subprocess, "run", side_effect=fake_run):
+                mock.patch.object(detector, "run", side_effect=fake_run):
             board._default_runner(["pr", "list"], ".", 5)
         self.assertNotIn("OPENAI_API_KEY", seen)
         self.assertEqual(seen.get("GH_HOST"), "github.example")
