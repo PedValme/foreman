@@ -381,7 +381,8 @@ def normalize_card(raw: Any) -> Optional[dict]:
     return {"number": number, "head": raw["head"], "method": raw["method"], "repo": text(raw.get("repo"), MAX_SHORT) or "",
             "title": text(raw.get("title"), MAX_TITLE) or "", "base": text(raw.get("base"), MAX_SHORT) or "",
             "ci": text(raw.get("ci"), MAX_SHORT) or "", "closes": lines(raw.get("closes"), 10),
-            "notes": lines(raw.get("notes"), 8), "unreviewed": text(raw.get("unreviewed"), MAX_SHORT) or ""}
+            "notes": lines(raw.get("notes"), 8), "unreviewed": text(raw.get("unreviewed"), MAX_SHORT) or "",
+            "late": text(raw.get("late"), MAX_SHORT) or ""}
 
 
 def _moment(value: Any) -> Optional[float]:

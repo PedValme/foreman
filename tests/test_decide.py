@@ -562,6 +562,7 @@ class OnThePhone(BoardCase):
         from test_board import pr_view
         self.gh.add(["pr", "view", "7"], dict(pr_view(7, closes=(3,)), statusCheckRollup=list(checks)))
         self.gh.add(["pr", "diff", "7"], clean_diff())
+        self.gh.add(["api", "repos/acme/widgets/rules/branches/main"], [])
         board.bind(Seen(choice="merge"))
         out = commands.handle_slash(text, session_key=KEYS[0], platform="local")
         return board._CTX.asked[0][0] if board._CTX.asked else out

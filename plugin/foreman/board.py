@@ -1682,17 +1682,20 @@ def _settle_mergeable(root: str, v: dict) -> None:
             return
 
 
-def _merge_queue(root: str, v: dict) -> bool:
-    """Whether the base branch merges through a queue: there `gh pr merge` only arms a merge for later."""
+def _merge_queue(root: str, v: dict) -> Optional[bool]:
+    """Whether the base branch merges through a queue: there `gh pr merge` only arms a merge for later. None when GitHub
+    does not say: the person is told before they confirm."""
     if not _REPO_NAME.match(v.get("name") or "") or not v.get("base"):
-        return False
+        return None
     try:
         host = _on_repo(v)[8:].split("/")[0]  # gh asks its default host otherwise
         rules = gh_json(["api", "repos/%s/rules/branches/%s" % (v["name"], quote(v["base"], safe=""))]
                         + (["--hostname", host] if host else []), root)
     except GhError:
-        return False
-    return isinstance(rules, list) and any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
+        return None
+    if not isinstance(rules, list):
+        return None
+    return any(isinstance(r, dict) and r.get("type") == "merge_queue" for r in rules)
 
 
 def _on_repo(v: dict) -> str:
@@ -1789,7 +1792,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                          + ["Next: fix that, then `/foreman merge %d` again." % number])
     if not _OID.fullmatch(v.get("head_oid") or ""):
         return "Foreman will not merge PR #%d: GitHub did not give its head commit." % number
-    if _merge_queue(root, v):
+    queue = _merge_queue(root, v)
+    if queue:
         _pipeline_refused(ref, "the base branch has a merge queue")
         return wrap("Foreman will not merge PR #%d: %s merges through a queue, so GitHub would merge it later, on its "
                     "own. Add it to the queue on GitHub if you want that." % (number, detector.one_line(v["base"])))
@@ -1806,6 +1810,10 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     command = "gh pr merge %d%s --%s --delete-branch --match-head-commit %s" % (number, on_repo, method, v["head_oid"])
     # --yes was typed before anyone knew the review could not run; a card that said so was confirmed knowing it
     asked = not yes or bool(unreviewed and not held["unreviewed"])
+    late = "" if queue is False else ("Foreman could not check whether %s has a merge queue. If it does, GitHub may merge "
+                                      "this later, on its own." % (trim(v.get("base"), 60) or "its base"))
+    if late and not asked and not held.get("late"):  # nobody is asked, and no card said it
+        pre = pre + [wrap(late)]
     if asked:
         rerun = "/foreman merge %d%s%s --yes --head %s" % (number, "" if method == "squash" else " --" + method,
                                                            held["where"], v["head_oid"][:12])
@@ -1816,8 +1824,8 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
         label = "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).
-        question = "%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s" % (
-            first, noted, warn, number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
+        question = "%s%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s" % (
+            first, noted, warn, late and late + "\n", number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
             trim(v.get("base"), 60) or "its base", trim(v.get("title"), WIDTH),
             trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue")
         from . import running
@@ -1831,13 +1839,13 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
                      "head": v["head_oid"], "base": v.get("base") or "", "method": method, "ci": ci,
                      "closes": list(v.get("closes") or []), "notes": [detector.one_line(n) for n in notes],
-                     "unreviewed": detector.one_line(unreviewed, 200)}
+                     "unreviewed": detector.one_line(unreviewed, 200), "late": late}
             text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Confirm or cancel it on its card, above the chat box or "
                                     "in Foreman's pane. Or type:\n  /foreman merge %d --confirm %s"
                                     # the card's own id, so what is typed is held to all it shows, as its button is
                                     % (number, running.CARD_ID)])
             return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
-                                                      unreviewed=unreviewed, ref=ref))
+                                                      unreviewed=unreviewed, late=late, ref=ref))
         try:
             answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
         except KeyboardInterrupt:
