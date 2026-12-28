@@ -43,7 +43,7 @@ config_schema:
     type: int
     default: 0
     label: "Minutes for the reviewer"
-    description: "How long a review may take, all its tries together, from 1 to 30 minutes. Raise it for a slow or reasoning model. After it Foreman stops waiting; Hermes may still finish the tries it began. With auto_review finish, Hermes also stops the agent's tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
+    description: "How long a review may take, all its tries together, from 1 to 30 minutes. Raise it for a slow or reasoning model. After it Foreman cancels the call; with plugins.isolation: host, Hermes may still finish the tries it began. With auto_review finish, Hermes also stops the agent's tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
   notify:
     type: str
     choices: ["off", "on"]

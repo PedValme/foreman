@@ -48,9 +48,11 @@ diff (``on_file``) and never makes one: docs/decisions/0020.md. Its schema (``sc
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -834,20 +836,29 @@ class OutOfTime(Exception):
 
 def _in_time(ctx: Any, call: Any, kwargs: dict, left: float) -> Any:
     """``call(**kwargs)``, waited for ``left`` seconds at most. Hermes takes a limit for each try and tries again by itself,
-    then with its fallback model, so its limit is not the end of it: this is. What Hermes began may go on at the provider
-    (docs/decisions/0020.md says why it is not cancelled). A harness's own session is ended by its adapter, at the same time."""
+    then with its fallback model, so its limit is not the end of it: this is. A call that can be cancelled is: in Hermes's own
+    process that closes the connection and nothing else is asked. One that cannot, or a plugin host's, may go on at the provider
+    (docs/decisions/0020.md). A harness's own session is ended by its adapter, at the same time."""
     if callable(getattr(ctx, "foreman_finish_review", None)):
         return call(**kwargs)
-    ended, box = threading.Event(), []
+    ended, box, running = threading.Event(), [], {}
+
+    async def cancellable() -> Any:
+        running["loop"], running["task"] = asyncio.get_running_loop(), asyncio.current_task()
+        return await call(**kwargs)
 
     def work() -> None:
         try:
-            box.append((call(**kwargs), None))
+            box.append((asyncio.run(cancellable()) if inspect.iscoroutinefunction(call) else call(**kwargs), None))
         except BaseException as e:  # noqa: BLE001 — raised below, where it is waited for
             box.append((None, e))
         ended.set()
     threading.Thread(target=contextvars.copy_context().run, args=(work,), name="foreman-reviewer", daemon=True).start()
     if not ended.wait(left):
+        try:
+            running["loop"].call_soon_threadsafe(running["task"].cancel)
+        except (KeyError, RuntimeError):  # not that kind of call, or it ended this very moment
+            pass
         raise OutOfTime()
     result, error = box[0]
     if error is not None:
@@ -890,6 +901,8 @@ def _call_model_once(ctx: Any, choice: Choice, instructions: str, inputs: list, 
                   system_prompt=SYSTEM_PROMPT, temperature=0.0, max_tokens=LLM_MAX_TOKENS,
                   timeout=seconds, purpose="foreman.review")
     whole = llm_seconds(hermes_config())
+    ask = getattr(llm, "acomplete_structured", None)
+    ask = ask if inspect.iscoroutinefunction(ask) else llm.complete_structured
     for attempt in (0, 1):
         call = dict(kwargs)
         if choice.model:
@@ -899,7 +912,7 @@ def _call_model_once(ctx: Any, choice: Choice, instructions: str, inputs: list, 
         if choice.task:
             call["task"] = choice.task
         try:
-            result = _in_time(ctx, llm.complete_structured, call, max(0.0, end - time.monotonic()))
+            result = _in_time(ctx, ask, call, max(0.0, end - time.monotonic()))
             if result is None:  # no answer and no error: nothing was reviewed
                 return None, "the reviewer model returned no answer"
             return result, None
