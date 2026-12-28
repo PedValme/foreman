@@ -2464,8 +2464,8 @@ _MAX_LARGE_BYTES = 4 * 1024 * 1024
 def run(argv: list, cwd: Optional[str] = None, timeout: Optional[float] = None, env: Optional[dict] = None,
         input: Optional[bytes] = None) -> subprocess.CompletedProcess:
     """``subprocess.run`` with its output captured, that never waits past ``timeout``: it ends the program and all it started
-    (a wrapper's real program, a credential helper), and does not wait for who keeps their output open. ``input``: none is
-    an empty one."""
+    (a wrapper's real program, a credential helper), and does not wait for who keeps their output open: on Windows, the child of
+    a program that has already ended, which nothing finds any more. ``input``: none is an empty one."""
     kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
     try:

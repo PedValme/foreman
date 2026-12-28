@@ -177,7 +177,7 @@ class RealTime(MergeCase):
 
 class ProgramsThatLeaveChildren(GitRepoCase):
     """The program ends, or is ended, and what it started keeps its output open."""
-    CHILD = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n"
+    CHILD = "import sys, time\nend = time.time() + 30\nwhile time.time() < end:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n"
     PARENT = "import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]])\nif sys.argv[3] == 'stays': p.wait()\n"
 
     def test_it_is_not_waited_for_and_does_not_go_on(self):
@@ -188,10 +188,15 @@ class ProgramsThatLeaveChildren(GitRepoCase):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     detector.run([sys.executable, "-c", self.PARENT, alive, self.CHILD, how], cwd=self.root, timeout=2)
                 self.assertLess(time.monotonic() - began, 20)
-                time.sleep(0.5)
-                size = os.path.getsize(alive)
-                time.sleep(0.5)
-                self.assertEqual(os.path.getsize(alive), size)
+                size = -1
+                # Windows does not find the child of a program that has already ended: it is not waited for, and ends by itself.
+                until = time.monotonic() + (40 if os.name == "nt" and how == "leaves" else 0)
+                while True:
+                    time.sleep(0.5)
+                    size, before = os.path.getsize(alive), size
+                    if size == before or (before >= 0 and time.monotonic() > until):
+                        break
+                self.assertEqual(size, before)
 
     def test_gh_and_git_go_through_it(self):
         ran = []
