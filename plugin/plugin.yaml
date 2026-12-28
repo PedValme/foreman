@@ -31,9 +31,9 @@ config_schema:
   auto_review:
     type: str
     choices: [merge, finish, "off"]
-    default: merge
+    default: "off"
     label: "Automatic review"
-    description: "merge: /foreman merge first gets the second-model review of the pull request's exact head (one model call per new diff). finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used. off: the review runs only when you ask for it, with /foreman review or in the pane. Foreman never merges for the agent: /foreman merge waits for you."
+    description: "off (as installed): the review runs only when you ask for it, with /foreman review or in the pane. merge: /foreman merge suggests to review first when that exact diff has no stored review. finish: every coding turn is reviewed through the foreman_review tool and sent back to the agent until it is clean, max_bounces is reached or its review budget (max_bounces + 1 model calls per change, renewed when you merge, reject or review it yourself) is used; a merge does as with merge. At every level a merge shows the stored review and never waits for a model. Foreman never merges for the agent: /foreman merge waits for you."
   max_bounces:
     type: int
     default: 3
@@ -43,7 +43,7 @@ config_schema:
     type: int
     default: 0
     label: "Minutes for the reviewer"
-    description: "The limit Foreman gives Hermes for each try of the reviewer model, from 1 to 30 minutes. Raise it for a slow or reasoning model. Hermes may try three times before its fallback model. With auto_review finish, Hermes also stops the agent's tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
+    description: "How long a review may take, all its tries together, from 1 to 30 minutes. Raise it for a slow or reasoning model. After it Foreman stops waiting; Hermes may still finish the tries it began. With auto_review finish, Hermes also stops the agent's tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
   notify:
     type: str
     choices: ["off", "on"]

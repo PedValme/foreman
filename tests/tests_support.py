@@ -24,6 +24,9 @@ _review._sleep = lambda _seconds: None
 from foreman import board as _board  # noqa: E402
 
 _board._sleep = lambda _seconds: None  # the waits for GitHub to say whether a pull request can be merged
+from foreman import pipeline as _pipeline  # noqa: E402
+
+_pipeline._start_sender = lambda run: run()  # a test reads what was sent as soon as it was queued (test_no_wait.py: the worker)
 
 
 class GitRepoCase(unittest.TestCase):
