@@ -383,8 +383,11 @@ class ReviewFirst(NoWait):
         work = [threading.Thread(target=lambda: got.append(review.run_review("7", KEYS, None, where=self.root, fresh=True))) for _ in range(2)]
         work[0].start()
         self.assertTrue(began.wait(30))
+        [ended], joined = review._asking.values(), threading.Event()
+        waits = ended.wait
+        ended.wait = lambda *a: (joined.set(), waits(*a))[1]
         work[1].start()
-        time.sleep(0.5)
+        self.assertTrue(joined.wait(30))  # the second one is waiting for the first, however slow the machine is
         go.set()
         for w in work:
             w.join(30)
