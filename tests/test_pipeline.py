@@ -556,7 +556,7 @@ class MergeWithReview(PipelineCase):
         self.assertIn("Second-model review of fffffff: PASS WITH NOTES", " ".join(out.split()))
         self.assertEqual(len(llm.calls), 1)
         self.assertEqual(pipeline.get("acme/widgets#pr:7")["stage"], "merged")
-        self.assertEqual([e["kind"] for e in self.sent][-1], "merged")
+        self.assertEqual([e["kind"] for e in self.sent], ["merged"])
 
     def test_concerns_with_nothing_quoted_are_in_the_question(self):
         llm = FakeLlm(parsed=answer(verdict="CONCERNS"))

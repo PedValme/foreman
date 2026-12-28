@@ -1,7 +1,11 @@
 """A slow world: `gh` that hangs, `hermes send` that hangs, a reviewer that never answers. What is held to here is the time
 the person waits in all, not only the answer. A clock of its own, but for the tests that say they use the real one."""
+import asyncio
+import contextlib
+import contextvars
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -13,6 +17,7 @@ from unittest import mock
 
 from test_board import FakeCtx, pr_view
 from test_merge_two_steps import OID, MergeCase
+import tests_support
 from tests_support import PLUGIN_DIR, GitRepoCase
 from foreman import board, detector, grants, notify, pipeline, review
 
@@ -22,6 +27,10 @@ sys.path.insert(0, sys.argv[1])
 from foreman import grants, pipeline
 grants.STORE_DIR_OVERRIDE = sys.argv[2]
 """
+
+
+PROFILE = contextvars.ContextVar("hermes_profile", default="")  # as Hermes keeps the profile: in the context
+REAL_START = tests_support.REAL_START_SENDER
 
 
 class Clock:
@@ -166,6 +175,42 @@ class RealTime(MergeCase):
         self.assertEqual(self.merges(), [])
 
 
+class ProgramsThatLeaveChildren(GitRepoCase):
+    """The program ends, or is ended, and what it started keeps its output open."""
+    CHILD = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n"
+    PARENT = "import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', sys.argv[2], sys.argv[1]])\nif sys.argv[3] == 'stays': p.wait()\n"
+
+    def test_it_is_not_waited_for_and_does_not_go_on(self):
+        for how in ("stays", "leaves"):
+            with self.subTest(how=how):
+                alive = os.path.join(self.tmp, how)
+                began = time.monotonic()
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    detector.run([sys.executable, "-c", self.PARENT, alive, self.CHILD, how], cwd=self.root, timeout=2)
+                self.assertLess(time.monotonic() - began, 20)
+                time.sleep(0.5)
+                size = os.path.getsize(alive)
+                time.sleep(0.5)
+                self.assertEqual(os.path.getsize(alive), size)
+
+    def test_gh_and_git_go_through_it(self):
+        ran = []
+
+        def run(argv, **kw):
+            ran.append((os.path.splitext(os.path.basename(argv[0]))[0], kw["timeout"]))
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        with mock.patch.object(detector, "run", run), mock.patch.object(board.shutil, "which", return_value="gh"), \
+                mock.patch.object(detector, "program", lambda name, path=None: name):
+            board._default_runner(["pr", "list"], self.root, 5)
+            detector.Repo(self.root, budget=9).git("status")
+        self.assertEqual([r[0] for r in ran], ["gh", "git"])
+
+    def test_what_it_said_comes_back(self):
+        ran = detector.run([sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read()); sys.stderr.write('e'); sys.exit(3)"],
+                           cwd=self.root, timeout=30, input=b"in")
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, b"in", b"e"))
+
+
 class Notices(GitRepoCase):
     def setUp(self):
         super().setUp()
@@ -252,6 +297,105 @@ class Notices(GitRepoCase):
         self.assertEqual(self.waiting(), [])
 
 
+    # ─── a notice that never gets through, and what happens around it ────────
+
+    def queued(self, *numbers):
+        """Notices that wait, as a hook leaves them."""
+        pipeline.NOTIFIER = self.slow
+        with pipeline.hook_context():
+            for n in numbers:
+                self.merged(n)
+        self.assertEqual(self.waiting(), list(numbers))
+
+    def test_one_that_every_process_dies_on_does_not_block_the_others(self):
+        self.queued(9, 1)
+        dies = "import os\nsend = lambda e: os._exit(0) if e['target']['number'] == 9 else (open(sys.argv[2] + '/sent', 'a').write('%d ' % e['target']['number']), {'sent': True})[1]"
+        code = REAL_SENDER + "pipeline.SETTINGS_OVERRIDE = {}\n" + dies + "\npipeline.NOTIFIER = send\npipeline.flush_notifications()\npipeline._before_the_end()\n"
+        for _ in range(4):
+            subprocess.run([sys.executable, "-c", code, PLUGIN_DIR, grants.store_dir()], capture_output=True, timeout=30)
+        with open(os.path.join(grants.store_dir(), "sent"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "1 ")
+        subprocess.run([sys.executable, "-c", code, PLUGIN_DIR, grants.store_dir()], capture_output=True, timeout=30)
+        self.assertEqual(self.waiting(), [])  # and it is not kept for ever
+
+    def test_turned_off_meanwhile_nothing_more_goes_out(self):
+        on = [True]
+        self.queued(1, 2, 3)
+
+        def send(event):
+            on[0] = False  # the person turns them off while the first is on its way
+            self.sent.append(event["target"]["number"])
+            return {"sent": True}
+        pipeline.NOTIFIER = send
+        with mock.patch.object(pipeline, "_notices_on", lambda: on[0]):
+            pipeline._send_apart()
+            self.until(lambda: not pipeline._sending)
+        self.assertEqual((self.sent, self.waiting()), ([1], []))
+
+    def test_one_that_cannot_be_taken_out_of_the_store_is_not_sent_again_here(self):
+        self.queued(1)
+        self.go.set()
+        real, busy = grants.held, [True]
+
+        @contextlib.contextmanager
+        def held(path, what, seconds=None):
+            with real(path, what, seconds) as mine:
+                yield mine and not (busy[0] and self.sent and what == "the pipeline")
+        with mock.patch.object(grants, "held", held):
+            for _ in range(3):
+                pipeline.flush_notifications()
+                self.until(lambda: not pipeline._sending)
+            self.assertEqual((self.sent, self.waiting()), ([1], [1]))
+            busy[0] = False
+            pipeline.flush_notifications()
+            self.until(lambda: not pipeline._sending)
+        self.assertEqual((self.sent, self.waiting()), ([1], []))
+
+    def test_a_later_notice_with_the_same_words_is_another_one(self):
+        self.go.set()
+        pipeline.NOTIFIER = self.slow
+        event = {"kind": "ready", "id": "x", "target": {"number": 1}, "head": "a", "summary": "s", "actions": []}
+        for _ in range(2):
+            pipeline._write(pipeline.META_FILE, dict(pipeline._load_meta(), pending_notifications=[dict(event)]))
+            pipeline.flush_notifications()
+            self.until(lambda: not pipeline._sending)
+        self.assertEqual((self.sent, self.waiting()), ([1, 1], []))
+
+    def test_two_processes_at_once_send_each_once(self):
+        self.queued(1, 2, 3)
+        code = REAL_SENDER + textwrap.dedent("""
+            pipeline.SETTINGS_OVERRIDE = {}
+            def send(e):
+                with open(sys.argv[2] + "/sent", "a") as fh: fh.write("%d " % e["target"]["number"])
+                time.sleep(0.3)
+                return {"sent": True}
+            pipeline.NOTIFIER = send
+            pipeline.flush_notifications()
+            time.sleep(2)
+        """)
+        both = [subprocess.Popen([sys.executable, "-c", code, PLUGIN_DIR, grants.store_dir()]) for _ in range(2)]
+        self.assertEqual([p.wait(30) for p in both], [0, 0])
+        with open(os.path.join(grants.store_dir(), "sent"), encoding="utf-8") as fh:
+            self.assertEqual(sorted(fh.read().split()), ["1", "2", "3"])
+        self.assertEqual(self.waiting(), [])
+
+    def test_the_worker_has_the_commands_profile_and_not_its_limit(self):
+        seen = []
+
+        def send(_event):
+            seen.append((PROFILE.get(), detector.WITHIN.get(), pipeline._WAIT_LEFT.get(), threading.current_thread() is threading.main_thread()))
+            return {"sent": True}
+        pipeline.NOTIFIER, pipeline._start_sender = send, REAL_START
+        token = PROFILE.set("/home/two")
+        try:
+            with board._clock():
+                self.merged(1)
+        finally:
+            PROFILE.reset(token)
+        self.until(lambda: seen)
+        self.assertEqual(seen, [("/home/two", None, None, False)])
+
+
 class HangingSend(MergeCase):
     def test_the_merge_answers_while_hermes_send_hangs(self):
         """`hermes send` runs through Hermes's terminal tool, as the merge does: only the first hangs."""
@@ -310,6 +454,53 @@ class TheReviewersTime(MergeCase):
             with mock.patch.object(review, "_CTX", types.SimpleNamespace(get_config=lambda k, d=None: d, has_capability=lambda c: False)):
                 board.cmd_merge("7", ("session-1",), "cli")
             self.assertIn("could not run (the reviewer ran out of time", board._CTX.asked[0][0])
+
+    def cancellable(self, ends, answer=None, fail=None):
+        async def acomplete_structured(**kw):
+            self.asked.append((kw, PROFILE.get()))
+            try:
+                if answer is None and fail is None:
+                    await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                ends.append("cancelled")
+                raise
+            if fail:
+                raise fail
+            return types.SimpleNamespace(text="", parsed=answer, provider="p", model="m")
+
+        def sync(**_kw):
+            raise AssertionError("the call that cannot be cancelled was used")
+        self.asked = []
+        return types.SimpleNamespace(complete_structured=sync, acomplete_structured=acomplete_structured)
+
+    def test_one_that_can_be_cancelled_is(self):
+        ends = []
+        took, r = self.ask(self.cancellable(ends))
+        self.assertLess(took, 15)
+        self.assertIn("ran out of time", r["error"])
+        for _ in range(200):
+            if ends:
+                break
+            time.sleep(0.02)
+        self.assertEqual((ends, len(self.asked)), (["cancelled"], 1))
+
+    def test_its_answer_its_error_and_its_profile_are_the_same(self):
+        token = PROFILE.set("/home/two")
+        self.addCleanup(PROFILE.reset, token)
+        _took, r = self.ask(self.cancellable([], answer={"findings": [], "summary": "", "verdict": "PASS"}), 30.0)
+        self.assertEqual((r["verdict"], r["model"]["ran"], self.asked[0][1]), ("PASS", "m", "/home/two"))
+        self.assertEqual(self.asked[0][0]["timeout"], 30.0)
+        shutil.rmtree(os.path.join(grants.store_dir(), "reviews"))
+        _took, r = self.ask(self.cancellable([], fail=ValueError("odd")), 30.0)
+        self.assertEqual(r["error"], "ValueError: odd")
+
+    def test_the_sync_call_has_the_profile_too(self):
+        seen = []
+        llm = types.SimpleNamespace(complete_structured=lambda **kw: seen.append(PROFILE.get()))
+        token = PROFILE.set("/home/two")
+        self.addCleanup(PROFILE.reset, token)
+        self.ask(llm, 30.0)
+        self.assertEqual(seen, ["/home/two"])
 
     def test_foremans_own_tries_count_too(self):
         clock = Clock()
