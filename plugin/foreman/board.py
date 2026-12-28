@@ -327,9 +327,11 @@ def pinned(keys: tuple = ()) -> Optional[str]:
 
 
 def pinned_keys(sid: str) -> list:
-    """The session keys with a pin that belong to the chat its window knows as ``sid``."""
+    """The session keys with a pin that belong to the chat its window knows as ``sid``: as Hermes builds a local chat's,
+    or a detached one's. A messaging chat's ends in the platform's own ids, which are not the window's to name."""
+    own = re.compile(r"agent:[^:]+:(?:local:dm|detached):" + re.escape(sid))
     with _lock:
-        return [k for k in _load_store()["pins"] if k == sid or k.endswith(":" + sid)]
+        return [k for k in _load_store()["pins"] if k == sid or own.fullmatch(k)]
 
 
 PROBE_SECONDS = 1.5          # how long one command waits for the filesystem of its remembered paths, at most
@@ -1622,11 +1624,11 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
 
 def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: Optional[str]) -> str:
     from . import pipeline, running
-    card = running.card(card_id)
+    card = running.card(card_id, keys)
     closed = ("Foreman: that confirmation is no longer open, so this answer merged nothing. `/foreman verdict %d` shows "
               "the pull request as it is now." % number)
     if card is None:
-        running.close_card(card_id)
+        running.close_card(card_id, running.caller(keys))
         with _lock:
             under_way = any(n == number for _root, n in _merging)
         return ("Foreman: this answer changed nothing: a merge of PR #%d is already under way. Wait for its result."
@@ -1635,12 +1637,12 @@ def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: 
         return "Foreman: that confirmation is for another pull request, so this answer merged nothing."
     if answer == "confirm":
         def claim():
-            taken = running.take_card(card_id)
+            taken = running.take_card(card_id, keys)
             if taken is not None:  # answered: from here on nobody is being asked
                 _pipeline_call(pipeline.record_question_ended, card.held.get("ref"))
             return taken
         return _merge_once(card.held, True, "", keys, platform, claim, closed)
-    if running.take_card(card_id) is None:
+    if running.take_card(card_id, keys) is None:
         return closed
     _pipeline_call(pipeline.record_question_ended, card.held.get("ref"), "You cancelled the merge")
     return "Foreman: cancelled; PR #%d was not merged." % number

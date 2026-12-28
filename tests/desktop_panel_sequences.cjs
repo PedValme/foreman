@@ -1100,6 +1100,101 @@ async function settingsBadgesAndNotices() {
   m.unmount()
 }
 
+// The commands are asked for chat by chat, for those on screen, and each is drawn only where it belongs.
+async function commandsOfEachChat() {
+  reset()
+  const standIn = S.preview.commands
+  const says = commands => ({ what: 'commands', problem: null, age: 0, commands })
+  const done = (id, command) => ({ id, command, sessions: ['key'], state: 'done', elapsed: 1, headline: `${command} ended`, output: 'x', read: false })
+  const card = { number: 7, repo: 'acme/app', title: 'x', head: 'c'.repeat(40), base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: [], unreviewed: '', late: 'Foreman could not check <b>it</b>' }
+  const waits = (id, sid) => ({ id, command: `/foreman merge 7 of ${sid}`, sessions: ['key'], state: 'confirm', elapsed: 1, headline: '', read: false, card })
+  let of = { 'chat-1': [done('aaaaaaaaaaa1', '/foreman one')], 'chat-2': [done('aaaaaaaaaaa2', '/foreman two')], 'chat-3': [done('aaaaaaaaaaa3', '/foreman three')] }
+  let asked = []
+  S.preview.commands = sid => { asked.push(sid); return Promise.resolve(says(of[sid] || [])) }
+  const ready = item(6, { stage: 'ready', stages: [station('gate', 'pass'), station('review', 'pass')] })
+  const m = mount(() => Promise.resolve(snap([ready])))
+  const strip = m.env.contributions.find(c => c.area === 'composer.top')
+  const el = w.document.createElement('div')
+  w.document.body.append(el)
+  const root = createRoot(el, { onUncaughtError: e => uncaught.push(String(e && e.message)) })
+  root.render(M.react.createElement(S.ComposerSession.Provider, { value: { sessionId: 'chat-2', storedSessionId: null } }, strip.render()))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(100) }
+  const tab = async name => { [...m.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith(name)).click(); await sleep(50) }
+  await sleep(150)
+  check('chats: only those on screen are asked about', asked.includes('chat-1') && asked.includes('chat-2') && !asked.includes('chat-3'), asked.join())
+  check('chats: a strip has its own', el.textContent.includes('/foreman two') && !el.textContent.includes('/foreman one'), el.textContent)
+  check('chats: the chip counts both', m.chipEl.textContent.includes('2 to read'), m.chipEl.textContent)
+  check('chats: For you has both, and every change', m.text().includes('/foreman one') && m.text().includes('/foreman two') && m.text().includes('Change 6'), m.text())
+  await tab('Activity')
+  check('activity: the open chat\'s only', m.text().includes('/foreman one') && !m.text().includes('/foreman two'), m.text())
+  // An answer about the last chat that comes once another one is open.
+  let late = null
+  S.preview.commands = sid => (sid === 'chat-1' ? new Promise(resolve => { late = () => resolve(says([done('aaaaaaaaaaa4', '/foreman late')])) }) : Promise.resolve(says(of[sid] || [])))
+  await again()
+  host.state.focusedSessionId.set('chat-3')
+  check('another chat: what the last one asked goes at once', !JSON.stringify(m.store.get().runs).includes('/foreman one'))
+  await sleep(100)
+  late()
+  await sleep(100)
+  check('another chat: a late answer of the last one is not drawn', m.text().includes('/foreman three') && !m.text().includes('/foreman late') && !m.chipEl.textContent.includes('3 to read'), m.text())
+  await tab('For you')
+  check('another chat: in no view', !m.text().includes('/foreman late'), m.text())
+  // No answer now is not "no commands"; no answer ever is said.
+  S.preview.commands = () => Promise.reject(new Error('gone'))
+  await again()
+  check('no answer: the last one stays', m.text().includes('/foreman three') && el.textContent.includes('/foreman two'), m.text())
+  host.state.focusedSessionId.set('chat-4')
+  await sleep(100)
+  await tab('Activity')
+  check('no answer: said where there was none before', m.text().includes('did not answer about this chat’s commands'), m.text())
+  // A card says what its question said, and its buttons answer for the chat it was answered for.
+  of = { 'chat-1': [waits('bbbbbbbbbbb1', 'chat-1')], 'chat-2': [] }
+  S.preview.commands = sid => Promise.resolve(says(of[sid] || []))
+  m.env.ctx.storage.set('notices', true)
+  S.preview.noticed.length = 0
+  host.state.focusedSessionId.set('chat-1')
+  await tab('For you')
+  await again()
+  check('card: what could not be checked, as text', m.text().includes('Foreman could not check <b>it</b>'), m.text())
+  m.buttons('Confirm merge #7')[0].click()
+  await sleep(30)
+  check('card: answered in its chat', JSON.parse(kinds('did').slice(-1)[0] || '{}').session_id === 'chat-1', JSON.stringify(kinds('did')))
+  check('notices: opening a chat where something waits is not news', S.preview.noticed.length === 0, JSON.stringify(S.preview.noticed))
+  of['chat-2'] = [waits('bbbbbbbbbbb2', 'chat-2')]
+  await again()
+  check('notices: what a chat on screen begins to wait for is', S.preview.noticed.length === 1, JSON.stringify(S.preview.noticed))
+  S.preview.commands = () => Promise.reject(new Error('gone'))
+  await again()
+  S.preview.commands = sid => Promise.resolve(says(of[sid] || []))
+  await again()
+  check('notices: said once', S.preview.noticed.length === 1, JSON.stringify(S.preview.noticed))
+  root.unmount()
+  await sleep(50)
+  asked = []
+  S.preview.commands = sid => { asked.push(sid); return Promise.resolve(says([])) }
+  await again()
+  check('chats: one whose strip left the screen is not asked about', asked.includes('chat-1') && !asked.includes('chat-2'), asked.join())
+  await tab('Activity')
+  check('activity: empty says whose it is', m.text().includes('today in this chat') && m.text().includes('Another chat’s is in that chat'), m.text())
+  await tab('For you')
+  m.unmount()
+  el.remove()
+  // An older desktop, with no way to ask.
+  const request = host.request
+  delete host.request
+  const old = mount(() => Promise.resolve(snap([ready])))
+  await sleep(100)
+  check('older desktop: the changes are there', old.text().includes('Change 6'), old.text())
+  ;[...old.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('Activity')).click()
+  await sleep(50)
+  check('older desktop: says where the results are', old.text().includes('type /foreman result there'), old.text())
+  ;[...old.paneEl.querySelectorAll('[role=tab]')].find(b => b.textContent.startsWith('For you')).click()
+  await sleep(30)
+  old.unmount()
+  host.request = request
+  S.preview.commands = standIn
+}
+
 // The panel comes forward by itself once, the first time it is on, and never again.
 async function comesForwardOnce() {
   reset()
@@ -1431,7 +1526,7 @@ async function readsForemansOwnAnswers() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk, drawsWhatForemanDecides, saysThatNothingWaits, asksGitHubOnlyWhenLookedAt, noticesOnlyWhatIsNew, readsForemansOwnAnswers, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, commandsOfEachChat, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()
     } catch (err) {

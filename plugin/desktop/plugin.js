@@ -6,9 +6,10 @@
 // and no build step; this file is the source.
 //
 // Data: GET /api/plugins/foreman/pipeline (dashboard/plugin_api.py), through ctx.rest. It returns Foreman's own state
-// file and nothing else. The panel refreshes on the `plugin.foreman.pipeline.updated` event, when a turn completes,
-// and by polling: every 2 s while the pane is on screen, every 15 s while it is not (for the chip), never while the
-// window is hidden. Every timer and listener goes through ctx, so it ends with the plugin. Those polls are of Foreman's
+// file and nothing else. The commands come from `plugin.foreman.read` (`commands`), chat by chat, for the chat in focus
+// and those with their strip on screen: Hermes says which ones this window may ask about. The panel refreshes
+// on the `plugin.foreman.pipeline.updated` event, when a turn completes, and by polling: every 2 s while the pane is on
+// screen, every 15 s while it is not (for the chip), never while the window is hidden. Every timer and listener goes through ctx, so it ends with the plugin. Those polls are of Foreman's
 // own files: it asks GitHub what changed only when the pane comes on screen, at Refresh, and when a turn ends with the
 // pane on screen (`read` with `look`).
 //
@@ -92,7 +93,7 @@ const WHY_PILL = new Map([['ready', 'Ready for you'], ['question', 'Asks to merg
   ['review', 'Review failed'], ['conflicts', 'Conflicts'], ['rejected', 'Rejected'], ['draft', 'Draft'], ['waits', 'Waits at the gate'],
   ['not_inspected', 'Not inspected yet'], ['not_checked', 'Not checked on GitHub'], ['merged', 'Merged'], ['closed', 'Closed'], ['gone', 'Branch gone'],
   ['left', 'Not followed'], ['fork', 'From a fork']])
-const WHY_YOURS = new Map([['question', 'A merge waits for you to confirm it.'], ['stuck', 'The agent could not get past the review by itself.']])
+const WHY_YOURS = new Map([['question', 'A merge waits for you to confirm it, in the chat that asked for it.'], ['stuck', 'The agent could not get past the review by itself.']])
 
 function stationsOf(item) {
   const out = {}
@@ -312,8 +313,8 @@ function notify(message) {
 const RUN_ID = /^[0-9a-f]{12}$/
 const RUN_WORDS = { choose: 'needs an answer', confirm: 'waits for you', done: 'finished', failed: 'failed', interrupted: 'interrupted' }
 
-// The day's commands that the backend reports (foreman/panel_api.py). `read`: the chat has the result, or the person
-// opened or dismissed it in this window; until then it stays above the chat box.
+// The day's commands of the chats on screen, as the backend reports them (foreman/panel_api.py). `read`: the chat has the
+// result, or the person opened or dismissed it in this window; until then it stays above the chat box.
 const $seen = atom([])
 // What was started from this window's buttons: its result opens by itself in the pane.
 const $started = atom([])
@@ -334,26 +335,41 @@ function cardOf(raw) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.number) || raw.number < 1 || !/^[0-9a-f]{40}$/.test(str(raw.head))) return null
   const list = v => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
   return { number: raw.number, head: raw.head, repo: str(raw.repo), title: str(raw.title), base: str(raw.base), method: str(raw.method),
-    ci: str(raw.ci), closes: list(raw.closes), notes: list(raw.notes), unreviewed: str(raw.unreviewed) }
+    ci: str(raw.ci), closes: list(raw.closes), notes: list(raw.notes), unreviewed: str(raw.unreviewed), late: str(raw.late) }
 }
 
+const canAsk = () => typeof host.request === 'function'
+// The chats whose strip is on screen, one entry per strip.
+const $strips = atom([])
+// The chats whose commands are asked for: the one in focus, first, and those with their strip on screen.
+const chatsOnScreen = () => [...new Set([str(hostState('focusedSessionId').get()), ...$strips.get()])].filter(Boolean)
+
+// What was answered for each chat (`state.runs`), as one list. `chats`: those it was answered for, so whose it is.
 function runsOf(state, seen = []) {
-  const list = state.snapshot && Array.isArray(state.snapshot.commands) ? state.snapshot.commands : []
-  return list
-    .filter(r => r && typeof r === 'object' && RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
-    .map(r => ({ id: r.id, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
+  if (!state.snapshot) return []
+  const all = new Map()
+  for (const [sid, { list, at }] of Object.entries(state.runs || {})) {
+    for (const r of list) {
+      if (!r || typeof r !== 'object') continue
+      const known = all.get(r.id)
+      if (known) known.chats.push(sid)
+      else all.set(r.id, { ...r, chats: [sid], at })
+    }
+  }
+  return [...all.values()]
+    .filter(r => RUN_ID.test(str(r.id)) && str(r.command) && (r.state === 'running' || r.state in RUN_WORDS))
+    .map(r => ({ id: r.id, chats: r.chats, at: r.at, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
       options: r.state === 'choose' && Array.isArray(r.options) ? r.options.map(str) : [],
       card: r.state === 'confirm' ? cardOf(r.card) : null,
       read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
-      elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0,
-      sessions: Array.isArray(r.sessions) ? r.sessions.filter(s => typeof s === 'string' && s) : [] }))
+      elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0 }))
 }
 
 const isQuestion = run => run.state === 'choose' || run.state === 'confirm'
 // A question dismissed above the chat box still waits, and Foreman counts it: the pane goes on showing it.
 function openSeen(state, seen) {
   if (!boxOf(state)) return seen
-  const open = listOf(state.snapshot.commands).filter(isQuestion).map(r => r.id)
+  const open = runsOf(state).filter(isQuestion).map(r => r.id)
   return seen.filter(id => !open.includes(id))
 }
 
@@ -469,9 +485,48 @@ function startData(ctx, store) {
   let disposed = false
   const visible = paneAtom()
   const wide = paneAtom(WIDE_KEY)
-  const put = value => { if (!disposed) store.set(value) }
+  const put = value => { if (!disposed) store.set({ runs: store.get().runs, ...value }) }
+
+  // Only the chats on screen keep an answer: one that comes after the person left its chat is dropped. A chat that did
+  // not answer now keeps what it said last.
+  const keep = (sid, list) => {
+    const was = store.get().runs || {}
+    const runs = {}
+    for (const chat of chatsOnScreen()) {
+      const key = chat === sid && list ? JSON.stringify(list) : null
+      if (key !== null && !(was[chat] && was[chat].key === key)) runs[chat] = { list, key, at: Date.now() }
+      else if (was[chat]) runs[chat] = was[chat]
+      else if (chat === sid) runs[chat] = { list: [], key: '', at: 0, failed: true }
+    }
+    const chats = Object.keys(runs)
+    if (chats.length !== Object.keys(was).length || chats.some(chat => runs[chat] !== was[chat])) put({ ...store.get(), runs })
+  }
+  const asking = new Map() // chat -> { again }: one question at a time for each
+  const askCommands = sid => {
+    if (asking.has(sid)) {
+      asking.get(sid).again = true
+      return
+    }
+    const ask = { again: false }
+    asking.set(sid, ask)
+    ;(async () => {
+      let list = null
+      try {
+        const answer = await host.request(`plugin.${ID}.read`, { what: 'commands', session_id: sid }, 8000)
+        list = answer && answer.off ? [] : answer && Array.isArray(answer.commands) ? answer.commands : null
+      } catch {
+        list = null
+      }
+      asking.delete(sid)
+      if (disposed) return
+      keep(sid, list)
+      if (ask.again && chatsOnScreen().includes(sid)) askCommands(sid)
+    })()
+  }
+  const askChats = () => { if (!disposed && canAsk()) chatsOnScreen().forEach(askCommands) }
 
   const refresh = () => {
+    askChats()
     if (inflight) return inflight
     inflight = (async () => {
       try {
@@ -523,6 +578,10 @@ function startData(ctx, store) {
   for (const pane of [visible, wide, $wideOpen]) {
     if (!pane || typeof pane.listen !== 'function') continue
     const stop = safe(() => pane.listen(on => { if (on) wake() }), null)
+    if (typeof stop === 'function') safe(() => ctx.onDispose(stop), null)
+  }
+  for (const chats of [hostState('focusedSessionId'), $strips]) { // another chat on screen: its commands, not the last one's
+    const stop = safe(() => chats.listen(() => { keep('', null); askChats() }), null)
     if (typeof stop === 'function') safe(() => ctx.onDispose(stop), null)
   }
   void tick()
@@ -916,11 +975,12 @@ function Panel({ ctx, store, refresh, wide = false }) {
   const forYou = box ? box.total : counts.owner + marked + asking
   const commands = list => (list.length ? h('div', { className: 'fm-runs', role: 'group', 'aria-label': 'Commands' },
     h('h2', { className: 'fm-group-label' }, 'Commands'),
-    list.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: null, pane: true }))) : null)
+    list.map(run => h(Run, { key: run.id, ctx, run, at: run.at, sessionId: null, pane: true }))) : null)
   const chat = where ? h(ThisChat, { ctx, state, where, sid: focused }) : null
   let shown
   // What this chat asked shows where it was asked: a merge's card, a result to read.
-  const ours = commands(all.filter(r => (!r.read || held.includes(r.id)) && r.sessions.includes(focused)))
+  const here = all.filter(r => r.chats.includes(focused))
+  const ours = commands(here.filter(r => !r.read || held.includes(r.id)))
   const at = wide ? 'wide-' : ''
   const elsewhere = useWideShown() && !wide // the same thing twice, side by side, is only confusing
   const change = open && focused && !gone ? h(ChangeView, { key: JSON.stringify({ ...open, reject: undefined }), at, ctx, sid: focused, open, scope, items, current: where && where.target ? where.target.branch : '' }) : null
@@ -930,7 +990,11 @@ function Panel({ ctx, store, refresh, wide = false }) {
     shown = h('div', { className: 'fm-view' }, chat, ours,
       focused && scope ? h(RepositoryView, { key: scope, ctx, sid: focused, scope, items }) : h('p', { className: 'fm-note' }, focused ? 'Choose a repository to see its branch, pull requests and issues.' : 'Open a chat to see its repository.'))
   } else if (view === 'activity') {
-    shown = h('div', { className: 'fm-view' }, commands([...fresh, ...all.filter(r => r.read)]) || h('p', { className: 'fm-note' }, 'What you ask Foreman today, here or with /foreman in a chat, stays in this list with its result.'))
+    shown = h('div', { className: 'fm-view' }, commands([...here.filter(r => !r.read), ...here.filter(r => r.read)]) || h('p', { className: 'fm-note' },
+      !canAsk() ? 'This Hermes Desktop cannot ask for a chat’s commands. What they answered is in their chat: type /foreman result there.'
+        : !focused ? 'Open a chat to see what you asked Foreman in it.'
+          : ((state.runs || {})[focused] || {}).failed ? 'Foreman did not answer about this chat’s commands. Type /foreman result in the chat to read the last one.'
+            : 'What you ask Foreman today in this chat, here or with /foreman, stays in this list with its result. Another chat’s is in that chat.'))
   } else {
     // Which repository this chat acts on is above its chat box and in Repository; here, only when that needs the person.
     shown = h('div', { className: 'fm-view' }, where && (!where.target || where.differs) ? chat : null, commands(all.filter(r => !r.read || held.includes(r.id))),
@@ -954,7 +1018,7 @@ function Panel({ ctx, store, refresh, wide = false }) {
           canOpenSettings(ctx) ? h('button', { type: 'button', className: 'fm-run-show', onClick: openSettings }, 'Settings') : null)),
       box ? h(FirstLine, { box, read: asker && typeof host.request === 'function' ? waiting : null, again: askAgain }) : null,
       // The first line has the number already: on its tab it is for who looks at another one.
-      h(Tabs, { ctx, at, counts: { you: box && view === 'you' ? 0 : forYou, activity: fresh.filter(r => r.state !== 'choose' && r.state !== 'confirm').length } })),
+      h(Tabs, { ctx, at, counts: { you: box && view === 'you' ? 0 : forYou, activity: here.filter(r => !r.read && r.state !== 'choose' && r.state !== 'confirm').length } })),
     wide ? h('div', { className: 'fm-sides', 'data-open': change ? 'true' : undefined },
       h('div', { className: 'fm-scroll', role: 'tabpanel', id: `${at}fm-view`, 'aria-labelledby': `${at}fm-tab-${view}` }, shown),
       change ? h('section', { className: 'fm-scroll fm-side', 'aria-label': 'The change' }, change) : null)
@@ -1162,6 +1226,7 @@ function Confirm({ ctx, run, card, sid }) {
     h('p', { className: 'fm-confirm-what' }, 'Exactly commit ', h('code', { title: card.head }, card.head.slice(0, 7)),
       card.base ? ` into ${card.base}` : '', ` · ${card.method}`, card.closes.length ? ` · closes ${card.closes.join(', ')}` : '', ' · deletes its branch on GitHub (a fork\'s stays)'),
     card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
+    card.late ? h('p', { className: 'fm-confirm-warn' }, card.late) : null,
     card.ci && !passing ? h('p', { className: 'fm-confirm-warn' }, card.ci) : null,
     card.notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, card.notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
     h('div', { className: 'fm-actions' },
@@ -1179,8 +1244,8 @@ function Run({ ctx, run, at, sessionId, pane }) {
   const running = run.state === 'running'
   const time = clock(run.elapsed + (running && at ? Math.max(0, now - at) / 1000 : 0))
   const read = { command: `/foreman result ${run.id}`, mode: 'submit' }
-  if (run.state === 'choose' && !run.read) return h(Choose, { ctx, run, sessionId: sessionId || run.sessions[run.sessions.length - 1] || null, pane })
-  if (run.card && !run.read) return h(Confirm, { ctx, run, card: run.card, sid: sessionId || run.sessions[run.sessions.length - 1] || null })
+  if (run.state === 'choose' && !run.read) return h(Choose, { ctx, run, sessionId: sessionId || run.chats[0], pane })
+  if (run.card && !run.read) return h(Confirm, { ctx, run, card: run.card, sid: sessionId || run.chats[0] })
   const row = h('div', { className: 'fm-run', 'data-state': run.state, 'data-read': run.read ? 'true' : 'false' },
     h('span', { className: 'fm-run-dot', 'aria-hidden': true }),
     h('span', { className: 'fm-run-command', title: run.command }, run.command),
@@ -1639,14 +1704,20 @@ function Strip({ ctx, store }) {
   const session = sdk.useComposerSession() || {}
   const ids = [session.sessionId, session.storedSessionId].filter(id => typeof id === 'string' && id)
   const seen = useValue($seen)
-  const runs = runsOf(state, seen).filter(r => !r.read && r.sessions.some(s => ids.includes(s))).slice(0, 3)
+  const chat = ids[0] || ''
+  useEffect(() => { // while it is on screen, its commands are asked for
+    if (!chat) return undefined
+    $strips.set([...$strips.get(), chat])
+    return () => { const all = [...$strips.get()]; all.splice(all.indexOf(chat), 1); $strips.set(all) }
+  }, [chat])
+  const runs = runsOf(state, seen).filter(r => !r.read && r.chats.some(s => ids.includes(s))).slice(0, 3)
   const where = useWhere(ids[0] || null)
   const target = where && where.target
   useEffect(() => { if (where) learnChat(session.storedSessionId, session.sessionId, where) }, [where, session.storedSessionId])
   if (!runs.length && !target) return null
   return h('div', { className: 'fm-strip', role: 'group', 'aria-label': 'Foreman' },
     target ? h(StripWhere, { ctx, state, where, sid: ids[0] }) : null,
-    runs.map(run => h(Run, { key: run.id, ctx, run, at: state.at, sessionId: session.sessionId || session.storedSessionId })))
+    runs.map(run => h(Run, { key: run.id, ctx, run, at: run.at, sessionId: session.sessionId || session.storedSessionId })))
 }
 
 // ─── the chat list: what waits in each chat, and that Foreman works there ─────────────────────────────────────────
@@ -1682,7 +1753,7 @@ function ChatBadge({ store, sessionId }) {
   const chat = useValue($chats)[sessionId]
   const seen = useValue($seen)
   const own = [sessionId, chat && chat.live].filter(Boolean)
-  const runs = runsOf(state, openSeen(state, seen)).filter(r => !r.read && r.sessions.some(s => own.includes(s)))
+  const runs = runsOf(state, openSeen(state, seen)).filter(r => !r.read && r.chats.some(s => own.includes(s))) // of a chat on screen only
   const yours = chat ? yoursOf(itemsOf(state).filter(i => i && (chat.ids.includes(i.id) || str(i.root) === chat.path))) : []
   const waits = yours.length + runs.filter(r => openQuestion(itemsOf(state), r) && !askedOf(yours, r)).length +
     (chat ? asksOf(state).filter(a => str(a.root) === chat.path).length : 0)
@@ -1699,14 +1770,15 @@ const $notices = atom(false) // off until the person turns it on, on this comput
 
 // What waits, { id, what: the thing to decide } each, and of a change { change, head, repo, old, off }; null when it is not
 // known. `old`: a pull request that was already open when Foreman first asked GitHub about its repository, and that nobody
-// asks about. `off`: put off.
-function waitingNow(state) {
+// asks about; and a question in the first answer of a chat (none of its chats is in `heard`): it waited there already, and
+// opening a chat, or coming back to it, is not news. `off`: put off.
+function waitingNow(state, heard) {
   if (!state.snapshot || PROBLEMS[state.snapshot.problem] || (boxOf(state) || {}).problem) return null
   const items = itemsOf(state)
   const yours = yoursOf(items)
   return [...sortItems(items).filter(r => r.group === 'owner' || r.group === 'later').map(({ item: i, group }) => ({ change: true, id: i.id, what: i.id, repo: i.repo,
     head: i.target.kind === 'pr' ? str(i.head) : '', old: i.baseline === true && i.why === 'ready', off: group === 'later' })),
-  ...runsOf(state).filter(r => openQuestion(items, r) && !r.read).map(r => ({ id: r.id, what: (askedOf(yours, r) || r).id })),
+  ...runsOf(state).filter(r => openQuestion(items, r) && !r.read).map(r => ({ id: r.id, what: (askedOf(yours, r) || r).id, old: !r.chats.some(chat => heard.includes(chat)) })),
   ...asksOf(state).map(a => ({ id: str(a.id), what: str(a.id) }))]
 }
 
@@ -1719,8 +1791,9 @@ function watchNotices(ctx, store) {
   // The changes that were in the list once, by id, with its commit: one that leaves it and comes back (put off and put
   // back, for one) is news again only with another commit. A question or an exception asked again is a new one.
   const told = new Map()
+  let heard = [] // the chats on screen that had answered about their commands
   const look = state => {
-    const now = waitingNow(state)
+    const now = waitingNow(state, heard)
     if (!now) return
     const box = boxOf(state)
     // The first list is where it starts from: nothing of it is news. Neither is the first one of a Foreman that was
@@ -1735,6 +1808,7 @@ function watchNotices(ctx, store) {
     }
     for (const id of [...told.keys()].slice(0, Math.max(0, told.size - MAX_TOLD))) told.delete(id)
     known = { ids: now.map(x => x.id), counted: Boolean(box), unasked: box ? box.unchecked.filter(u => u.why === 'not asked yet').map(u => u.repo) : [] }
+    heard = Object.keys(state.runs || {}).filter(chat => !state.runs[chat].failed)
     if (!news || ctx.storage.get('notices', false) !== true) return // asked again: another window may have turned them off
     safe(() => ctx.os.notify({ title: 'Foreman', body: news === 1 ? 'Something waits for your decision.' : `${news} things wait for your decision.`,
       onActivate: () => { $open.set(null); $view.set('you'); reveal(ctx) } }), null)

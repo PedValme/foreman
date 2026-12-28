@@ -594,7 +594,10 @@ def run_or_ask(fn: Callable[..., str], typed: str, rest: str, keys: tuple, platf
 
 
 def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = "", **kwargs) -> str:
-    return running.shown(_reply(raw_args, session_id, session_key, **kwargs))
+    platform = kwargs.get("platform")
+    platform = platform if isinstance(platform, str) else gate._session_env("HERMES_SESSION_PLATFORM")
+    with running.called_by(getattr(kwargs.get("source"), "user_id", None), platform.lower() in gate.LOCAL_PLATFORMS):
+        return running.shown(_reply(raw_args, session_id, session_key, **kwargs))
 
 
 # A phone's keyboard writes two dashes as one long one: `\u2014close` would be posted as the words of a public comment, and
@@ -679,7 +682,7 @@ def _answer_choice(rest: str, keys: tuple, platform: Optional[str]) -> Optional[
     if button:
         arg = button.group(1)
         if choice is None or choice.id != button.group(2):  # never another question's number, nor a list's
-            running.close_card(button.group(2))
+            running.close_card(button.group(2), running.caller(keys))
             return "Foreman: that question is no longer open, so nothing was changed. Type the command again.", None
     if choice is None:
         return None

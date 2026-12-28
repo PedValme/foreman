@@ -24,7 +24,7 @@ import os
 import re
 import stat
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 PIPELINE_FILE = "pipeline.json"
 META_FILE = "pipeline-meta.json"  # pipeline.py: here only what GitHub last answered per repository
@@ -276,12 +276,14 @@ def read_snapshot(path: Optional[str] = None) -> dict:
     return {**out, "asks": asks} if asks else out
 
 
-def read_commands(directory: Optional[str] = None, now: Optional[float] = None) -> list:
+def read_commands(directory: Optional[str] = None, now: Optional[float] = None,
+                  mine: Optional[Callable[[dict], bool]] = None) -> list:
     """The day's ``/foreman`` commands (``running.py`` writes one record each), the newest first: ``{"id", "command",
     "sessions", "state", "elapsed", "headline", "output", "cut", "read", "options", "card"}``; ``read`` when the chat has the
     result, ``options`` the repositories to choose from when ``state`` is ``choose``, ``card`` the
     merge to confirm when it is ``confirm``. ``elapsed`` is in seconds,
-    counted here: the window may be on another machine, with another clock. Never raises."""
+    counted here: the window may be on another machine, with another clock. ``mine`` says of a record whether the one who
+    asks may see it (``running.mine``): the route, which cannot tell who asks, serves none. Never raises."""
     directory = directory or os.path.join(data_dir(), RUNNING_DIR)
     now = time.time() if now is None else now
     try:
@@ -296,10 +298,11 @@ def read_commands(directory: Optional[str] = None, now: Optional[float] = None) 
             if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_RUN_BYTES:
                 continue
             with open(path, "r", encoding="utf-8") as fh:
-                command = normalize_command(json.load(fh), name[:-5], now)
+                raw = json.load(fh)
+            command = normalize_command(raw, name[:-5], now)
         except (OSError, ValueError, RecursionError):
             continue
-        if command is not None:
+        if command is not None and (mine is None or mine(raw)):
             out.append(command)
     out.sort(key=lambda c: (c[1]["read"], -c[0]))  # what is running or unread is never crowded out
     return [c[1] for c in sorted(out[:MAX_COMMANDS], key=lambda c: c[0], reverse=True)]

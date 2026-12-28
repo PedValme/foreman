@@ -53,10 +53,19 @@ class PanelRouteCase(unittest.TestCase):
     def test_an_updated_reader_answers_without_a_restart(self):
         self.ask()
         self.write(self.source.replace('"choose"', '"nothing"'))  # the version before: it did not know a question
-        self.assertEqual(self.route.pipeline()["commands"], [])
+        self.assertEqual(self.route.reader().read_commands(), [])
         self.write(self.source)
-        [shown] = self.route.pipeline()["commands"]
+        [shown] = self.route.reader().read_commands()
         self.assertEqual((shown["state"], shown["options"]), ("choose", ["/w/cart"]))
+
+    def test_it_returns_nothing_of_a_command(self):
+        """It cannot tell which chat asks. That a question waits is in the count of what waits, as a number only."""
+        self.ask()
+        said = self.route.pipeline()
+        self.assertEqual(set(said), {"version", "items", "problem", "inbox"})
+        self.assertEqual(said["inbox"]["total"], 1)
+        for word in ("/foreman review", "a" * 12, "Which?", "cart"):
+            self.assertNotIn(word, json.dumps(said))
 
     def test_the_same_reader_is_not_read_twice(self):
         self.assertIs(self.route.reader(), self.route.reader())

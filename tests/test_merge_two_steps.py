@@ -136,7 +136,7 @@ class TwoSteps(MergeCase):
     def test_an_answer_after_the_merge_began_says_so(self):
         self.slash("merge 7")
         [card] = self.cards()
-        running.take_card(card["id"])
+        self.assertIsNotNone(running.take_card(card["id"], KEYS))
         board._merging.add((board._same_place(self.root), 7))
         self.assertIn("already under way", self.slash("merge 7 --cancel " + card["id"]))
 
