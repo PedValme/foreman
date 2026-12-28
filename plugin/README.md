@@ -322,7 +322,8 @@ gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-he
 - **no review stored in Foreman blocks it.** Only you go over a block, with `/foreman merge`.
 
 If GitHub does not answer within the hook's 18 seconds it is refused, and so is a change too large to be read in them: a diff of about 700 KB in one commit (less
-when several go over the same lines), or a line of more than 10,000 characters, also one that did not change in a file or a part of it that is read (a minified file, a notebook with
+when several go over the same lines), or a line of more than 10,000 characters, even an unchanged one, when it is next to the change or in a file
+  Foreman reads whole (a minified file, a notebook with
 images). That one is yours to merge. A SARIF report committed in the repository and named in `.foreman.json` counts in that size. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
 command stay refused, and so does everything where the option is not there. The change's line in `/foreman pipeline` says that the
 agent was allowed to merge and under which check, and with notices on you are told; since that is written in a hook, the notice goes out with the next
@@ -345,6 +346,8 @@ did it, since you may have merged it there yourself.
 - **An older GitHub Enterprise** that does not say whether a pull request's base has a merge queue (`isMergeQueueEnabled`) is refused.
 - **Nobody looks at the rest.** Failing CI is not a reason to refuse here: make what has to pass required on GitHub. A commit that somebody else
   pushed to the agent's own branch is not told apart.
+- **Time.** A file built for that purpose might still keep Foreman busy past the harness's limit, and in Claude Code the command then goes on: the lock
+  is the check required on GitHub.
 - **It is the same gate.** An agent that hides its commands gets past this as past the rest (*Known limits*): it does not give
   the agent's account anything that it could not do already.
 
