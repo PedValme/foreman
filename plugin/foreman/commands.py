@@ -603,8 +603,9 @@ def handle_slash(raw_args: str = "", session_id: str = "", session_key: str = ""
 # A phone's keyboard writes two dashes as one long one: `\u2014close` would be posted as the words of a public comment, and
 # `\u2014repo x` would leave the command on the chat's own repository. Whole options only, and only where options go (before
 # the words of a note, or closing the command): inside a note, a dash is the person's own.
-_LONG_OPTION = re.compile("[\u2013\u2014](repo|close|yes|head|fresh|squash|merge|rebase|confirm|cancel|deny|undo|pin|for)(?:=.*)?")
-_TAKES_A_VALUE = ("--repo", "--head", "--confirm", "--cancel", "--for")
+_LONG_OPTION = re.compile("[\u2013\u2014](repo|close|yes|head|fresh|squash|merge|rebase|confirm|anyway|cancel|deny|undo|pin|for"
+                          "|over-review|without-review)(?:=.*)?")
+_TAKES_A_VALUE = ("--repo", "--head", "--confirm", "--anyway", "--cancel", "--for", "--over-review")
 
 
 def _short_dashes(raw: str) -> str:

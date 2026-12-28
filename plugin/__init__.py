@@ -3,8 +3,8 @@
 Registers two hooks (``pre_tool_call``, ``pre_verify``), one slash command (``/foreman``) and two tools
 (``foreman_check``, ``foreman_review``). The detector lives in ``foreman/detector.py`` and also runs on its own in
 CI. ``/foreman review`` asks a second model through ``ctx.llm`` (``foreman/review.py``); with ``auto_review`` set to
-``merge`` (the default) ``/foreman merge`` runs it first, and with ``finish`` the agent's ``foreman_review`` tool runs
-it inside the turn (``foreman/finish.py``). The board, merge and reject live in ``foreman/board.py``; the state of
+``finish`` the agent's ``foreman_review`` tool runs it inside the turn (``foreman/finish.py``). ``/foreman merge`` only
+shows the review that is stored: it never waits for a model. The board, merge and reject live in ``foreman/board.py``; the state of
 each change, from the gate to the merge, in ``foreman/pipeline.py``.
 """
 from .foreman import act, board, commands, finish, gate, read, review, where
@@ -13,7 +13,7 @@ from .foreman import act, board, commands, finish, gate, read, review, where
 def register(ctx):
     board.bind(ctx)   # ask_choice and dispatch_tool, from /foreman use, merge and reject only
     gate.bind(ctx)    # ctx.session_cwd(), to find the session's repository
-    review.bind(ctx)  # ctx.llm: /foreman review, /foreman merge (auto_review: merge) and foreman_review (finish)
+    review.bind(ctx)  # ctx.llm: /foreman review, "Review first" and foreman_review (auto_review: finish)
     review.register_task(ctx)  # "Foreman review" in Hermes's auxiliary-model pickers; default: the first fallback
     ctx.register_hook("pre_tool_call", gate.on_pre_tool_call)
     ctx.register_hook("pre_verify", gate.on_pre_verify)

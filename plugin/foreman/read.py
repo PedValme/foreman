@@ -294,7 +294,7 @@ def _waits(v: dict, blocks: bool, note: str, unpushed: str) -> list:
         out += board.holds(v)
     if unpushed:
         out.append(("unpushed", unpushed))
-    if blocks and pipeline.level() != "off":
+    if blocks:  # the only one that does not stop a merge: the person may merge over it
         out.append(("review", board.REVIEW_BLOCKS))
     return [{"kind": kind, "text": _said(text, panel_api.MAX_TEXT)} for kind, text in out]
 

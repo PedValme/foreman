@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextvars
 import functools
 import hashlib
 import json
@@ -2459,6 +2460,25 @@ _MAX_ADDED_BYTES = 10 * 1024 * 1024
 _MAX_LARGE_BYTES = 4 * 1024 * 1024
 
 
+class Deadline:
+    """One limit for everything a command does before it answers: every git and ``gh`` call takes what is left of it.
+    ``stuck`` names the first step that ran into it."""
+
+    def __init__(self, seconds: float):
+        self.seconds, self.end, self.stuck = seconds, time.monotonic() + seconds, ""
+
+    def left(self) -> float:
+        return self.end - time.monotonic()
+
+    def ran_out(self, step: str) -> None:
+        if not self.stuck and self.left() <= 0:
+            self.stuck = step
+
+
+# The limit of the command under way, for the calls made in its context; None where there is none (a hook has its own).
+WITHIN: contextvars.ContextVar = contextvars.ContextVar("foreman_within", default=None)
+
+
 class Repo:
     """A git working tree, with an optional deadline shared by every git call (the hook has a time budget)."""
 
@@ -2466,6 +2486,9 @@ class Repo:
         """``deadline`` is a ``time.monotonic()`` instant shared with other work; ``budget`` starts a new one."""
         self.root = root
         self.deadline = deadline if deadline is not None else (time.monotonic() + budget if budget else None)
+        self._within = WITHIN.get()
+        if self._within is not None:
+            self.deadline = self._within.end if self.deadline is None else min(self.deadline, self._within.end)
         self._empty_tree = None
         self.timed_out = ""  # the first git call that ran out of time: ``try_git`` answers None to that too
 
@@ -2473,11 +2496,16 @@ class Repo:
         self.timed_out = self.timed_out or message
         return GitTimeout(message)
 
+    def _ran_out(self, name: str) -> None:
+        if self._within is not None:
+            self._within.ran_out("git %s" % name)
+
     def git(self, *args: str, ok_codes=(0,), stdin: bytes = b"") -> str:
         timeout = None
         if self.deadline is not None:
             timeout = self.deadline - time.monotonic()
             if timeout <= 0:
+                self._ran_out(args[0])
                 raise self._timeout("time budget exhausted before `git %s`" % args[0])
         env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
         kwargs = {}
@@ -2491,6 +2519,7 @@ class Repo:
                                cwd=self.root, input=stdin,
                                capture_output=True, timeout=timeout, env=env, **kwargs)
         except subprocess.TimeoutExpired:
+            self._ran_out(args[0])
             raise self._timeout("`git %s` timed out" % args[0])
         except OSError as e:
             raise GitError("cannot run git: %s" % e)

@@ -572,7 +572,8 @@ class OnThePhone(BoardCase):
 
     def test_the_short_question_and_the_same_merge(self):
         self.assertEqual(self.question("mobile", checks=[self.PASSING]),
-                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\nCloses: #3\nIts branch on GitHub is deleted (a fork's stays).")
+                         "Merge PR #7 of acme/widgets (fffffff, squash) into main?\nChange things\n"
+                         "No second model has reviewed this change.\nCloses: #3\nIts branch on GitHub is deleted (a fork's stays).")
         self.assertEqual([a["command"] for _n, a in board._CTX.dispatched],
                          ["gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit " + OID])
         self.assertTrue(self.question("mobile", checks=[self.FAILING]).startswith("WARNING: CI failing (1 of 1)."))

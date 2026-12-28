@@ -368,7 +368,18 @@ def normalize_command(raw: Any, run_id: str, now: float) -> Optional[tuple]:
         "read": raw.get("delivered") is True,
         "options": options,
         "card": card,
+        "then": _then(raw.get("then")) if state == "done" else None,
     }
+
+
+def _then(raw: Any) -> Optional[dict]:
+    """The pull request a review was of: what the pane goes on with."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("head"), str) or not _SHA.match(raw["head"]):
+        return None
+    number, path = count(raw.get("number"), 1, 10 ** 9), text(raw.get("path"), 4096)
+    return None if number is None or not path else {
+        "number": number, "head": raw["head"], "path": path, "repo": text(raw.get("repo"), MAX_SHORT) or "",
+        "blocked": raw.get("blocked") is True}
 
 
 def normalize_card(raw: Any) -> Optional[dict]:
@@ -385,7 +396,18 @@ def normalize_card(raw: Any) -> Optional[dict]:
             "title": text(raw.get("title"), MAX_TITLE) or "", "base": text(raw.get("base"), MAX_SHORT) or "",
             "ci": text(raw.get("ci"), MAX_SHORT) or "", "closes": lines(raw.get("closes"), 10),
             "notes": lines(raw.get("notes"), 8), "unreviewed": text(raw.get("unreviewed"), MAX_SHORT) or "",
-            "late": text(raw.get("late"), MAX_SHORT) or ""}
+            "late": text(raw.get("late"), MAX_SHORT) or "", "review": _card_review(raw.get("review"), lines)}
+
+
+def _card_review(raw: Any, lines: Callable[[Any, int], list]) -> Optional[dict]:
+    """What a merge's card says of the stored review (``board._review_for_merge``)."""
+    if not isinstance(raw, dict) or raw.get("state") not in ("passed", "none", "failed", "blocked"):
+        return None
+    found = [f for f in (raw.get("findings") if isinstance(raw.get("findings"), list) else [])[:MAX_ITEMS] if isinstance(f, dict)]
+    return {"state": raw["state"], "line": text(raw.get("line"), MAX_TITLE) or "", "notes": lines(raw.get("notes"), 8),
+            "can": raw.get("can") is True, "first": raw.get("first") is True,
+            "findings": [dict({k: text(f.get(k), 600) or "" for k in ("severity", "file", "title", "why", "quote", "fix")},
+                              line=count(f.get("line"), 0, 10 ** 9) or 0) for f in found]}
 
 
 def _moment(value: Any) -> Optional[float]:

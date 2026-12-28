@@ -74,7 +74,7 @@ class Choice(str):
 class MergeCard(str):
     """A merge that waits for the person's confirmation in Desktop (``board._merge``): the text the chat shows, what the
     card draws (``shown``) and what a confirmation is held to (``held``: the repository, the pull request, its exact
-    head, the method, and why it was not reviewed). Answered once, by its id."""
+    head, the method, why it was not reviewed and the reviewer's block it showed). Answered once, by its id."""
 
     def __new__(cls, text: str, shown: dict, held: dict):
         self = super().__new__(cls, text)
@@ -88,7 +88,16 @@ class Placed(str):
 
     def __new__(cls, text: str, where: str):
         self = super().__new__(cls, text)
-        self.where = where
+        self.where, self.then = where, getattr(text, "then", None)
+        return self
+
+
+class Reviewed(str):
+    """A review's reply with ``then``, the pull request it was of (``review._what_next``): the pane offers to go on with it."""
+
+    def __new__(cls, text: str, then: dict):
+        self = super().__new__(cls, text)
+        self.then = then
         return self
 
 
@@ -158,7 +167,7 @@ def keep_card(card: MergeCard, sessions: list) -> None:
 
 
 def close_cards(root: str, number: int) -> None:
-    """The pull request was merged: no card of it waits for an answer."""
+    """The pull request was merged, or sent back: no card of it waits for an answer."""
     with _lock:
         old = [i for i, c in _cards.items() if (c.held["root"], c.held["number"]) == (root, number)]
         for i in old:
@@ -345,6 +354,21 @@ def in_place(work: Callable[[], str], command: str, sessions: list, ctx: Any, pl
             _save(job.record)
 
 
+def say_working(text: str, ctx: Any, platform: Optional[str]) -> None:
+    """``text`` in the chat now, from inside a command that goes on for minutes: a message where Hermes can post one, a line
+    in the classic terminal. On the phone its own notice says it (``in_place``). Never raises."""
+    if _NOTICE.get() is not None:
+        return
+    post = getattr(ctx, "post_message", None)
+    try:
+        if callable(post) and getattr(post(text), "ok", True) is not False:
+            return
+        if (platform or "").lower() == "cli":  # never an adapter's: its standard output is its answer
+            print(text, flush=True)
+    except Exception:
+        logger.warning("foreman: cannot say that a review is running", exc_info=True)
+
+
 def asker(ask: Callable) -> Callable:
     """``ask``, without a notice while the person decides: the question is the news. After it the wait starts again."""
     notice = _NOTICE.get()
@@ -452,7 +476,7 @@ def records() -> list:
 class _Job:
     def __init__(self, key: Optional[tuple], command: str, sessions: list):
         self.key, self.done, self.acknowledged, self.text = key, threading.Event(), False, ""
-        self.quiet = False
+        self.quiet = self.clicked = False
         now = time.time()
         self.record = {"id": uuid.uuid4().hex[:12], "command": command, **owner(sessions), "state": "running",
                        "started": now, "beat": now, "finished": None, "text": "", "background": False, "delivered": False}
@@ -485,6 +509,8 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
     with _lock:
         job.text = text
         job.record.update(state=state, finished=time.time(), text=text[:MAX_RESULT], where=getattr(text, "where", ""))
+        if getattr(text, "then", None):
+            job.record["then"] = text.then
         if job.record.get("setting"):
             job.record["delivered"] = True
         late = job.acknowledged
@@ -504,7 +530,9 @@ def _work(job: _Job, work: Callable[[], str], ctx: Any) -> None:
                 if state in OPEN else
                 "`/foreman result` prints it in the chat."))
             if getattr(sent, "ok", True) is False:  # Hermes answers a refusal, it does not raise
-                logger.warning("foreman: the notice that a command finished was refused: %s",
+                # Expected of a button's: Hermes binds no chat to a plugin method, and the window that asked says it itself.
+                logger.log(logging.DEBUG if job.clicked else logging.WARNING,
+                           "foreman: the notice that a command finished was refused: %s",
                                detector.one_line(getattr(sent, "error", ""), 200))
         except Exception:
             logger.warning("foreman: cannot say that a command finished", exc_info=True)
@@ -546,11 +574,12 @@ def _acknowledge(record: dict) -> str:
             "here.\n%s" % (record["command"], since, PANEL_OFF))
 
 
-def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, quiet: bool = False,
+def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any, clicked: bool = False,
            at: Optional[str] = None, setting: bool = False) -> tuple:
     """(the job, None) of ``command`` in its thread, one however often it is asked for; or (None, its record) when it
-    runs in a thread this module does not hold. ``quiet``: started from the interface, which shows how it goes, so no
-    chat waits for it and no notice is sent. ``at``: the folder it is about, when its words do not say which.
+    runs in a thread this module does not hold. ``clicked``: started from the interface, which shows how it goes, so no
+    chat waits for it, and a notice says that it ended only of a review, which takes minutes. ``at``: the folder it is about,
+    when its words do not say which.
     ``setting``: a change of a setting, read on the page it was made from: it is never news, nor a chat's last result."""
     shown = detector.one_line(command, 160)
     who = caller(sessions)
@@ -574,8 +603,9 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
                 job.record["at"] = at
             if setting:
                 job.record["setting"] = True
-            if quiet:
-                job.quiet = job.acknowledged = job.record["background"] = True
+            if clicked:
+                job.clicked = job.acknowledged = job.record["background"] = True
+                job.quiet = name != "review"
             _jobs[key or job.record["id"]] = job
             _save(job.record)
             fresh = True
@@ -593,7 +623,7 @@ def _begin(work: Callable[[], str], name: str, command: str, sessions: list, ctx
 def start(work: Callable[[], str], name: str, command: str, sessions: list, ctx: Any = None,
           at: Optional[str] = None, setting: bool = False) -> str:
     """Run ``work`` for a click in the interface: the id of its record, at once. Its result stays unread in the pane."""
-    job, other = _begin(work, name, command, sessions, ctx, quiet=True, at=at, setting=setting)
+    job, other = _begin(work, name, command, sessions, ctx, clicked=True, at=at, setting=setting)
     return job.record["id"] if job is not None else other["id"]
 
 

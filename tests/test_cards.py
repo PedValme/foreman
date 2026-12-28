@@ -121,6 +121,8 @@ class QuestionsOfAMerge(PipelineCase):
         ctx = FakeCtx(FakeLlm(parsed=answer()), choice=choice, can_ask=can_ask)
         review._CTX = ctx
         board.bind(ctx)
+        # reviewed before, as a person does: a merge makes no review
+        review.record_in_pipeline(review.run_review("7", where=self.root), then="awaiting_owner")
         commands.handle_slash(args, session_key=KEYS[0])
 
     def stage(self):

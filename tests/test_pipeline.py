@@ -521,45 +521,54 @@ class MergeWithReview(PipelineCase):
         board.bind(ctx)
         return ctx, commands.handle_slash(args, session_key=KEYS[0])
 
-    def test_verified_blocking_finding_refuses_even_with_yes(self):
+    def reviewed(self, llm, args="review 7"):
+        """The person's own review, before the merge: a merge never makes one."""
+        return self.merge(llm, args)[1]
+
+    def test_verified_blocking_finding_is_never_covered_by_yes(self):
         llm = FakeLlm(parsed=answer([finding("BLOCKING", "app.py", "value = compute_total(1, 2)",
                                              "Wrong total")], "BLOCK"))
-        ctx, out = self.merge(llm, "merge 7 --yes")
-        self.assertIn("Foreman will not merge PR #7: the second-model review found blocking problems", out)
+        self.reviewed(llm)
+        ctx, out = self.merge(llm, "merge 7 --yes", can_ask=False)
+        self.assertIn("PR #7 was not merged", out)
         self.assertIn("BLOCKING app.py:1 — Wrong total", out)
         self.assertEqual(ctx.dispatched, [])
         self.assertEqual(len(llm.calls), 1)
         item = pipeline.get("acme/widgets#pr:7")
-        # a merge-time review that fails is a failed review, not a bounce back to the agent (no finish loop ran)
-        self.assertEqual((item["stage"], item["bounces"], pipeline.stage_of(item, "merge")["status"]),
-                         ("review", 0, "refused"))
+        # a person's review that fails is a failed review, not a bounce back to the agent (no finish loop ran)
+        self.assertEqual((item["stage"], item["bounces"]), ("review", 0))
         self.assertNotIn("bounced", pipeline.line(item))
         self.assertIn("review FAIL", pipeline.line(item))
-        ctx, _out = self.merge(llm, "merge 7 --yes")  # asked again, same head: the stored review, no new call
+        ctx, _out = self.merge(llm, "merge 7 --yes", can_ask=False)  # asked again, same head: the stored review, no new call
         self.assertEqual(len(llm.calls), 1)
         self.assertEqual(ctx.dispatched, [])
 
     def test_notes_are_in_the_question(self):
         llm = FakeLlm(parsed=answer([finding("HIGH", "app.py", "value = compute_total(1, 2)", "Overflow")],
                                     "CONCERNS"))
+        self.reviewed(llm)
         ctx, out = self.merge(llm, choice="merge")
         question = ctx.asked[0][0]
         self.assertTrue(question.startswith("Review notes:\n"), question)
         self.assertIn("\n- HIGH app.py:1 — Overflow\n", question)
         self.assertIn(review.SAME_MODEL, question)  # the fake ctx grants no other model
         self.assertIn("merged PR #7", out)
-        self.assertIn("reviewed PR #7 at fffffff with the second model first", " ".join(out.split()))
+        self.assertIn("Second-model review of fffffff: PASS WITH NOTES", " ".join(out.split()))
+        self.assertEqual(len(llm.calls), 1)
         self.assertEqual(pipeline.get("acme/widgets#pr:7")["stage"], "merged")
-        self.assertEqual([e["kind"] for e in self.sent], ["merged"])
+        self.assertEqual([e["kind"] for e in self.sent][-1], "merged")
 
     def test_concerns_with_nothing_quoted_are_in_the_question(self):
-        ctx, _out = self.merge(FakeLlm(parsed=answer(verdict="CONCERNS")), choice="merge")
+        llm = FakeLlm(parsed=answer(verdict="CONCERNS"))
+        self.reviewed(llm)
+        ctx, _out = self.merge(llm, choice="merge")
         question = ctx.asked[0][0]
         self.assertTrue(question.startswith("Review notes:\n"), question)
         self.assertIn("the model answered CONCERNS and gave nothing that could be checked", " ".join(question.split()))
 
     def test_another_host_says_who_reviewed_and_the_board_drops_its_own_words(self):
         llm = FakeLlm(parsed=answer())
+        self.reviewed(llm)
         ctx = FakeCtx(llm, choice="merge")
         asked = []
 
@@ -571,7 +580,7 @@ class MergeWithReview(PipelineCase):
         review._CTX = ctx
         board.bind(ctx)
         out = commands.handle_slash("merge 7", session_key=KEYS[0])
-        self.assertEqual(asked, [(7, "fffffff", "PASS", False)])
+        self.assertEqual(set(asked), {(7, "fffffff", "PASS", True)})  # the stored one, read again once it was answered
         self.assertIn("Foreman reviewed PR #7 at fffffff before the merge: PASS.\nReviewer: this harness's own "
                       "session\n", out)
         self.assertNotIn("second model", out)
@@ -579,6 +588,7 @@ class MergeWithReview(PipelineCase):
         self.assertIn("merged PR #7", out)
 
     def test_a_host_that_cannot_say_who_reviewed_gets_a_line_that_names_nobody(self):
+        self.reviewed(FakeLlm(parsed=answer()))
         ctx = FakeCtx(FakeLlm(parsed=answer()), choice="merge")
 
         def broken(number, head, record):
@@ -594,29 +604,38 @@ class MergeWithReview(PipelineCase):
         self.assertIn("merged PR #7", out)
 
     def test_could_not_run_is_the_first_line_and_a_person_decides(self):
-        ctx, out = self.merge(FakeLlm(exc=TimeoutError("timed out")), choice="cancel")
+        self.reviewed(FakeLlm(exc=TimeoutError("timed out")))
+        ctx, out = self.merge(None, choice="cancel")
         self.assertTrue(ctx.asked[0][0].startswith("The second-model review could not run (TimeoutError: timed "
-                                                   "out). A person decides"), ctx.asked[0][0])
+                                                   "out).\n"), ctx.asked[0][0])
         self.assertIn("cancelled", out)
         self.assertEqual(ctx.dispatched, [])
-        ctx, out = self.merge(FakeLlm(exc=TimeoutError("timed out")), choice="merge")
+        ctx, out = self.merge(None, choice="merge")
         self.assertEqual(len(ctx.dispatched), 1)
 
     def test_unattended_could_not_run_merges_nothing_even_with_yes(self):
-        ctx, out = self.merge(FakeLlm(exc=TimeoutError("timed out")), "merge 7 --yes", can_ask=False)
+        self.reviewed(FakeLlm(exc=TimeoutError("timed out")))
+        ctx, out = self.merge(None, "merge 7 --yes", can_ask=False)
         self.assertEqual(ctx.dispatched, [])
-        self.assertIn("PR #7 was not merged: the second-model review could not run", " ".join(out.split()))
+        self.assertIn("PR #7 was not merged", " ".join(out.split()))
+        self.assertIn("The second-model review could not run", " ".join(out.split()))
         # Found in a real session: it told the person to type the very `--yes` command it had just refused.
-        self.assertNotIn("To confirm, type", out)
+        typed = out.split("To confirm, type:")[1]
+        self.assertNotIn("--yes", typed)
+        self.assertIn("/foreman merge 7 --without-review --head ffffffffffff", typed)
         self.assertIn("`--yes` does not cover that", " ".join(out.split()))
+        ctx, _out = self.merge(None, "merge 7 --without-review --head ffffffffffff", can_ask=False)
+        self.assertEqual(len(ctx.dispatched), 1)
 
     def test_clean_review_with_yes_merges_without_asking(self):
-        ctx, out = self.merge(FakeLlm(parsed=answer()), "merge 7 --yes", can_ask=False)
+        self.reviewed(FakeLlm(parsed=answer()))
+        ctx, out = self.merge(None, "merge 7 --yes", can_ask=False)
         self.assertEqual(len(ctx.dispatched), 1)
         self.assertIn("merged PR #7 (squash)", out)
 
     def test_the_same_diff_at_a_new_head_needs_no_new_review(self):
         llm = FakeLlm(parsed=answer())
+        self.reviewed(llm)
         ctx, _out = self.merge(llm, choice="cancel")
         board.GH_RUNNER = FakeGh(pr_view(head="e" * 40))  # GitHub's "Update branch": same diff, new head
         ctx, out = self.merge(llm, "merge 7 --yes", can_ask=False)
@@ -631,13 +650,17 @@ class MergeWithReview(PipelineCase):
         self.assertEqual(llm.calls, [])
         self.assertEqual(len(ctx.dispatched), 1)
 
-    def test_review_of_another_head_refuses(self):
-        llm = FakeLlm(parsed=answer())
-        with mock.patch.object(review, "run_review", return_value={
-                "verdict": "PASS", "head": "e" * 40, "findings": [], "target": {"kind": "pr", "ref": "7"}}):
-            ctx, out = self.merge(llm, "merge 7 --yes", can_ask=False)
-        self.assertIn("not of the pull request's head", " ".join(out.split()))
+    def test_a_review_of_another_diff_is_none(self):
+        self.reviewed(FakeLlm(parsed=answer()))
+        with mock.patch.object(review, "pr_target", side_effect=lambda *a, real=review.pr_target: _with_a_line_more(real(*a))):
+            ctx, out = self.merge(None, "merge 7 --yes", can_ask=False)
+        self.assertIn("No second model has reviewed this change.", " ".join(out.split()))
         self.assertEqual(ctx.dispatched, [])
+
+
+def _with_a_line_more(target):
+    target.diff += "+one_more = True\n"
+    return target
 
 
 # ─── auto_review: finish ─────────────────────────────────────────────────────

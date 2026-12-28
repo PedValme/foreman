@@ -9,6 +9,7 @@ subprocess. Everything here is plain text that reads the same in a terminal, the
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -144,12 +145,20 @@ def gh(args: list, cwd: str, timeout: float = GH_TIMEOUT) -> str:
 
 def _ask_gh(args: list, cwd: str, timeout: float) -> str:
     runner = GH_RUNNER or _default_runner
+    limit, step = detector.WITHIN.get(), "gh %s" % " ".join(args[:2])
+    if limit is not None:  # what is left of the time the whole command has
+        timeout = min(timeout, limit.left())
+        if timeout <= 0:
+            limit.ran_out(step)
+            raise GhError("there was no time left for `%s`" % step)
     try:
         rc, out, err = runner(list(args), cwd, timeout)
     except FileNotFoundError:
         raise GhError("gh (the GitHub CLI) is not installed", missing=True)
     except subprocess.TimeoutExpired:
-        raise GhError("`gh %s` did not answer within %d s" % (" ".join(args[:2]), timeout))
+        if limit is not None:
+            limit.ran_out(step)
+        raise GhError("`%s` did not answer within %d s" % (step, timeout))
     except OSError as e:
         raise GhError("cannot run gh: %s" % e, missing=True)
     if rc != 0:
@@ -1590,36 +1599,130 @@ def _no_answer(what: str, rerun: str) -> str:
 
 MERGE_USAGE = ("Usage: /foreman merge [pr-number] [--merge|--rebase] [--yes] [--head <commit>] [--repo <owner/name>]   "
                "(default: squash; without a number: the branch's pull request, or the only open one)")
-_ANSWERED = re.compile(r"#?(\d+)\s+--(confirm|cancel)\s+([0-9a-f]{12})")  # what the card's buttons send
+_ANSWERED = re.compile(r"#?(\d+)\s+--(confirm|anyway|cancel)\s+([0-9a-f]{12})")  # what the card's buttons send
 _HEAD = re.compile(r"[0-9a-f]{7,40}")
+_BLOCK = re.compile(r"r[0-9a-f]{11}")  # what ``_block_id`` gives: never read as a pull request's number
+MERGE_SECONDS = 60.0  # everything git and GitHub are asked before a merge's question; and again once it is answered
 MERGEABLE_WAITS = (2.0, 3.0, 5.0)  # GitHub works out whether a pull request can be merged for a while after a push
 _sleep = time.sleep  # the tests do not wait
-_merging: set = set()  # (repository, pull request) a merge is working on now
+_merging: set = set()  # (repository, pull request) a merge is working on now; not while it waits for the person's answer
+_doing: dict = {}  # of those, (what it is doing, since when)
+
+
+class _TooLate(Exception):
+    """Git or GitHub took the whole time a merge has; ``step`` did not answer."""
+
+    def __init__(self, limit: "detector.Deadline"):
+        super().__init__(limit.stuck)
+        self.step, self.seconds = limit.stuck, limit.seconds
+
+
+class _ReviewFirst(Exception):
+    """The person wants the review before they decide. ``fresh``: the last one could not run, and is tried again."""
+
+    def __init__(self, held: dict, fresh: bool):
+        super().__init__("review first")
+        self.held, self.fresh = held, fresh
+
+
+@contextlib.contextmanager
+def _clock(limit: Optional["detector.Deadline"] = None):
+    """One limit for every git and ``gh`` call made inside, and for the waits for Foreman's own state."""
+    from . import pipeline
+    limit = limit or detector.Deadline(MERGE_SECONDS)
+    token = detector.WITHIN.set(limit)
+    try:
+        with pipeline.patience():
+            yield limit
+    finally:
+        detector.WITHIN.reset(token)
+
+
+def _on_time() -> None:
+    limit = detector.WITHIN.get()
+    if limit is not None and limit.left() <= 0:
+        raise _TooLate(limit)
+
+
+def _too_late(e: _TooLate, number: Optional[int], where: str) -> str:
+    return wrap("Foreman merged nothing: %s did not end in the %d s that git and GitHub have before a merge%s. Type "
+                "`/foreman merge%s%s` to try again." % (
+                    "`%s`" % e.step if e.step else "reading the change", e.seconds,
+                    " (PR #%d)" % number if number else "", " %d" % number if number else "", where))
 
 
 def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
     answered = _ANSWERED.fullmatch((args or "").strip())
     if answered:
         return _answer_card(int(answered.group(1)), answered.group(2), answered.group(3), keys, platform)
-    root, number, rest, problem = _prepare_pr(args, keys, platform, "merge")
+    with _clock() as limit:
+        root, number, rest, problem = _prepare_pr(args, keys, platform, "merge")
+        try:
+            _on_time()
+        except _TooLate as e:
+            return _too_late(e, number, _repo_suffix(args))
     if problem:
         return problem
-    head = ""
-    if "--head" in rest:
-        i = rest.index("--head")
-        head = rest[i + 1].lower() if i + 1 < len(rest) else ""
-        if not _HEAD.fullmatch(head):
+    head, over = "", ""
+    for option, shape in (("--head", _HEAD), ("--over-review", _BLOCK)):
+        if option not in rest:
+            continue
+        i = rest.index(option)
+        value = rest[i + 1].lower() if i + 1 < len(rest) else ""
+        if not shape.fullmatch(value):
             return MERGE_USAGE
+        head, over = (value, over) if option == "--head" else (head, value)
         del rest[i:i + 2]
-    yes = "--yes" in rest
-    rest = [w for w in rest if w != "--yes"]
+    unreviewed = "--without-review" in rest
+    if (over or unreviewed) and not head:  # each is a decision about one commit
+        return "Foreman merged nothing: `%s` goes with `--head <commit>`, the commit it is about. `/foreman merge %d` prints the whole command." % (
+            "--over-review" if over else "--without-review", number)
+    yes = "--yes" in rest or bool(over) or unreviewed
+    rest = [w for w in rest if w not in ("--yes", "--without-review")]
     methods = [w for w in rest if w in ("--squash", "--merge", "--rebase")]
     unknown = [w for w in rest if w not in ("--squash", "--merge", "--rebase")]
     if unknown or len(methods) > 1:
         return MERGE_USAGE
     held = {"root": root, "number": number, "head": head, "method": methods[0][2:] if methods else "squash",
-            "unreviewed": "", "where": _repo_suffix(args)}
-    return _merge_once(held, yes, args, keys, platform)
+            "unreviewed": "typed" if unreviewed else "", "over": over, "where": _repo_suffix(args)}
+    return _merge_or_review(held, yes, keys, platform, limit)
+
+
+def _merge_or_review(held: dict, yes: bool, keys: tuple, platform: Optional[str], limit=None,
+                     claim: Optional[Callable] = None, closed: str = "") -> str:
+    """The merge, and where the person answers its question with "Review first", the review and then the question again.
+    Only that answer reaches a model from here, and the merge is over by then: it is not under way, nor on its clock."""
+    from . import review, running
+    while True:
+        try:
+            return _merge_once(held, yes, keys, platform, limit, claim, closed)
+        except _ReviewFirst as first:
+            number = held["number"]
+            most = review.minutes_now()
+            running.say_working("Foreman: %s PR #%d, %s at most. The merge question comes back here with the result." % (
+                "reviewing" if _host("review_before_merge") else "the second model is reviewing", number,
+                "1 minute" if most == 1 else "%g minutes" % most), _CTX, platform)
+            try:
+                review.review_now(str(number), keys, platform, held["root"], fresh=first.fresh, then="awaiting_owner")
+            except Exception:  # the question says that there is still none
+                logger.warning("foreman: the review before a merge failed", exc_info=True)
+            held, yes, limit, claim = first.held, False, None, None
+
+
+def _busy(number: int) -> str:
+    """What the merge of this pull request is doing now, or "" when none is under way."""
+    with _lock:
+        mark = next((m for m in _merging if m[1] == number), None)
+        step, since = _doing.get(mark, ("", 0.0))
+    if mark is None:
+        return ""
+    return ("Foreman is already working on the merge of PR #%d%s. You can leave it and go on: its result comes where it was "
+            "asked for, and it is not sent twice." % (number, ": %s, for %d s so far" % (step, time.monotonic() - since) if step else ""))
+
+
+def _step(held: dict, what: str) -> None:
+    with _lock:
+        _doing[held["mark"]] = (what, time.monotonic())
 
 
 def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: Optional[str]) -> str:
@@ -1629,49 +1732,73 @@ def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: 
               "the pull request as it is now." % number)
     if card is None:
         running.close_card(card_id, running.caller(keys))
-        with _lock:
-            under_way = any(n == number for _root, n in _merging)
-        return ("Foreman: this answer changed nothing: a merge of PR #%d is already under way. Wait for its result."
-                % number) if under_way else closed
+        busy = _busy(number)
+        return ("Foreman: this answer changed nothing: a merge of PR #%d is already under way. %s" % (number, busy)) if busy else closed
     if card.held["number"] != number:
         return "Foreman: that confirmation is for another pull request, so this answer merged nothing."
-    if answer == "confirm":
+    if (answer == "anyway") != bool(card.held["over"]) and answer != "cancel":  # one word is never enough for both
+        return ("Foreman merged nothing: the review blocks PR #%d, and that question is still open. To merge it anyway, type "
+                "`/foreman merge %d --anyway %s`." % (number, number, card_id)) if card.held["over"] else (
+            "Foreman merged nothing: nothing blocks PR #%d there. To confirm it, type `/foreman merge %d --confirm %s`."
+            % (number, number, card_id))
+    if answer != "cancel":
         def claim():
             taken = running.take_card(card_id, keys)
             if taken is not None:  # answered: from here on nobody is being asked
                 _pipeline_call(pipeline.record_question_ended, card.held.get("ref"))
             return taken
-        return _merge_once(card.held, True, "", keys, platform, claim, closed)
+        return _merge_or_review(card.held, True, keys, platform, None, claim, closed)
     if running.take_card(card_id, keys) is None:
         return closed
     _pipeline_call(pipeline.record_question_ended, card.held.get("ref"), "You cancelled the merge")
     return "Foreman: cancelled; PR #%d was not merged." % number
 
 
-def _merge_once(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str],
+def _merge_once(held: dict, yes: bool, keys: tuple, platform: Optional[str], limit=None,
                 claim: Optional[Callable] = None, closed: str = "") -> str:
     """One merge of a pull request at a time, whatever chat or button asks for it. ``claim`` takes the card that was
     confirmed, only once the merge can start: a card is not spent on "wait"."""
-    mark = (_same_place(held["root"]), held["number"])
-    with _lock:
-        if mark in _merging:
-            return ("Foreman is already working on the merge of PR #%d: wait for its result, or answer its question."
-                    % held["number"])
-        _merging.add(mark)
+    # Its name is worked out once: a filesystem that stops answering meanwhile would leave the old one behind for good.
+    held = dict(held, mark=(_same_place(held["root"]), held["number"]))
+    if not _take_turn(held):
+        return _busy(held["number"]) or "Foreman is already working on the merge of PR #%d." % held["number"]
     try:
         if claim is not None and claim() is None:
             return closed
-        return _merge(held, yes, args, keys, platform)
+        with _clock(limit):
+            return _merge(held, yes, keys, platform)
+    except _TooLate as e:
+        _pipeline_refused(held.get("ref"), "%s did not answer in time" % (e.step or "reading the change"))
+        return _too_late(e, held["number"], held["where"])
     finally:
-        with _lock:
-            _merging.discard(mark)
+        _leave_turn(held)
+
+
+def _take_turn(held: dict) -> bool:
+    with _lock:
+        if held["mark"] in _merging:
+            return False
+        _merging.add(held["mark"])
+        _doing[held["mark"]] = ("checking it with git and GitHub", time.monotonic())
+        held["turn"] = True
+        return True
+
+
+def _leave_turn(held: dict) -> None:
+    with _lock:
+        if held.pop("turn", False):  # not another's, when this one had left it to ask
+            _merging.discard(held["mark"])
+            _doing.pop(held["mark"], None)
 
 
 def _settle_mergeable(root: str, v: dict) -> None:
     """Ask GitHub again, a few times, while it does not know whether the pull request can be merged."""
     if v.get("draft") or v.get("mergeable") in ("MERGEABLE", "CONFLICTING"):
         return
+    limit = detector.WITHIN.get()
     for wait in MERGEABLE_WAITS:
+        if limit is not None and limit.left() <= wait:
+            return
         _sleep(wait)
         try:
             now = gh_json(["pr", "view", str(v["number"]), "--json", "mergeable,headRefOid"], root)
@@ -1747,13 +1874,14 @@ def _other_base(ref, held: dict,now: Optional[str], was: Optional[str]) -> str:
 NOT_CLEAN = {BLOCKED: "it is BLOCKED.",
              INCOMPLETE: "its verdict is INCOMPLETE: Foreman could not inspect everything it was told to.",
              NEEDS_OK: "it NEEDS YOUR OK: the agent marked findings that wait for `/foreman allow <id>`."}
-REVIEW_BLOCKS = "the review found blocking problems"
+REVIEW_BLOCKS = "the review found blocking problems: a merge shows them, and asks whether you merge anyway"
 
 
-def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str]) -> str:
+def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
     root, number, method = held["root"], held["number"], held["method"]
     v = pr_verdict(root, number)
-    ref = _pipeline_pr(root, v, merging=True)
+    _on_time()
+    ref = held["ref"] = _pipeline_pr(root, v, merging=True)
     if v.get("error"):
         _pipeline_refused(ref, "no verdict: %s" % v["error"])
         return ("Foreman will not merge PR #%d: it cannot compute a verdict (%s)."
@@ -1787,6 +1915,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
     if held.get("ci") and str(v.get("ci") or "").startswith("CI failing") and not held["ci"].startswith("CI failing"):
         yes = False  # it was not failing when it was confirmed: the person sees what changed and decides again
     _settle_mergeable(root, v)
+    _on_time()
     hold = not_ready(v)
     if hold:  # --yes never overrides this: GitHub's own state
         return "\n".join(["Foreman will not merge PR #%d: Foreman finds it CLEAN, but it is not mergeable yet:"
@@ -1799,36 +1928,40 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         _pipeline_refused(ref, "the base branch has a merge queue")
         return wrap("Foreman will not merge PR #%d: %s merges through a queue, so GitHub would merge it later, on its "
                     "own. Add it to the queue on GitHub if you want that." % (number, detector.one_line(v["base"])))
-    # The second model's review of this exact head (auto_review merge or finish); off: as before.
-    pre, notes, unreviewed = [], [], ""
     from . import pipeline
-    if pipeline.level() != "off":
-        outcome = _review_for_merge(root, number, v, keys, platform)
-        pre, notes, unreviewed = outcome["pre"], outcome["notes"], outcome["unreviewed"]
-        if outcome.get("refuse"):
-            _pipeline_refused(ref, outcome["refuse_detail"])
-            return "\n".join(pre + outcome["refuse"])
+    level = pipeline.level()
+    # The review stored of this exact diff, at any level. It informs: no model is called from here, nor waited for.
+    file = _review_for_merge(root, number, v, keys, platform)
+    _on_time()
+    state, pre, notes, unreviewed = file["state"], file["pre"], file["notes"], file["unreviewed"]
     # --match-head-commit: GitHub merges exactly the commit Foreman inspected, or nothing.
     command = "gh pr merge %d%s --%s --delete-branch --match-head-commit %s" % (number, on_repo, method, v["head_oid"])
-    # --yes was typed before anyone knew the review could not run; a card that said so was confirmed knowing it
-    asked = not yes or bool(unreviewed and not held["unreviewed"])
+    # What a yes covers: never a block it was not told of, nor, where the person wants reviews, that there is none.
+    covered = held.get("over") == file["id"] if state == BLOCKED_BY_REVIEW else level == "off" or not unreviewed or bool(held["unreviewed"])
+    asked = not yes or not covered
     late = "" if queue is False else ("Foreman could not check whether %s has a merge queue. If it does, GitHub may merge "
                                       "this later, on its own." % (trim(v.get("base"), 60) or "its base"))
     if late and not asked and not held.get("late"):  # nobody is asked, and no card said it
         pre = pre + [wrap(late)]
     if asked:
-        rerun = "/foreman merge %d%s%s --yes --head %s" % (number, "" if method == "squash" else " --" + method,
-                                                           held["where"], v["head_oid"][:12])
+        typed = " --over-review %s" % file["id"] if state == BLOCKED_BY_REVIEW else \
+            " --without-review" if unreviewed and level != "off" else " --yes"
+        rerun = "/foreman merge %d%s%s%s --head %s" % (number, "" if method == "squash" else " --" + method,
+                                                       held["where"], typed, v["head_oid"][:12])
         ci = v.get("ci") or "CI unknown"
         warn = "" if ci == "CI passing" else "WARNING: %s.\n" % ci
-        first = ("The second-model review could not run (%s). A person decides: merge without it?\n"
-                 % trim(unreviewed, 160)) if unreviewed else ""
+        # What is there to decide goes first; what only informs goes with the rest.
+        decides = state in (BLOCKED_BY_REVIEW, "failed") or bool(unreviewed and level != "off")
+        first = "\n".join([file["line"]] + file["blocks"]) + "\n" if decides else ""
+        if state == BLOCKED_BY_REVIEW:
+            first += "To send it back, `/foreman reject %d [note]` posts these reasons on the pull request.\n" % number
         noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
-        label = "Merge PR #%d" % number
+        label = "Merge PR #%d anyway" % number if state == BLOCKED_BY_REVIEW else \
+            "Merge without review" if unreviewed and level != "off" else "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).
-        question = "%s%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s\nCloses: %s" % (
+        question = "%s%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s%s\nCloses: %s" % (
             first, noted, warn, late and late + "\n", number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
-            trim(v.get("base"), 60) or "its base", trim(v.get("title"), WIDTH),
+            trim(v.get("base"), 60) or "its base", trim(v.get("title"), WIDTH), "" if decides else "\n" + file["line"],
             trim(", ".join(v.get("closes") or []), WIDTH - 30) or "no issue")
         from . import running
         if not (running.may_ask() and running._on_phone(_CTX, platform)):  # a small screen: only what decides
@@ -1840,36 +1973,63 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         if _asker() is None and not running.may_ask():  # a Desktop window: a card, held to this very commit
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
                      "head": v["head_oid"], "base": v.get("base") or "", "method": method, "ci": ci,
-                     "closes": list(v.get("closes") or []), "notes": [detector.one_line(n) for n in notes],
-                     "unreviewed": detector.one_line(unreviewed, 200), "late": late}
-            text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Confirm or cancel it on its card, above the chat box or "
-                                    "in Foreman's pane. Or type:\n  /foreman merge %d --confirm %s"
+                     "closes": list(v.get("closes") or []),
+                     # A Desktop half from before ``review`` draws these two: it must say as much.
+                     "notes": [detector.one_line(n) for n in ([] if state in ("passed", "failed") else [file["line"]])
+                               + [_review_line(f) for f in file["findings"]] + notes],
+                     "unreviewed": detector.one_line(unreviewed, 200) if state == "failed" else "", "late": late,
+                     "review": {"state": state, "line": file["line"], "notes": [detector.one_line(n) for n in notes],
+                                "findings": file["findings"], "can": file["can"], "first": file["can"] and level != "off"}}
+            text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Answer it on its card, above the chat box or "
+                                    "in Foreman's pane. Or type:\n  /foreman merge %d --%s %s%s"
                                     # the card's own id, so what is typed is held to all it shows, as its button is
-                                    % (number, running.CARD_ID)])
-            return running.MergeCard(text, shown, dict(held, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
-                                                      unreviewed=unreviewed, late=late, ref=ref))
+                                    % (number, "anyway" if state == BLOCKED_BY_REVIEW else "confirm", running.CARD_ID,
+                                       "\nTo review it first:\n  /foreman review %d%s" % (number, held["where"])
+                                       if file["can"] and level != "off" else "")])
+            keep = {k: held[k] for k in ("root", "number", "method", "where")}
+            return running.MergeCard(text, shown, dict(keep, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
+                                                      unreviewed=unreviewed, over=file["id"], late=late, ref=ref,
+                                                      fresh=state == "failed"))
+        options = [("merge", label), ("cancel", "Cancel")]
+        if state == BLOCKED_BY_REVIEW:  # the one a stray Enter picks changes nothing
+            options = [("cancel", "Cancel"), ("anyway", label)]
+        elif file["can"] and level != "off":
+            options.insert(0, ("review", "Review first"))
+        elif file["can"] and _host("review_before_merge"):  # it has no such setting: its dialog is where it is offered
+            options.insert(1, ("review", "Review first"))
+        _leave_turn(held)  # nothing is being merged while the person decides
         try:
-            answer = _confirm(question, [("merge", label), ("cancel", "Cancel")])
+            answer = _confirm(question, options)
         except KeyboardInterrupt:
             _pipeline_call(pipeline.record_question_ended, ref, "Merge question not answered; nothing merged")
             raise
         except BaseException:  # not an error: a harness that asks with its own dialog ends this run here
             _pipeline_call(pipeline.record_asked_elsewhere, ref)
             raise
+        _new_clock()  # the person's time was not git's nor GitHub's
         _pipeline_call(pipeline.record_question_ended, ref, "You cancelled the merge" if answer == "cancel" else
-                       "" if answer == "merge" else "Merge question not answered; nothing merged")
+                       "You asked for a review first" if answer == "review" else
+                       "" if answer in ("merge", "anyway") else "Merge question not answered; nothing merged")
         if answer == "cancel":
             return "\n".join(pre + ["Foreman: cancelled; PR #%d was not merged." % number])
-        if answer != "merge":
-            if unreviewed:  # --yes does not cover this, so never offer it as the way through
-                return "\n".join(pre + [wrap(
-                    "Foreman: PR #%d was not merged: the second-model review could not run (%s). `--yes` does not "
-                    "cover that: a person decides it in a chat where Hermes can ask (the CLI, or a messaging app "
-                    "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
-                    % (number, trim(unreviewed, 120), number))])
-            return "\n".join(pre + ([wrap(late)] if late else []) + [_no_answer("PR #%d was not merged" % number, rerun)])
-    # The question or the review may have taken minutes: gh holds the commit, only this holds the base and CI.
+        if answer == "review":
+            asking = {k: held[k] for k in ("root", "number", "method", "where", "head")}
+            raise _ReviewFirst(dict(asking, unreviewed="", over=""), fresh=state == "failed")
+        if answer not in ("merge", "anyway"):
+            first = file["blocks"] if state == BLOCKED_BY_REVIEW else []
+            advice = [wrap("Foreman: %s `--yes` does not cover that. `/foreman review %d%s` reviews it first."
+                           % (file["line"], number, " --fresh" if state == "failed" else ""))] if unreviewed and level != "off" else []
+            return "\n".join(pre + first + ([wrap(late)] if late else []) + advice
+                             + [_no_answer("PR #%d was not merged" % number, rerun)])
+        if not _take_turn(held):
+            return "Foreman: this answer merged nothing. %s" % _busy(number)
+        # A review that ended while the question was open: a block nobody has seen is shown, never merged over.
+        seen, file = file["id"], _review_for_merge(root, number, v, keys, platform, file["asked"])
+        if file["id"] and file["id"] != seen:
+            return _merge(dict(held, over="", unreviewed=""), False, keys, platform)
+    # The question may have taken minutes: gh holds the commit, only this holds the base and CI.
     now = _now(root, number, on_repo, "baseRefName,statusCheckRollup")
+    _on_time()
     if not now.get("baseRefName"):
         _pipeline_refused(ref, "its base branch could not be checked")
         return "\n".join(pre + ["Foreman did not merge PR #%d: GitHub did not answer whether it still goes into %s. Type "
@@ -1882,8 +2042,13 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
         _pipeline_refused(ref, "CI failed before the confirmation")
         return "\n".join(pre + ["Foreman did not merge PR #%d: %s now, and it was not when you were asked. Type `/foreman merge "
                                 "%d%s` to decide again." % (number, detector.one_line(ci_now, 60), number, held["where"])])
+    over = file["findings"] if state == BLOCKED_BY_REVIEW else []
+    if over:
+        pre = pre + ["You chose to merge over the reviewer's block:"] + file["blocks"]
+    _step(held, "sending it to GitHub")
+    _new_clock(limited=False)  # `gh pr merge` has its own limit, and what it did is asked whatever time it took
     state, detail = _terminal(command, root)
-    where = " in %s" % detector.one_line(v["name"]) if v.get("name") else ""
+    where = (" over the reviewer's block" if over else "") + (" in %s" % detector.one_line(v["name"]) if v.get("name") else "")
     # gh's exit status is not the answer: it fails after a merge whose branch it could not delete, and it succeeds when
     # the base has a merge queue and the merge is only armed.
     if state in ("done", "failed", "timeout"):
@@ -1902,7 +2067,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                                          "%d%s` shows MERGED when it is done." % (number, where, why, number, held["where"]))]
                              + ([shown] if shown else []))
     if state == "done":
-        _pipeline_call(pipeline.record_merged, ref, method)
+        _pipeline_call(pipeline.record_merged, ref, method, "; ".join(_review_line(f).strip() for f in over))
         from . import running
         running.close_cards(root, number)  # typed or answered elsewhere: nothing is left to confirm
     else:
@@ -1936,64 +2101,89 @@ def _said_by_the_host(number: int, head: str, rec: dict) -> Optional[list]:
     return [wrap("Foreman reviewed PR #%d at %s before the merge: %s." % (number, head, rec.get("verdict")))]
 
 
-def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Optional[str]) -> dict:
-    """The second model's review of the pull request's exact head, from the store when the same diff was reviewed
-    by the same reviewer, else run now. {"pre": lines to show first, "notes": lines for the question, "unreviewed":
-    why the review could not run or "", "refuse": lines when verified BLOCKING findings refuse the merge}."""
+BLOCKED_BY_REVIEW = "blocked"
+
+
+def _new_clock(limited: bool = True) -> None:
+    """Another ``MERGE_SECONDS`` from now, inside ``_clock``; not ``limited``: only each call's own limit."""
+    from . import pipeline
+    detector.WITHIN.set(detector.Deadline(MERGE_SECONDS) if limited else None)
+    pipeline._WAIT_LEFT.set([grants.LOCK_SECONDS])
+
+
+def _block_id(rec: dict, findings: list) -> str:
+    """Names one review's block of one commit: another commit, another review or another finding is another block."""
+    said = json.dumps([rec.get("head"), rec.get("time"), rec.get("cache_key"), findings], sort_keys=True)
+    return "r" + hashlib.sha256(said.encode("utf-8", "replace")).hexdigest()[:11]
+
+
+def _shown_finding(f: dict) -> dict:
+    """A blocking finding, as the card and the question show it: where it is, what it quotes, why, and what fixes it."""
+    one = detector.one_line
+    return {"severity": one(f.get("severity"), 20), "file": one(f.get("file"), 300), "line": f["line"] if type(f.get("line")) is int else 0,
+            "title": one(f.get("title"), 200), "why": one(f.get("why"), 600), "quote": one(f.get("evidence"), 300), "fix": one(f.get("fix"), 600)}
+
+
+MAX_BLOCKS = 10
+
+
+def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Optional[str], asked=None) -> dict:
+    """The stored review of the pull request's exact diff (``review.on_file``): it only reads, never a model's call.
+    {"state": "passed" | "none" | "failed" (it could not run) | "blocked", "line": the one line that says it, "pre": lines for
+    the reply, "notes": lines for the question, "unreviewed": why there is no review, or "", "findings": the ones that block,
+    "blocks": them as lines, "id": their name (``_block_id``), "can": whether a review could say more, "asked": what to give
+    back to read it again without git}."""
     from . import pipeline, review
-    out = {"pre": [], "notes": [], "unreviewed": "", "refuse": None, "refuse_detail": ""}
+    out = {"state": "failed", "line": "", "pre": [], "notes": [], "unreviewed": "", "findings": [], "blocks": [], "id": "",
+           "can": True, "asked": asked}
+    host = _host("review_before_merge")
     try:
-        rec = review.run_review(str(number), keys, platform, where=root, pr_view=v)
-    except Exception as e:  # noqa: BLE001 — a review that breaks is a review that could not run
-        logger.warning("foreman: review before merge failed", exc_info=True)
-        rec = {"verdict": "ERROR", "message": "%s: %s" % (type(e).__name__, e)}
+        if asked is None:
+            asked = out["asked"] = review.ask_about(root, review.pr_target(root, str(number), v))
+        rec = review.on_file(asked, None, lambda: stored_review(v.get("name") or "", number, v.get("head_oid") or "", v.get("head") or "", root))
+    except Exception as e:  # noqa: BLE001 — a review that cannot be read is none
+        if not isinstance(e, GitError):
+            logger.warning("foreman: the stored review could not be read", exc_info=True)
+        rec = {"verdict": "COULD NOT RUN", "error": "%s" % (str(e) or type(e).__name__)}
     verdict = rec.get("verdict")
-    if verdict in ("ERROR", "NO_REPOSITORY"):
-        out["unreviewed"] = detector.one_line(rec.get("message") or verdict)
+    if verdict == review.NOT_REVIEWED:
+        out["state"], out["unreviewed"] = "none", "none is stored of this exact diff"
+        out["line"] = "No review of this change is stored." if host else "No second model has reviewed this change."
+        if rec.get("by_another"):
+            out["line"] = "The reviewer you have now has not reviewed this change; an earlier one did (%s)." % trim(rec["by_another"], 100)
+        out["pre"] = [out["line"]]
         return out
-    if rec.get("head") != v.get("head_oid"):
-        out["refuse"] = [wrap("Foreman will not merge PR #%d: the review is of %s, not of the pull request's head %s; "
-                              "it changed while Foreman read it. Run `/foreman merge %d` again."
-                              % (number, (rec.get("head") or "?")[:7], v["head_oid"][:7], number))]
-        out["refuse_detail"] = "the head moved during the review"
-        return out
-    review.record_in_pipeline(rec, then="awaiting_owner")
+    if rec.get("target") and (not rec.get("error") or verdict == "NOTHING TO REVIEW"):  # a failed one was recorded when it failed
+        review.record_in_pipeline(rec, then="awaiting_owner")
     said = _said_by_the_host(number, v["head_oid"][:7], rec)
     if said is not None:  # another host names its own reviewer, in the words every review there uses
         out["pre"] += said
     else:
         m = rec.get("model") or {}
-        who = review.reviewer_of(m)
-        if rec.get("cached"):
-            out["pre"].append(wrap("Second-model review of %s: %s (stored review of this exact diff, %s; the model "
-                                   "was not called again)." % (v["head_oid"][:7], verdict,
-                                                               rec.get("time") or "earlier")))
-        else:
-            out["pre"].append(wrap("Foreman reviewed PR #%d at %s with the second model first (%s): %s."
-                                   % (number, v["head_oid"][:7], who, verdict)))
+        out["pre"].append(wrap("Second-model review of %s: %s (stored review of this exact diff, %s; the model "
+                               "was not called again)." % (v["head_oid"][:7], verdict, rec.get("time") or "earlier")))
         if m and m.get("same_as_author") is True and not rec.get("error"):
             out["notes"].append("  " + (review.TASK_SAME_MODEL if m.get("source") == "task" else review.SAME_MODEL))
         elif m and m.get("same_as_author") is None and m.get("ran") and not rec.get("error"):
             out["notes"].append("  " + (review.TASK_UNSURE if m.get("source") == "task" else review.ROUTED_MODEL))
     if verdict == "COULD NOT RUN":
         out["unreviewed"] = review._one_line(rec.get("error") or "unknown reason")
+        out["line"] = "The second-model review could not run (%s)." % trim(out["unreviewed"], 160)
+        out["can"] = asked is not None and bool(asked.b.files)  # nothing a reviewer reads: only binaries, for one
         return out
-    blocking = [f for f in rec.get("findings") or [] if f.get("severity") == "BLOCKING"]
-    if verdict == "BLOCKED":
-        lines = [wrap("Foreman will not merge PR #%d: the second-model review found blocking problems (each "
-                      "quote checked against the diff; --yes does not override this):" % number)]
-        for f in blocking:
-            lines.append(_review_line(f))
-            lines.append(wrap(f.get("why") or "", "      ", "      why: "))
-            lines.append(wrap(f.get("fix") or "", "      ", "      fix: "))
-        if not blocking:
-            lines += ["  [%s] %s — %s" % (detector.one_line(d.get("rule")), detector.one_line(d.get("location")),
-                                          detector.one_line(d.get("message")))
-                      for d in (rec.get("deterministic") or {}).get("findings") or []]
-        lines.append(wrap("Next: `/foreman reject %d [note]` posts these reasons on the pull request; the agent "
-                          "fixes them and you merge again." % number))
-        out["refuse"], out["refuse_detail"] = lines, REVIEW_BLOCKS
+    out["can"] = False  # there is one: `/foreman review --fresh` is another
+    blocking = review.blocking(rec)
+    if blocking:
+        out["state"] = BLOCKED_BY_REVIEW
+        out["findings"] = [_shown_finding(f) for f in blocking]
+        out["id"] = _block_id(rec, out["findings"])
+        out["line"] = "The second-model review blocks this change (each quote checked against the diff):"
+        for f in out["findings"][:MAX_BLOCKS]:
+            out["blocks"] += [_review_line(f)] + [wrap(f[key], "      ", "      %s: " % key) for key in ("quote", "why", "fix") if f[key]]
+        if len(blocking) > MAX_BLOCKS:
+            out["blocks"].append("  ... and %d more (`/foreman review %d`)" % (len(blocking) - MAX_BLOCKS, number))
         return out
+    out["state"], out["line"] = "passed", "Second-model review of this commit: %s." % verdict
     notes = [_review_line(f) for f in (rec.get("findings") or [])[:4]]
     if len(rec.get("findings") or []) > 4:
         notes.append("  ... and %d more (`/foreman review %d`)" % (len(rec["findings"]) - 4, number))
@@ -2319,6 +2509,8 @@ def reject(root: str, number: int, note: str, close: bool, yes: bool, where: str
         return "\n".join([_outcome_text(state, detail, "", command),
                           "%s PR #%d%s. Its text:" % (said, number, in_repo), rule, body, rule])
     lines = ["Foreman: posted this comment on PR #%d%s:" % (number, in_repo), rule, body, rule]
+    from . import running
+    running.close_cards(root, number)  # sent back: its merge is not waiting for an answer any more
     closed = False
     if close:
         close_cmd = "gh pr close %d%s" % (number, on_repo)
@@ -2409,7 +2601,7 @@ SUBCOMMANDS: dict = {
     "issues": (cmd_issues, "open issues and the PR that closes each"),
     "verdict": (cmd_verdict, "[pr|branch] [--repo r]  the verdict, with reasons"),
     "merge": (cmd_merge, "[pr] [--merge|--rebase] [--yes] [--repo r]  if CLEAN and ready, after you confirm; "
-                         "with auto_review merge or finish, the review must not block it"),
+                         "it shows the stored review and never waits for one"),
     "reject": (cmd_reject, "<pr> [--close [--yes]] [--repo r] [note]  post the reasons on the PR at once, with no preview "
                            "(--close asks first)"),
     "status": (cmd_status, "[path]  this repository's verdict (CLEAN, BLOCKED, INCOMPLETE, NEEDS YOUR OK)"),

@@ -1,4 +1,4 @@
-"""A merge in Desktop: the check and the review first, then a card held to one commit, answered once. What was confirmed
+"""A merge in Desktop: the check first, then a card held to one commit, answered once. What was confirmed
 is what is merged, or nothing."""
 import json
 import os
@@ -6,9 +6,10 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 from test_board import BoardCase, FakeCtx, KEYS, clean_diff, diff_adding_skip, pr_item, pr_view
-from foreman import board, commands, panel_api, pipeline, running
+from foreman import board, commands, panel_api, pipeline, review, running
 
 OID, OTHER = "f" * 40, "e" * 40
 
@@ -225,18 +226,20 @@ class TwoSteps(MergeCase):
         self.assertEqual(self.merges(), [])
         self.assertNotIn("--yes --head", out)
         [card] = self.cards()
-        self.assertTrue(card["card"]["unreviewed"])
+        self.assertEqual((card["card"]["review"]["state"], card["card"]["review"]["first"]), ("none", True))
         typed = "merge 7 --confirm " + card["id"]
         self.assertIn("/foreman " + typed, out)  # the way through where the panel is off
         self.assertIn("merged PR #7", self.slash(typed))
 
-    def test_a_card_that_said_reviewed_does_not_cover_a_review_that_fails_later(self):
-        self.slash("merge 7")
-        [card] = self.cards()
+    def test_a_card_that_said_reviewed_does_not_cover_a_review_that_is_gone_later(self):
         pipeline.SETTINGS_OVERRIDE = {"auto_review": "merge"}
+        with mock.patch.object(review, "on_file", return_value={"verdict": "PASS", "findings": [], "head": OID}):
+            self.slash("merge 7")
+        [card] = self.cards()
+        self.assertEqual(card["card"]["review"]["state"], "passed")
         self.slash("merge 7 --confirm " + card["id"])
         self.assertEqual(self.merges(), [])
-        self.assertTrue(self.cards()[0]["card"]["unreviewed"])
+        self.assertEqual(self.cards()[0]["card"]["review"]["state"], "none")
 
     # ─── typed, on any surface ───────────────────────────────────────────────
 

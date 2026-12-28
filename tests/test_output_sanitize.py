@@ -86,19 +86,24 @@ class Board(_Inert):
         self.assertInert(board.GhError(HOSTILE).reason)
         self.assertInert(board._pinned_message(HOSTILE))
 
-    def test_deterministic_lines_of_a_blocked_review_before_merge_are_cleaned(self):
-        rec = {"verdict": "BLOCKED", "head": "a" * 40, "findings": [], "model": {},
-               "deterministic": {"findings": [finding(HOSTILE)]}}
+    def test_the_findings_of_a_blocked_review_before_merge_are_cleaned(self):
+        said = dict.fromkeys(("file", "title", "why", "evidence", "fix"), HOSTILE)
+        rec = {"verdict": "BLOCKED", "head": "a" * 40, "findings": [dict(said, severity="BLOCKING", line=1)], "model": {}}
         v = {"head_oid": "a" * 40}
-        with mock.patch.object(review, "run_review", return_value=rec), \
+        with mock.patch.object(review, "on_file", return_value=rec), \
                 mock.patch.object(review, "record_in_pipeline"):
-            out = board._review_for_merge("/x", 7, v, (), None)
-        self.assertInert("\n".join(out["refuse"]))
+            out = board._review_for_merge("/x", 7, v, (), None, object())
+        self.assertEqual(out["state"], "blocked")
+        self.assertInert(" ".join(" ".join(out["blocks"]).split("\n")))  # only its own folding breaks a line
+        for key in said:
+            self.assertInert(out["findings"][0]["quote" if key == "evidence" else key])
 
     def test_an_error_of_the_review_before_merge_is_cleaned(self):
-        with mock.patch.object(review, "run_review", return_value={"verdict": "ERROR", "message": HOSTILE}):
+        with mock.patch.object(review, "pr_target", side_effect=review.GitError(HOSTILE)):
             out = board._review_for_merge("/x", 7, {"head_oid": "a" * 40}, (), None)
-        self.assertInert(out["unreviewed"])
+        self.assertEqual(out["state"], "failed")
+        for text in [out["unreviewed"], out["line"]]:
+            self.assertInert(text)
 
 
 class Notify(_Inert):
