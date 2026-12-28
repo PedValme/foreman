@@ -131,6 +131,14 @@ class TwoRepositories(GitRepoCase):
         actions = [self.action(root, unread="Foreman cannot read it.") for root in (self.a, self.b)]
         self.assertEqual(gate._unread(actions, actions, WHAT, time.monotonic() + 30)["action"], "approve")
 
+    def test_what_it_could_not_inspect_there_is_not_clean(self):
+        self.answer(allowed=[self.a, self.b])
+        piped = gate.Action("commit", self.b, ["-F", "-"], located=True)  # a message from a pipe: nobody reads it
+        actions = [self.action(self.a, unread="Foreman cannot read it."), piped]
+        self.assertEqual(gate._unread(actions, actions[:1], WHAT, time.monotonic() + 30)["action"], "approve")
+        self.assertEqual(self.stage_of(self.b)["status"], "pending")
+        self.assertIn("INCOMPLETE", self.stage_of(self.b)["detail"])
+
     def test_each_change_on_the_line_gets_its_own_status(self):
         self.answer(allowed=[self.a], denied=[self.b])
         for roots in self.orders():

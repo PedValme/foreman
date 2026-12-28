@@ -1867,7 +1867,7 @@ def _merge(held: dict, yes: bool, args: str, keys: tuple, platform: Optional[str
                     "cover that: a person decides it in a chat where Hermes can ask (the CLI, or a messaging app "
                     "with buttons). Or run `/foreman review %d --fresh` once the reviewer model is reachable."
                     % (number, trim(unreviewed, 120), number))])
-            return "\n".join(pre + [_no_answer("PR #%d was not merged" % number, rerun)])
+            return "\n".join(pre + ([wrap(late)] if late else []) + [_no_answer("PR #%d was not merged" % number, rerun)])
     # The question or the review may have taken minutes: gh holds the commit, only this holds the base and CI.
     now = _now(root, number, on_repo, "baseRefName,statusCheckRollup")
     if not now.get("baseRefName"):

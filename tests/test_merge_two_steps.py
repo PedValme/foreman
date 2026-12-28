@@ -304,6 +304,14 @@ class TwoSteps(MergeCase):
         self.assertIn(self.UNKNOWN, out)
         self.assertNotIn("merged PR #7", out)
 
+    def test_and_where_nobody_can_answer_and_the_command_is_typed_again(self):
+        self.rules()
+        board.bind(FakeCtx(choice=None))
+        out = " ".join(self.slash("merge 7").split())
+        self.assertIn(self.UNKNOWN, out)
+        self.assertIn("--yes", out)
+        self.assertEqual(self.merges(), [])
+
     def test_a_base_without_a_queue_says_nothing_of_it(self):
         self.rules([{"type": "pull_request"}])
         self.assertNotIn("merge queue", self.slash("merge 7"))

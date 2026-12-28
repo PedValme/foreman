@@ -102,8 +102,8 @@ board shows local branches only.
 - **Turning it off** (Hermes Market → Installed, or `hermes plugins disable foreman`) takes effect at once: Foreman
   reads the switch on every command it watches and then blocks nothing and runs no review. A running Hermes gateway
   keeps a turned-off plugin's `/foreman` command listed until it restarts; meanwhile it answers that Foreman is off.
-- **Desktop panel: keep it on.** It is where you see what every command is doing, and its result, while you work on
-  something else. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
+- **Desktop panel: keep it on.** It is where you see what the commands of the chats on screen are doing, and their
+  results. Hermes turns it on when you install and enable Foreman from Desktop. After an install from the
   terminal it is off, and a plugin cannot turn on its own panel (switching Foreman on in Desktop turns both on): in Hermes Desktop open **Hermes Market → Installed** and switch **Foreman** on. In the classic layout, open **Capabilities → Plugins**, find **Foreman** and switch on its
   **Desktop** column (click **Rescan** if the row does not show it). The
   **Foreman** pane joins the right side as a tab; click the status-bar chip **Foreman · …** (or **Ctrl/⌘ K → Foreman:
@@ -890,13 +890,6 @@ The detail, version by version:
 
 On `main`, for the next version. Version 0.2.3 does not have these changes.
 
-- **What a command answers and asks is for whoever sent it**: its result, its question and its merge card belong to that
-  chat, user and profile, and each is answered once. The panel's route no longer returns commands: the pane asks for
-  those of the chats on screen, and Activity shows the open chat's.
-- **A command about two repositories** is judged in each one: a finding you allowed in the first is not allowed in the
-  second, and the message says where each one is.
-- **A merge says when it may come later**: if GitHub does not tell whether the base branch has a merge queue, you read it
-  before you confirm.
 - **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
   was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
   whichever tool opened them; the panel, the chat list and `/foreman` say the same number, and what could not be checked is
@@ -928,6 +921,13 @@ On `main`, for the next version. Version 0.2.3 does not have these changes.
 
 ## What changed in 0.2.3
 
+- **What a command answers and asks is for whoever sent it**: its result, its question and its merge card belong to that
+  chat, user and profile, and each is answered once. The panel's route no longer returns commands: the pane asks for
+  those of the chats on screen, and Activity shows the open chat's.
+- **A command about two repositories** is judged in each one: a finding you allowed in the first is not allowed in the
+  second, and the message says where each one is.
+- **A merge says when it may come later**: if GitHub does not tell whether the base branch has a merge queue, you read it
+  before you confirm.
 - **It needs Hermes 0.23.4 or later.** Hermes does not install this version on an older one, which keeps the version of
   Foreman it has.
 - **A slow command in Hermes Desktop no longer runs twice or leaves you in front of an empty chat.** Desktop gives a

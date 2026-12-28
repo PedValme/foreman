@@ -164,6 +164,14 @@ class Answers(Owned):
             self.assertEqual(("merged PR #7" in said) + ("cancelled;" in said), 1, said)
             self.assertEqual(len(self.merges()) - before, 1 if "merged PR #7" in said else 0)
 
+    def test_a_card_is_not_taken_by_who_did_not_ask(self):
+        record = self.card()
+        home = mock.patch.object(gate, "hermes_home", lambda: "/home/one")
+        with home, running.called_by("bob", local=False):
+            self.assertIsNone(running.take_card(record["id"], KEYS))
+        with home, running.called_by("alice", local=False):
+            self.assertIsNotNone(running.take_card(record["id"], KEYS))
+
     def test_one_card_is_taken_once(self):
         record, start, got = self.card(), threading.Barrier(8), []
 
