@@ -81,8 +81,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     what waits, what GitHub said of the followed changes and Foreman's own scan of them ([0017](decisions/0017.md)). The
     panel itself never calls `gh`, git or the network, and what is confirmed is confirmed on a card, or a form, that
     names it exactly: a merge, a rejection and a "not now" are held to the commit it showed, a rejection to its comment too, an
-    allow or a no to one finding in one repository, and what is said of a whole repository to its name or folder. Of the settings that method changes three, each to a value of a
-    closed list: when the review runs, the bounce limit, and notices on or off, on only where a destination is already
+    allow or a no to one finding in one repository, and what is said of a whole repository to its name or folder. Of the settings that method changes four, each to a value of a
+    closed list: when the review runs, the bounce limit, the reviewer's minutes, and notices on or off, on only where a destination is already
     set; where notices go is typed by the person ([0013](decisions/0013.md)). It also saves the reviewer the person picks in
     Hermes's own model menu, only when Hermes granted Foreman to use it, and gives the choice back to Hermes ([0019](decisions/0019.md)).
 21. **Only the plugin is installed.** The plugin lives in `plugin/`; the tests, examples and documentation stay in

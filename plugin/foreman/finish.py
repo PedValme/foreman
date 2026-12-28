@@ -76,7 +76,7 @@ def step(root: str, session_id: str, attempt: int, deadline: Optional[float] = N
     turn = "turn:%s|%s" % (session_id, ref.id)  # cleared by gate.on_pre_verify at each new turn (attempt 0)
     stored = review.cache_load(key)
     limit = pipeline.max_bounces()
-    if stored and stored.get("error") and int(stored.get("failures") or 0) >= review.MAX_AUTO_TRIES:
+    if review.failed_tries(stored, review.hermes_config()) >= review.MAX_AUTO_TRIES:
         pipeline.record_review(ref, stored)
         return None  # the review cannot run on this diff: the tool would not call it again; the user decides
     if stored and not stored.get("error"):

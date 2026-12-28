@@ -1896,6 +1896,7 @@ function SettingsPage({ ctx, store }) {
   const set = (key, value) => start(`the change of ${key}`, { action: 'set', key, value })
   const b = d.max_bounces
   const minutes = d.review_minutes && Number.isFinite(d.review_minutes.value) ? d.review_minutes.value : 0 // not there: an older Foreman
+  const minutesChosen = minutes ? d.review_minutes.chosen : 0 // 0: Hermes's own limit counts
   const who = d.reviewer
   const n = d.notify
   const pick = who.pick || {} // not there: a Foreman from before it could be chosen here
@@ -1917,9 +1918,9 @@ function SettingsPage({ ctx, store }) {
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
-    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `How long each try may take. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}. A slow or reasoning model may need more on a large change. Hermes may try three times before its fallback model.`,
-      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Minutes for the reviewer' }, [3, 5, 10, 20, 30].map(m => h(Button, { key: m, size: 'sm', ...hold(off, fixed),
-        variant: minutes === m ? 'default' : 'outline', 'aria-pressed': minutes === m, 'aria-label': `${m} minutes`, onClick: () => { if (minutes !== m) void set('review_minutes', m) } }, String(m)))) }) : null,
+    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `The limit Foreman gives Hermes for each try. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}${minutesChosen ? '' : ', from Hermes’s own limit for Foreman review'}. A slow or reasoning model may need more on a large change. Hermes may try three times before its fallback model.${d.auto_review.value === 'finish' ? ' With a review every turn, Hermes also stops the agent’s tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call.' : ''}`,
+      action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Minutes for the reviewer' }, [0, 3, 5, 10, 20, 30].map(m => h(Button, { key: m, size: 'sm', ...hold(off, fixed),
+        variant: minutesChosen === m ? 'default' : 'outline', 'aria-pressed': minutesChosen === m, 'aria-label': m ? `${m} minutes` : 'Hermes’s limit', onClick: () => { if (minutesChosen !== m) void set('review_minutes', m) } }, m ? String(m) : 'Hermes’s'))) }) : null,
     h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), how].join(' '),
       action: choose || pick.chosen ? h('div', { className: 'fm-actions' },
         pick.chosen ? h(Button, { size: 'sm', variant: 'outline', ...hold(off, fixed), onClick: () => void setReviewer('', '') }, 'Use Hermes’s pick') : null,

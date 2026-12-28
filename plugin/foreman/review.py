@@ -590,6 +590,10 @@ def llm_seconds(cfg: dict) -> float:
     return min(max(seconds, low), high)
 
 
+def minutes_now() -> float:
+    return round(llm_seconds(hermes_config()) / 60, 1)
+
+
 def hermes_config() -> dict:
     """Hermes's config through its documented reader; {} when unavailable. Only the main model, the fallback chain's
     provider and model names, the review's time limit, and the lists of what this plugin may ask for are used from it."""
@@ -1221,7 +1225,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     deterministic = {"blocked": target.det_blocked, "findings": target.deterministic, "note": target.det_note,
                      "verdict": target.det_verdict, "errors": target.det_errors}
     stored = cache_load(key)
-    failures = int((stored or {}).get("failures") or 0) if (stored or {}).get("error") else 0
+    failures = failed_tries(stored, cfg)
     if stored and not fresh and (not stored.get("error") or failures >= MAX_AUTO_TRIES):
         # The same diff by the same reviewer: the stored result, never a new model call. A failed call is retried
         # automatically once; after that only a person's --fresh runs it again.
@@ -1301,7 +1305,7 @@ def run_review(args: str = "", keys: tuple = (), platform: Optional[str] = None,
     record["cache_key"] = actual
     if error:
         record["error"] = error
-        record["failures"] = failures + 1
+        record["failures"], record["limit"] = failures + 1, llm_seconds(cfg)
         record["verdict"] = _final_verdict(record, target.det_blocked, b.complete)
         _finish(ctx, record)
         record["saved"] = _save_both(record, key)
@@ -1345,6 +1349,15 @@ def _save_both(record: dict, requested_key: str) -> Optional[str]:
 CACHE_DIR = "cache"
 MAX_CACHE_FILES = 300
 MAX_AUTO_TRIES = 2  # a model call that failed is retried once on its own; then only a person's --fresh
+
+
+def failed_tries(stored: Optional[dict], cfg: dict) -> int:
+    """How many times the review of this diff failed in the time a try has now. None of them counts once the person gives
+    it more: that is why they do."""
+    if not stored or not stored.get("error"):
+        return 0
+    had = stored.get("limit") if isinstance(stored.get("limit"), (int, float)) else LLM_TIMEOUT_SECONDS
+    return 0 if llm_seconds(cfg) > had else int(stored.get("failures") or 0)
 
 
 def _cache_path(key: str) -> str:

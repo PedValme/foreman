@@ -490,6 +490,29 @@ class ModelChoice(ReviewCase):
             self.review(FakeCtx(llm), fresh=True)
             self.assertEqual((len(llm.calls), waits), (1, []))
 
+    def test_more_time_reviews_again_what_ran_out_of_it(self):
+        def minutes(value):
+            return mock.patch.object(pipeline, "SETTINGS_OVERRIDE", {"review_minutes": value})
+
+        def run():
+            llm = FakeLlm(exc=TimeoutError("Request timed out."))
+            return self.review(FakeCtx(llm)), len(llm.calls)
+        self.assertEqual([run()[1] for _ in range(3)], [1, 1, 0])  # the third is the stored failure
+        with minutes(3):
+            self.assertEqual(run()[1], 0)  # the time it already had
+        with minutes(20):
+            self.assertEqual([run()[1] for _ in range(3)], [1, 1, 0])
+        with minutes(10):
+            self.assertEqual(run()[1], 0)
+        with minutes(30):
+            llm = FakeLlm(parsed=answer())
+            self.assertEqual((self.review(FakeCtx(llm))["verdict"], len(llm.calls)), ("PASS", 1))
+        old = {"error": "x", "failures": 2}  # of a version that kept no limit: it had 180 seconds
+        self.assertEqual(review.failed_tries(old, {}), 2)
+        with minutes(4):
+            self.assertEqual(review.failed_tries(old, {}), 0)
+            self.assertEqual(review.failed_tries(None, {}), 0)
+
     def test_the_model_that_answered_is_named_when_hermes_routed_elsewhere(self):
         # Found in a real session: with no override Hermes routed the call to its fallback model, and Foreman said
         # "the host's default model" and "the same model that wrote the code".

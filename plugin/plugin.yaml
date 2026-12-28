@@ -43,7 +43,7 @@ config_schema:
     type: int
     default: 0
     label: "Minutes for the reviewer"
-    description: "How long one try of the reviewer model may take, from 1 to 30 minutes. Raise it for a slow or reasoning model. Hermes may try three times before its fallback model. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
+    description: "The limit Foreman gives Hermes for each try of the reviewer model, from 1 to 30 minutes. Raise it for a slow or reasoning model. Hermes may try three times before its fallback model. With auto_review finish, Hermes also stops the agent's tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call. 0: the timeout of Foreman review in Hermes's auxiliary models, or 3 minutes."
   notify:
     type: str
     choices: ["off", "on"]
