@@ -1540,7 +1540,7 @@ async function asksGitHubOnlyWhenLookedAt() {
   check('look: once when it is shown', looked() === 1 && asked.filter(p => p.what === 'offer' && !p.look).length === 1 && asked.filter(p => p.what !== 'offer').every(p => p.what === 'waiting'), JSON.stringify(asked))
   asked = []
   for (let i = 0; i < 3; i++) { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
-  check('look: a change of Foreman\'s own is read without GitHub', asked.length > 0 && looked() === 0, JSON.stringify(asked))
+  check('look: a change of Foreman\'s own is read without GitHub', asked.some(p => p.what === 'waiting') && looked() === 0, JSON.stringify(asked))
   asked = []
   await turn()
   check('look: again when a turn ends', looked() === 1, JSON.stringify(asked))

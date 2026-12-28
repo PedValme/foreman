@@ -2599,7 +2599,7 @@ def turned_off() -> bool:
 
 
 _HERMES = re.compile(r"(?i)\bhermes(?:\.exe|_cli)?\b")  # also `python -m hermes_cli.main plugins …`
-_PLUGIN_OFF = re.compile(r"(?i)\bplugins\s+(?:disable|remove|uninstall|rm|config)\b")
+_PLUGIN_OFF = re.compile(r"(?i)\bplugins\s+(?:disable|remove|uninstall|rm|config(?:ure)?|settings)\b")  # the last ones open its settings
 _FOREMAN_WORD = re.compile(r"(?i)\bforeman\b")
 _CONFIG_WRITE = re.compile(r"(?i)\bconfig\s+(?:set|edit|unset)\b")
 _PLUGINS_WORD = re.compile(r"(?i)\bplugins\b")

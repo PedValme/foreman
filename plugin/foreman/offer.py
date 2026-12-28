@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 ASKED_FILE = "foreman-asked-review"  # in ``gate.STORE_FILES``
 OPEN_SECONDS = 24 * 3600  # how long the pane's card waits for an answer
-UNATTENDED = ("webhook", "api_server", "cron")  # nobody reads the question there, and it is asked once
+UNATTENDED = ("webhook", "msgraph_webhook", "api_server", "cron")  # nobody reads the question there, and it is asked once
 
 WHAT = ("It reads a change and catches what fixed rules cannot, such as a test loosened until it passes. Each review sends "
         "the change's diff to the model you choose and uses its quota.")

@@ -99,7 +99,7 @@ class Once(OfferCase):
             self.assertNotIn(ASKS, self.slash())
 
     def test_not_where_nobody_reads_nor_when_foreman_is_off(self):
-        for platform in ("webhook", "api_server", "cron"):
+        for platform in ("webhook", "msgraph_webhook", "api_server", "cron"):
             self.assertNotIn(ASKS, self.slash(platform=platform))
         with mock.patch.object(gate, "turned_off", lambda: True):
             self.assertNotIn(ASKS, self.slash())
@@ -233,12 +233,13 @@ class TheAgent(OfferCase):
 
     def test_the_gate_refuses_every_way_to_the_setting(self):
         for command in ("hermes config set plugins.entries.foreman.settings.auto_review merge", "hermes plugins config foreman",
-                        "hermes -p work plugins config foreman", "touch " + self.asked_file(), "rm " + self.asked_file()):
+                        "hermes plugins configure foreman", "hermes plugins settings foreman", "hermes -p work plugins config foreman", "touch " + self.asked_file(), "rm " + self.asked_file()):
             got = gate.on_pre_tool_call(tool_name="terminal", args={"command": command, "workdir": self.root})
             self.assertEqual((got or {}).get("action"), "block", command)
         got = gate.on_pre_tool_call(tool_name="write_file", args={"path": self.asked_file(), "content": ""})
         self.assertEqual((got or {}).get("action"), "block")
-        self.assertIsNone(gate.on_pre_tool_call(tool_name="terminal", args={"command": "hermes plugins config another", "workdir": self.root}))
+        for command in ("hermes plugins config another", "hermes plugins settings another"):
+            self.assertIsNone(gate.on_pre_tool_call(tool_name="terminal", args={"command": command, "workdir": self.root}), command)
 
     def test_a_window_without_a_chat_gets_nothing(self):
         self.assertEqual(read.rpc({"what": "offer"}), {"off": True})
