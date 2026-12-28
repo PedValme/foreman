@@ -193,8 +193,14 @@
   // ── (10) the second step of a merge ─────────────────────────────────────────────────────────────────────────────
   function confirms(step) {
     var card = { number: 12, repo: 'acme/app', title: 'Store every schedule in UTC', head: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', base: 'main',
-      method: 'squash', ci: step ? 'CI failing (1 of 3)' : 'CI passing', closes: ['#8'], unreviewed: step ? 'the reviewer model timed out' : '',
-      notes: step ? [] : ['LOW src/schedule.py:12 — Unused import'] }
+      method: 'squash', ci: step ? 'CI failing (1 of 3)' : 'CI passing', closes: ['#8'], unreviewed: '', notes: [],
+      review: [
+        { state: 'passed', line: 'Second-model review of this commit: PASS WITH NOTES.', notes: ['LOW src/schedule.py:12 — Unused import'], findings: [], can: false, first: false },
+        { state: 'none', line: 'No second model has reviewed this change.', notes: [], findings: [], can: true, first: true },
+        { state: 'blocked', line: 'The second-model review blocks this change (each quote checked against the diff):', notes: [], can: false, first: false,
+          findings: [{ severity: 'BLOCKING', file: 'tests/test_schedule.py', line: 41, title: 'The exact time is not asserted any more',
+            why: 'It passes for any time of the day.', quote: 'assert job.next_run', fix: 'Compare it with the exact time again.' }] }
+      ][step] }
     return Object.assign(several(), { commands: [{ id: 'a1b2c3d4e5f7', command: '/foreman merge 12 --repo acme/app', sessions: ['chat-1'], state: 'confirm',
       elapsed: 41, headline: '', output: '', cut: false, read: false, options: [], card: card }] })
   }
@@ -231,7 +237,7 @@
     var deleted = reason('test-deleted', 'test file deleted', 'tests/test_checkout.py', null, 'The branch deletes this test file.', 'Restore it, or move its tests to another file under tests/.')
     var check = reason('check-changed', 'check entry point changed', 'package.json', 12, '"test" now runs vitest --passWithNoTests', 'Put the command back as it is on main.')
     if (asked.what === 'settings') return { what: 'settings', problem: null, age: 0,
-      auto_review: { value: 'merge', choices: ['merge', 'finish', 'off'] }, max_bounces: { value: 3, used: 3, min: 1, max: 10, hermes: null }, review_minutes: { value: 3, chosen: 0, max: 30 },
+      auto_review: { value: 'off', choices: ['merge', 'finish', 'off'] }, max_bounces: { value: 3, used: 3, min: 1, max: 10, hermes: null }, review_minutes: { value: 3, chosen: 0, max: 30 },
       reviewer: { name: 'openrouter / qwen3-coder', same_model: false, source: 'task', notes: [], provider: 'openrouter', model: 'qwen3-coder', pick: { chosen: false, model: true, provider: true } },
       notify: { on: true, destination: 'telegram (your Telegram home channel)', valid: true, last: { kind: 'ready', about: 'acme/app#pr:12', age: 812, sent: true, why_not: null } }, can_save: true }
     if (asked.what === 'repositories') return { what: 'repositories', problem: null, age: 0, repositories: [

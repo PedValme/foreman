@@ -278,7 +278,7 @@ function actionsOf(item, st, group, oneRepo) {
   const out = []
   if (arg && group === 'owner' && isPr) {
     out.push({ id: 'merge', label: `Merge ${refOf(item)}`, command: `/foreman merge ${arg}${where}`, act: { action: 'merge', ...change, repo }, primary: true,
-      hint: 'Foreman checks it and reviews it first; then you confirm the exact commit.' })
+      hint: 'Foreman checks it with git and GitHub; then you confirm the exact commit.' })
     out.push({ id: 'reject', label: 'Reject…', command: `/foreman reject ${arg}${where}`, mode: 'draft', form: true,
       hint: 'Shows the comment first: add a note, and close the pull request or not.' })
     // Held to the commit of the very row that is drawn: one read at another moment could be of a commit not shown.
@@ -335,7 +335,20 @@ function cardOf(raw) {
   if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.number) || raw.number < 1 || !/^[0-9a-f]{40}$/.test(str(raw.head))) return null
   const list = v => (Array.isArray(v) ? v.map(str).filter(Boolean) : [])
   return { number: raw.number, head: raw.head, repo: str(raw.repo), title: str(raw.title), base: str(raw.base), method: str(raw.method),
-    ci: str(raw.ci), closes: list(raw.closes), notes: list(raw.notes), unreviewed: str(raw.unreviewed), late: str(raw.late) }
+    ci: str(raw.ci), closes: list(raw.closes), notes: list(raw.notes), unreviewed: str(raw.unreviewed), late: str(raw.late), review: cardReview(raw.review) }
+}
+
+// What the card says of the stored review; null from a Foreman before it did: then `notes` and `unreviewed` are what there is.
+function cardReview(raw) {
+  if (!raw || typeof raw !== 'object' || !['passed', 'none', 'failed', 'blocked'].includes(raw.state)) return null
+  return { state: raw.state, line: str(raw.line), notes: Array.isArray(raw.notes) ? raw.notes.map(str).filter(Boolean) : [], can: raw.can === true, first: raw.first === true,
+    findings: (Array.isArray(raw.findings) ? raw.findings : []).filter(f => f && typeof f === 'object') }
+}
+
+// The pull request a review was of, to go on with it from its result.
+function thenOf(raw) {
+  if (!raw || typeof raw !== 'object' || !Number.isInteger(raw.number) || raw.number < 1 || !str(raw.path)) return null
+  return { number: raw.number, path: raw.path, repo: str(raw.repo), blocked: raw.blocked === true }
 }
 
 const canAsk = () => typeof host.request === 'function'
@@ -361,6 +374,7 @@ function runsOf(state, seen = []) {
     .map(r => ({ id: r.id, chats: r.chats, at: r.at, command: str(r.command), state: r.state, headline: str(r.headline), output: str(r.output), cut: r.cut === true,
       options: r.state === 'choose' && Array.isArray(r.options) ? r.options.map(str) : [],
       card: r.state === 'confirm' ? cardOf(r.card) : null,
+      then: r.state === 'done' ? thenOf(r.then) : null,
       read: r.state !== 'running' && (r.read === true || seen.includes(r.id)),
       elapsed: Number.isFinite(r.elapsed) && r.elapsed > 0 ? r.elapsed : 0 }))
 }
@@ -867,7 +881,7 @@ function Empty({ ctx, problem }) {
     h('ol', { className: 'fm-guide', 'aria-label': 'How it works' },
       h('li', null, h('b', null, 'Work as always. '), 'Foreman stops a commit that skips or deletes tests, changes what the check runs or carries a secret, and tells the agent how to fix it.'),
       h('li', null, h('b', null, 'Answer what waits for you. '), 'It shows in For you: an exception the agent asks for, or a pull request that is ready.'),
-      h('li', null, h('b', null, 'Merge or reject from here. '), 'Before you merge, a second model reviews the change; that spends model tokens.')),
+      h('li', null, h('b', null, 'Merge or reject from here. '), 'A second model can review the change first, when you ask for it; that spends model tokens, and a merge never waits for it.')),
     h(Button, { size: 'sm', variant: 'outline', onClick: () => void perform(ctx, { command: '/foreman verdict', act: { action: 'verdict' } }) }, 'Check this branch'))
 }
 
@@ -1217,6 +1231,13 @@ function Confirm({ ctx, run, card, sid }) {
   const answer = what => () => void perform(ctx, { command: `/foreman merge ${card.number} --${what} ${run.id}`,
     act: { action: what, number: card.number, id: run.id } }, sid)
   const passing = card.ci === 'CI passing'
+  const review = card.review
+  const blocked = Boolean(review) && review.state === 'blocked'
+  const slug = SAFE_REPO.test(card.repo) && !card.repo.includes('..') ? ` --repo ${card.repo}` : ''
+  const button = (label, onClick, variant, title) => h(Button, { key: label, size: 'sm', ...(variant ? { variant } : {}), ...(title ? { title } : {}), onClick }, label)
+  const first = variant => button('Review first', () => void perform(ctx, { command: `/foreman review ${card.number}${slug}`, act: { action: 'review_first', number: card.number, id: run.id } }, sid), variant,
+    'A second model reads the change; it spends model tokens. Nothing is merged: its result comes here, and you go on from it.')
+  const notes = review ? review.notes : card.notes
   return h('section', { className: 'fm-confirm', 'aria-label': `Merge pull request ${card.number}?` },
     h('div', { className: 'fm-meta' },
       h('span', { className: 'fm-repo', title: card.repo }, card.repo),
@@ -1225,13 +1246,38 @@ function Confirm({ ctx, run, card, sid }) {
     h('p', { className: 'fm-name', title: card.title }, card.title),
     h('p', { className: 'fm-confirm-what' }, 'Exactly commit ', h('code', { title: card.head }, card.head.slice(0, 7)),
       card.base ? ` into ${card.base}` : '', ` · ${card.method}`, card.closes.length ? ` · closes ${card.closes.join(', ')}` : '', ' · deletes its branch on GitHub (a fork\'s stays)'),
-    card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
+    review ? h('p', { className: review.state === 'passed' ? 'fm-confirm-what' : 'fm-confirm-warn' }, review.line)
+      : card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
+    blocked && review.findings.length ? h('ul', { className: 'fm-reasons fm-confirm-block', 'aria-label': 'What the review found', tabIndex: 0 }, review.findings.map((f, i) => h(Reason, { key: String(i), tone: 'blocked',
+      label: str(f.severity), place: placeOf(f), message: str(f.title), why: str(f.why), fix: str(f.fix) }, str(f.quote) ? h('pre', { className: 'fm-run-output' }, str(f.quote)) : null))) : null,
     card.late ? h('p', { className: 'fm-confirm-warn' }, card.late) : null,
     card.ci && !passing ? h('p', { className: 'fm-confirm-warn' }, card.ci) : null,
-    card.notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, card.notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
+    notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
     h('div', { className: 'fm-actions' },
-      h(Button, { size: 'sm', onClick: answer('confirm') }, card.unreviewed ? 'Merge without review' : `Confirm merge #${card.number}`),
-      h(Button, { size: 'sm', variant: 'outline', onClick: answer('cancel') }, 'Cancel')))
+      ...(blocked ? [
+        button('Send back', () => sendBack(ctx, card.number, card.repo), '', 'Shows the comment first: add a note, and close the pull request or not.'),
+        button('Merge anyway', answer('anyway'), 'outline', `Merges exactly ${card.head.slice(0, 7)} over what the review found. It is recorded.`)]
+        : review && review.first ? [first(''), button('Merge without review', answer('confirm'), 'outline')]
+          : [button(!review && card.unreviewed ? 'Merge without review' : `Confirm merge #${card.number}`, answer('confirm')),
+            review && review.can && (review.state === 'none' || review.state === 'failed') ? first('outline') : null]),
+      button('Cancel', answer('cancel'), 'outline')))
+}
+
+// The rejection's own form, in the pane: it shows the comment before anything is posted.
+function sendBack(ctx, number, repo) {
+  openChange(number, null, repo, true)
+  reveal(ctx)
+}
+
+// A review of a pull request ended: merge it or send it back, without typing.
+function GoOn({ ctx, run, sid }) {
+  const { number, path, repo, blocked } = run.then
+  const slug = SAFE_REPO.test(repo) && !repo.includes('..') ? ` --repo ${repo}` : ''
+  const merge = h(Button, { key: 'merge', size: 'sm', variant: blocked ? 'outline' : 'default', title: 'Foreman checks it with git and GitHub; then you confirm the exact commit.',
+    onClick: () => { markSeen(run.id); void perform(ctx, { command: `/foreman merge ${number}${slug}`, act: { action: 'merge', number, repo: path } }, sid) } }, `Merge #${number}`)
+  const back = h(Button, { key: 'back', size: 'sm', variant: blocked ? 'default' : 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.',
+    onClick: () => { markSeen(run.id); sendBack(ctx, number, path) } }, 'Send back')
+  return h('div', { className: 'fm-actions', role: 'group', 'aria-label': `Go on with pull request ${number}` }, blocked ? [back, merge] : [merge, back])
 }
 
 // One command: what was typed, then the time it has taken or how it ended. The backend counts the seconds (its clock
@@ -1263,8 +1309,9 @@ function Run({ ctx, run, at, sessionId, pane }) {
         onClick: () => void sendCommand(ctx, read, sessionId) }, 'Show in chat'),
     running || pane ? null : h('button', { type: 'button', className: 'fm-run-show fm-run-close', title: 'Dismiss (the pane keeps it)',
       'aria-label': `Dismiss ${run.command}`, onClick: () => markSeen(run.id) }, '×'))
-  if (!pane || running || !open) return row
-  return h('div', { className: 'fm-run-item' }, row,
+  const next = run.then && !run.read ? h(GoOn, { key: 'next', ctx, run, sid: sessionId || run.chats[0] }) : null
+  if (!pane || running || !open) return next ? h('div', { className: 'fm-run-item' }, row, next) : row
+  return h('div', { className: 'fm-run-item' }, row, run.then ? next || h(GoOn, { key: 'next', ctx, run, sid: sessionId || run.chats[0] }) : null,
     h('pre', { className: 'fm-run-output', tabIndex: 0 }, run.output || 'No output: the command did not finish.'),
     run.cut ? h('p', { className: 'fm-note' }, `Cut here; ${read.command} prints all of it in a chat.`) : null)
 }
@@ -1556,8 +1603,9 @@ function ChangeView({ ctx, at, sid, open, scope, current, items }) {
   const asBranch = !here ? null : d.branch && d.branch === current ? {} : argOf({ target: { kind: 'branch', branch: d.branch } }) ? { branch: d.branch } : null
   // What is shown is what is reviewed: the branch as it is here, not the pull request without it.
   const toReview = unpushed ? asBranch : asPr || asBranch
-  // Not where the pull request lacks what is here: the verdict above is not about what a merge would take.
-  const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed && !waits.some(x => x.kind === 'review')
+  // Not where the pull request lacks what is here: the verdict above is not about what a merge would take. A review that
+  // blocks does not take it away: the merge's card shows what it found, and asks.
+  const mergeable = asPr && d.verdict === 'CLEAN' && !d.draft && d.mergeable !== 'CONFLICTING' && !unpushed
   const reviewed = review && review.stale === false
   const rejecting = open.reject === true
   // "Not now" and "Put back", as on its card and held to the same commit: only while that is the one this view shows.
@@ -1589,7 +1637,7 @@ function ChangeView({ ctx, at, sid, open, scope, current, items }) {
       h('ul', { className: 'fm-waits' }, waits.map((x, i) => h('li', { key: String(i) }, capital(str(x.text)))))) : null,
     h(Timeline, { events: item.events, now }),
     live && (asPr || toReview) ? h('div', { className: 'fm-actions' },
-      mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it and reviews it first; then you confirm the exact commit.',
+      mergeable ? h(Button, { size: 'sm', title: 'Foreman checks it with git and GitHub; then you confirm the exact commit.',
         onClick: () => void perform(ctx, { command: `/foreman merge ${d.number}${where}`, act: { action: 'merge', number: d.number, repo: target } }, sid) }, `Merge #${d.number}`) : null,
       asPr ? h(Button, { size: 'sm', variant: 'outline', title: 'Shows the comment first: add a note, and close the pull request or not.', 'aria-expanded': rejecting,
         onClick: () => $open.set({ ...open, reject: !rejecting }) }, 'Reject…') : null,
@@ -1818,13 +1866,31 @@ function watchNotices(ctx, store) {
   ctx.onDispose(store.listen(watch))
 }
 
+// A review started from this window ended: it is said once, wherever the person is in Hermes by then. Its result waits above
+// the chat box of the chat it was asked from.
+function watchReviews(ctx, store) {
+  const told = new Set()
+  const look = state => {
+    for (const run of runsOf(state)) {
+      if (told.has(run.id) || run.state === 'running' || !$started.get().includes(run.id) || !run.command.startsWith('/foreman review')) continue
+      told.add(run.id)
+      notify(`${run.command} ${RUN_WORDS[run.state]}. ${run.headline}`.trim())
+    }
+  }
+  ctx.onDispose(store.listen(state => safe(() => look(state), null)))
+}
+
 // ─── the settings page ────────────────────────────────────────────────────────────────────────────────────────────
 
 const canOpenSettings = ctx => typeof ctx.registerSettingsPage === 'function' && typeof host.navigate === 'function' && typeof sdk.pluginSettingsHref === 'function'
 const openSettings = () => void safe(() => host.navigate(sdk.pluginSettingsHref(ID)), null)
 
 const LOST_MS = 20000
-const LEVELS = [['merge', 'Before a merge'], ['finish', 'Every turn'], ['off', 'By hand']]
+const LEVELS = [['off', 'When I ask'], ['merge', 'Suggest before a merge'], ['finish', 'Every turn']]
+const LEVEL_SAYS = {
+  off: 'A review runs only when you ask for one. This is how it comes installed.',
+  merge: 'A merge without a review of that change suggests to review it first.',
+  finish: 'Every coding turn of the agent is reviewed, and a merge without a review suggests one first.' }
 
 // Hermes's own settings row where this desktop has it, so the page lines up with the others.
 function Row({ title, description, action }) {
@@ -1910,7 +1976,7 @@ function SettingsPage({ ctx, store }) {
   return h('div', { className: 'fm fm-page' },
     h('p', { className: 'fm-note' }, `These are the settings of the profile of the chat you have open${profile ? `: ${profile}` : ''}.`),
     read.failed ? h(Note, { read, what: 'its settings' }) : null,
-    h(Row, { title: 'When a second model reviews', description: 'Each review spends tokens of the reviewer. The same change is not paid twice.',
+    h(Row, { title: 'When a second model reviews', description: `${LEVEL_SAYS[d.auto_review.value] || ''} A merge never waits for a model. Each review spends tokens of the reviewer; the same change is not paid twice.`.trim(),
       action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'When a second model reviews' }, LEVELS.map(([id, label]) => h(Button, { key: id, size: 'sm', ...hold(off, fixed),
         variant: d.auto_review.value === id ? 'default' : 'outline', 'aria-pressed': d.auto_review.value === id, onClick: () => { if (d.auto_review.value !== id) void set('auto_review', id) } }, label))) }),
     h(Row, { title: 'Times a change goes back to the agent', description: `With a review every turn: how many times before it is handed to you.${b.hermes && b.used < b.value ? ` Hermes stops at ${b.hermes}, so that is what counts.` : ''}`,
@@ -1918,7 +1984,7 @@ function SettingsPage({ ctx, store }) {
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
-    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `The limit Foreman gives Hermes for each try. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}${minutesChosen ? '' : ', from Hermes’s own limit for Foreman review'}. A slow or reasoning model may need more on a large change. Hermes may try three times before its fallback model.${d.auto_review.value === 'finish' ? ' With a review every turn, Hermes also stops the agent’s tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call.' : ''}`,
+    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `How long a review may take, all its tries together. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}${minutesChosen ? '' : ', from Hermes’s own limit for Foreman review'}. A slow or reasoning model may need more on a large change. After it Foreman stops waiting; Hermes may still finish the tries it began.${d.auto_review.value === 'finish' ? ' With a review every turn, Hermes also stops the agent’s tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call.' : ''}`,
       action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Minutes for the reviewer' }, [0, 3, 5, 10, 20, 30].map(m => h(Button, { key: m, size: 'sm', ...hold(off, fixed),
         variant: minutesChosen === m ? 'default' : 'outline', 'aria-pressed': minutesChosen === m, 'aria-label': m ? `${m} minutes` : 'Hermes’s limit', onClick: () => { if (minutesChosen !== m) void set('review_minutes', m) } }, m ? String(m) : 'Hermes’s'))) }) : null,
     h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), how].join(' '),
@@ -2194,6 +2260,7 @@ const CSS = `
 .fm-confirm-what code{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--ui-text-primary)}
 .fm-confirm-warn{font-size:11.5px;color:color-mix(in srgb,var(--fm-warn) 70%,var(--ui-text-primary));overflow-wrap:anywhere}
 .fm-confirm-notes{margin:0;padding-left:16px;font-size:11.5px;color:var(--ui-text-secondary);max-height:120px;overflow:auto;overflow-wrap:anywhere}
+.fm-confirm-block{margin:0;max-height:260px;overflow:auto}
 .fm-choose{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fm-warn) 42%,var(--ui-stroke-tertiary));border-radius:8px;background:var(--ui-bg-quinary)}
 .fm-choose .fm-note{margin:0}
 .fm-choose-q{min-width:0;overflow-wrap:anywhere;color:var(--ui-text-primary)}
@@ -2309,6 +2376,7 @@ export default {
     safe(() => (typeof ctx.registerSettingsPage === 'function'
       ? ctx.registerSettingsPage({ id: 'main', title: 'Foreman', icon: 'shield', render: () => jsx(Guard, { children: jsx(SettingsPage, { ctx, store }) }) }) : null), null)
     safe(() => watchNotices(ctx, store), null)
+    safe(() => watchReviews(ctx, store), null)
     ctx.onDispose(() => safe(() => closeWide?.(), null))
 
     const run = safe(() => startData(ctx, store), null)

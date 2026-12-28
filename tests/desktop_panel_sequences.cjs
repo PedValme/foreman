@@ -429,6 +429,59 @@ async function confirmsAMerge() {
   m.unmount()
 }
 
+// What the card says of the stored review, the answers it has for each case, and a review's result that goes on from there.
+async function goesOnWithoutTheReviewer() {
+  reset()
+  await sleep(1600) // past the repeat window
+  const head = 'c'.repeat(40)
+  const base = { number: 7, repo: 'acme/app', title: 'T', head, base: 'main', method: 'squash', ci: 'CI passing', closes: [], notes: ['only an older Desktop reads this'], unreviewed: '' }
+  const of = review => ({ id: 'abcdef012371', command: '/foreman merge 7', sessions: ['key', 'chat-1'], state: 'confirm', elapsed: 4, headline: '', read: false,
+    card: Object.assign({}, base, { review: Object.assign({ line: 'No second model has reviewed this change.', notes: [], findings: [], can: true, first: false }, review) }) })
+  let commands = [of({ state: 'none' })]
+  const m = mount(() => Promise.resolve(Object.assign(snap([]), { commands })))
+  const again = async () => { m.env.emit('plugin.foreman.pipeline.updated'); await sleep(80) }
+  const words = () => [...m.paneEl.querySelectorAll('.fm-confirm .fm-actions button')].map(b => b.textContent)
+  const last = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  await sleep(80)
+  check('card: with no review, the usual answers and a review apart', JSON.stringify(words()) === JSON.stringify(['Confirm merge #7', 'Review first', 'Cancel']) &&
+    m.text().includes('No second model has reviewed this change.') && !m.text().includes('only an older'), m.text())
+  commands = [of({ state: 'none', first: true })]
+  await again()
+  check('card: where reviews are wanted, the review is the suggestion', JSON.stringify(words()) === JSON.stringify(['Review first', 'Merge without review', 'Cancel']), words().join())
+  m.buttons('Review first')[0].click()
+  await sleep(30)
+  check('card: review first, of this card', last().action === 'review_first' && last().id === 'abcdef012371' && last().number === 7, JSON.stringify(last()))
+  commands = [of({ state: 'passed', line: 'Second-model review of this commit: PASS.', can: false })]
+  await again()
+  check('card: a review that passed is said, and offers no other', JSON.stringify(words()) === JSON.stringify(['Confirm merge #7', 'Cancel']) && m.text().includes('PASS'), m.text())
+  const finding = { severity: 'BLOCKING', file: 'a.py', line: 2, title: 'Loosened', why: 'it asserts <b>less</b>', quote: 'assert x', fix: 'put it back' }
+  commands = [of({ state: 'blocked', line: 'The second-model review blocks this change', can: false, findings: [finding] })]
+  await again()
+  check('card: a block shows what was found', ['a.py:2', 'Loosened', 'it asserts <b>less</b>', 'assert x', 'put it back'].every(t => m.text().includes(t)), m.text())
+  check('card: and its answers', JSON.stringify(words()) === JSON.stringify(['Send back', 'Merge anyway', 'Cancel']), words().join())
+  m.buttons('Merge anyway')[0].click()
+  m.buttons('Merge anyway')[0].click()
+  await sleep(30)
+  check('card: merge anyway is its own answer, once', last().action === 'anyway' && last().id === 'abcdef012371' && kinds('did').filter(t => t.includes('"anyway"')).length === 1, kinds('did').join())
+  S.preview.read = p => (p.what === 'rejection' ? { what: p.what, problem: null, head, digest: 'd'.repeat(64), before: 'THE COMMENT', after: '', note_heading: '' }
+    : { what: p.what, problem: null, allows: [], changes: [], number: 7, branch: 'b', title: 'T', verdict: 'CLEAN', head, reasons: [], waits: [], slug: 'acme/app', path: '/w/app' })
+  m.buttons('Send back')[0].click()
+  await sleep(150)
+  check('card: send back shows the comment, and posts nothing by itself', m.text().includes('THE COMMENT') && !kinds('did').some(t => t.includes('"reject"')), m.text())
+  m.buttons('‹ Back')[0].click()
+  await sleep(50)
+  const then = { number: 7, repo: 'acme/app', path: '/w/app', head, blocked: false }
+  commands = [{ id: 'abcdef012372', command: '/foreman review 7', sessions: ['key', 'chat-1'], state: 'done', elapsed: 60, headline: 'Foreman review: PASS', output: 'Foreman review: PASS', read: false, then }]
+  await again()
+  const go = () => [...m.paneEl.querySelectorAll('[aria-label="Go on with pull request 7"] button')]
+  check('result: goes on without typing', JSON.stringify(go().map(b => b.textContent)) === JSON.stringify(['Merge #7', 'Send back']), m.text())
+  go()[0].click()
+  await sleep(30)
+  check('result: its merge is the ordinary one', last().action === 'merge' && last().number === 7 && last().repo === '/w/app', JSON.stringify(last()))
+  delete S.preview.read
+  m.unmount()
+}
+
 // What a click tells the person: a refusal is said, no answer is never "nothing happened", and a result opens by itself.
 async function sayHowAnActionWent() {
   reset()
@@ -723,12 +776,15 @@ async function readsAndWalks() {
   const did = JSON.parse(kinds('did')[0] || '{}')
   check('change: merge is the same action, in the folder that is open', did.action === 'merge' && did.number === 7 && did.repo === '/w/app', JSON.stringify(did))
   for (const [name, no] of [['blocked', { verdict: 'BLOCKED' }], ['a draft', { draft: true }], ['conflicts', { mergeable: 'CONFLICTING' }], ['merged', { state: 'MERGED' }],
-    ['not pushed', { waits: [{ kind: 'unpushed', text: 'x' }] }], ['the review blocks', { waits: [{ kind: 'review', text: 'x' }] }],['no verdict', { verdict: null, problem: 'gh did not answer' }]]) {
+    ['not pushed', { waits: [{ kind: 'unpushed', text: 'x' }] }], ['no verdict', { verdict: null, problem: 'gh did not answer' }]]) {
     answers.change = Object.assign({}, change, no)
     await again()
     check(`change: no merge when ${name}`, m.buttons('Merge #7').length === 0, m.text())
   }
   const lastDid = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
+  answers.change = Object.assign({}, change, { waits: [{ kind: 'review', text: 'the review found' }] })
+  await again()
+  check('change: a review that blocks is said, and its merge asks', m.buttons('Merge #7').length === 1 && m.text().includes('The review found'), m.text())
   answers.change = Object.assign({}, change, { waits: [{ kind: 'unpushed', text: 'x' }], review: null })
   await again()
   m.buttons('Review')[0].click()
@@ -984,14 +1040,14 @@ async function settingsBadgesAndNotices() {
   const press = label => [...page.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') || b.textContent) === label)
   const lastDid = () => JSON.parse(kinds('did').slice(-1)[0] || '{}')
   check('settings: as they are, as text', page.textContent.includes('<b>big</b>') && page.textContent.includes('the same model that writes') && page.textContent.includes('Hermes stops at 2') &&
-    press('Before a merge').getAttribute('aria-pressed') === 'true', page.textContent)
-  press('Before a merge').click()
+    press('Suggest before a merge').getAttribute('aria-pressed') === 'true' && page.textContent.includes('suggests to review it first') && page.textContent.includes('A merge never waits for a model'), page.textContent)
+  press('Suggest before a merge').click()
   await sleep(50)
   check('settings: the one it has is not set again', kinds('did').length === 0)
   press('Every turn').click()
   await sleep(50)
   check('settings: one key and its value', lastDid().action === 'set' && lastDid().key === 'auto_review' && lastDid().value === 'finish', JSON.stringify(lastDid()))
-  check('settings: one change at a time', press('By hand').getAttribute('aria-disabled') === 'true' && !press('One more').disabled)
+  check('settings: one change at a time', press('When I ask').getAttribute('aria-disabled') === 'true' && !press('One more').disabled)
   const before = kinds('did').length
   press('One more').click()
   await sleep(50)
@@ -1536,7 +1592,7 @@ async function readsForemansOwnAnswers() {
 
 ;(async () => {
   for (const run of [restFailsAfterSuccess, goneAfterTwoOffs, countsWhatWaitsForAnOk, drawsWhatForemanDecides, saysThatNothingWaits, asksGitHubOnlyWhenLookedAt, noticesOnlyWhatIsNew, readsForemansOwnAnswers, navigationWhileRefreshing, doubleSubmit, disposeAndRegisterAgain,
-    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, commandsOfEachChat, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
+    chipBringsThePaneForward, renderErrorStaysInside, failedReviewWithoutBounce, stripShowsTheChatsCommand, commandsOfEachChat, comesForwardOnce, asksWhichRepository, saysWhereForemanActs, confirmsAMerge, goesOnWithoutTheReviewer, sayHowAnActionWent, readsAndWalks, settingsBadgesAndNotices]) {
     try {
       await run()
     } catch (err) {
