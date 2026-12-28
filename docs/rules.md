@@ -32,7 +32,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
    the panel is the permanent view of what Foreman is doing (rule 28), on whenever Hermes lets it be; nothing needs it.
 7. **Merge and reject with reasons.** A merge runs through Hermes's terminal tool after the person confirms (rule
    14; Hermes itself shows no approval prompt for it, checked in v0.23.0); a rejection leaves its reasons as a
-   comment on the pull request. Never an automatic merge.
+   comment on the pull request, posted at once when typed and shown first in Desktop's form. Never an automatic merge:
+   a base branch with a merge queue is refused, and one Foreman could not check is said before the person confirms.
 8. **The reviewer is a second model.** An optional model review of the diff through `ctx.llm` (host-owned
    credentials), on a model different from the main one: by default the user's configured fallback model. If only
    the main model is available, the verdict says the reviewer is the same model. It never runs inside a hook.
@@ -130,7 +131,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 28. **A command is never silent.** Where the host sends a slash command with a deadline (Hermes Desktop), a
     `/foreman` command shows that it was received and is working, and then its result or its failure; it runs once
     however often the host sends it, and one that died says so. In Desktop the panel keeps it in view until it is
-    read, and Foreman suggests the panel where it is off.
+    read, and Foreman suggests the panel where it is off. Its result and what it asks are for the chat, the user and
+    the profile that sent it: nobody else reads or answers them, and each is answered once.
 
 ## Not covered
 Publishing GitHub checks from the agent, and rework metrics. Buttons on the pushed notification itself and Hermes's
