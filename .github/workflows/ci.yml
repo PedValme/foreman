@@ -29,10 +29,12 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           code=true
-          if [ "$EVENT" = pull_request ]; then  # the checkout is the merge: its first parent is the base
+          # Only into main: a pull request keeps its checks when its base is changed, and nothing runs again.
+          if [ "$EVENT" = pull_request ] && [ "$BASE" = main ]; then  # the checkout is the merge: its first parent is the base
             git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/files"
             [ ! -s "$RUNNER_TEMP/files" ] || code=false
             while IFS= read -r -d '' file; do
@@ -103,7 +105,7 @@ jobs:
 
   windows:
     # The checks `main` requires, by the name they had. It always runs: GitHub takes a skipped required check as passed,
-    # so a part that failed, was cancelled or never ran has to fail here.
+    # so a part that failed, was cancelled or never ran has to fail here, whichever Python it was of.
     name: tests (windows-latest, Python ${{ matrix.python }})
     needs: [changes, windows-parts]
     if: always()
