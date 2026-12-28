@@ -163,6 +163,8 @@ def _ask_gh(args: list, cwd: str, timeout: float) -> str:
         failed = _classify(err or out, list(args))
         failed.out = out
         raise failed
+    if limit is not None:
+        limit.took(len(out))
     return out
 
 

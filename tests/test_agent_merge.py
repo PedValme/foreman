@@ -162,8 +162,10 @@ class Allowed(AgentMergeCase):
         pipeline.record_seen_merged(ref)
         card = self.card()
         self.assertEqual((card["stage"], pipeline.stage_of(card, "owner")["status"]), ("merged", "skipped"))
-        self.assertEqual(card["events"][-1]["text"], "Merged by the agent (squash), under %s (acme-reviewer)" % UNDER)
-        self.assertEqual(inbox.say(card, "merged"), "merged by the agent, under %s (acme-reviewer)" % UNDER)
+        # not that the agent did it: a person may have, on GitHub and with the same account
+        self.assertEqual(card["events"][-1]["text"], "Merged on GitHub, after Foreman let the agent merge it, under %s (acme-reviewer)" % UNDER)
+        self.assertEqual(inbox.say(card, "merged"), "merged on GitHub, after Foreman let the agent merge it, under %s (acme-reviewer)" % UNDER)
+        self.assertNotIn("by the agent", pipeline.format_item(card))
 
     def looked(self, head):
         """What the card says once a look found the pull request merged at ``head``."""
@@ -183,7 +185,7 @@ class Allowed(AgentMergeCase):
         return inbox.say(self.card(), "merged")
 
     def test_a_look_says_it_too(self):
-        self.assertEqual(self.looked(self.hub.head), "merged by the agent, under %s (acme-reviewer)" % UNDER)
+        self.assertEqual(self.looked(self.hub.head), "merged on GitHub, after Foreman let the agent merge it, under %s (acme-reviewer)" % UNDER)
         self.assertEqual(self.card()["stage"], "merged")
 
     def test_but_only_of_that_commit(self):
@@ -227,6 +229,19 @@ class Off(AgentMergeCase):
         self.terminal("gh pr merge 7 --squash")
         self.assertEqual(self.hub.calls, [])
 
+    def test_nor_a_word_more_when_github_does_not_answer(self):
+        for kind in ("pr", "files"):
+            for failure in (subprocess.TimeoutExpired("gh", 5), (1, "", "HTTP 502"), (0, "null", ""), FileNotFoundError("gh")):
+                self.hub.fail = {kind: failure}
+                self.assertEqual(self.terminal(), {"action": "block", "message": REFUSED % 7}, (kind, failure))
+
+    def test_a_file_that_github_cut_short_turns_nothing_on(self):
+        blob = self.hub.blob
+        with mock.patch.object(self.hub, "blob", lambda e: dict(blob(e), text=json.dumps(ON), isTruncated=True)):
+            self.assertEqual(self.terminal(), {"action": "block", "message": REFUSED % 7})
+        with mock.patch.object(self.hub, "blob", lambda e: dict(blob(e), text=json.dumps(ON))):
+            self.assertIsNone(self.terminal())
+
     def test_no_way_for_the_change_to_turn_it_on(self):
         off = {"action": "block", "message": REFUSED % 7}
         with self.subTest("in the pull request"):
@@ -262,7 +277,7 @@ class Off(AgentMergeCase):
 class NotTheChanges(AgentMergeCase):
     def test_a_pull_request_that_changes_the_option_is_a_persons(self):
         self.change(".foreman.json", json.dumps({"agent_merge": {"check": "lint", "app": 1}}))
-        self.refused("its `.foreman.json` is not main's. If it changes that file, a person merges it")
+        self.refused("its `.foreman.json` is not identical to main's. If it changes that file, a person merges it")
         self.change(".foreman.json", json.dumps(dict(ON, sarif_threshold="error")))  # anything in that file
         self.refused("a person merges it")
         self.git("rm", "-q", ".foreman.json")
@@ -365,13 +380,24 @@ class NotAnswered(AgentMergeCase):
 
     def test_everything_together_has_the_hooks_time(self):
         with mock.patch.object(gate, "HOOK_BUDGET_SECONDS", 0.0):
-            self.refused("Foreman could not check", lets=False)
+            self.refused(lets=False)
         self.assertEqual(self.hub.calls, [])
         limits = []
         with mock.patch.object(board, "GH_RUNNER", lambda args, cwd, timeout: limits.append(timeout) or self.hub(args, cwd, timeout)):
             self.assertIsNone(self.terminal())
         self.assertLessEqual(max(limits), gate.HOOK_BUDGET_SECONDS)
         self.assertEqual(sorted(limits, reverse=True), limits)
+
+    def test_a_check_that_ended_late_allows_nothing(self):
+        real = agent_merge._inspected
+
+        def late(*args):
+            v = real(*args)
+            detector.WITHIN.get().end = 0
+            return v
+        with mock.patch.object(agent_merge, "_inspected", late):
+            self.refused("the time for a command's check ran out", lets=False)
+        self.assertIsNone(self.card())
 
     def test_a_fault_of_its_own_is_refused_and_never_put_to_an_approval(self):
         with mock.patch.object(agent_merge, "_permit", side_effect=RuntimeError("x")), self.assertLogs("foreman.agent_merge", "WARNING"):
@@ -447,8 +473,8 @@ class TheSamePullRequest(AgentMergeCase):
         os.makedirs(folder)
         for where in (folder, os.path.join(self.tmp, "gone")):
             got = gate.on_pre_tool_call("terminal", {"command": self.command(), "workdir": where}, task_id="t")
-            self.assertEqual(got["action"], "block")
-            self.assertIn("Run it from the clone", got["message"])
+            self.assertEqual(got, {"action": "block", "message": REFUSED % 7})
+        self.assertEqual(self.hub.calls, [])
 
     def test_a_fork_or_another_account(self):
         for change in ({"isCrossRepository": True}, {"viewerDidAuthor": False}, {"viewerDidAuthor": None}, {"isCrossRepository": None}):
@@ -500,11 +526,112 @@ class TheVerdict(AgentMergeCase):
             self.hub.base = self.hub.default = "b" * 40  # GitHub's is not in the clone
             self.refused("the clone does not have its commits as GitHub has them. Run `git fetch origin`")
 
+    def test_nor_an_older_base_than_githubs(self):
+        old = self.hub.base
+        self.git("checkout", "-q", "main")
+        self.write("other.py", "z = 1\n")
+        self.commit("main goes on")
+        self.hub.base = self.sha()
+        self.hub.view = {"baseRefOid": old}  # another answer than the one the option was read with
+        self.refused("the clone does not have its commits as GitHub has them")
+        self.hub.view = {}
+        self.assertIsNone(self.terminal())
+
+    def test_nor_the_parents_that_a_graft_gives_a_commit(self):
+        """With the base made a child of the commit that skips the test, only the next one would be the change, and that is clean."""
+        self.change("tests/test_x.py", "import pytest\n%s\ndef test_x(): assert True\n" % SKIP)
+        skips = self.hub.head
+        self.change("app.py", "x = 3\n")
+        path = os.path.join(self.root, ".git", "info", "grafts")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="ascii", newline="\n") as fh:
+            fh.write("%s\n%s %s\n" % (skips, self.hub.base, skips))
+        self.assertEqual(self.git("merge-base", self.hub.base, self.hub.head).strip(), skips)  # what git says with it
+        self.refused("Foreman's verdict is BLOCKED: [test-skipped]")
+
+    def test_a_shallow_clone_is_told_what_brings_its_history(self):
+        shallow = os.path.join(self.tmp, "shallow")
+        self.git("clone", "-q", "--depth", "1", "--branch", "feature", "file://" + self.root.replace(os.sep, "/"), shallow)
+        got = self.terminal(workdir=shallow)["message"]
+        self.assertIn("it is a shallow one. Run `git fetch --unshallow origin`, then type the same command again.", got)
+        self.git("fetch", "-q", "--unshallow", "origin", cwd=shallow)
+        self.assertIsNone(self.terminal(workdir=shallow))
+
     def test_a_head_the_clone_does_not_have(self):
         blob = self.hub.blob
         self.hub.head = "c" * 40
         with mock.patch.object(self.hub, "blob", lambda e: blob("feature:.foreman.json")):
             self.refused("Run `git fetch origin`")  # GitHub's diff is clean, and its notes would be read by nobody
+
+
+class TooLarge(AgentMergeCase):
+    SAID = "This change is too large for Foreman to read in the time that a command's check has, so it is the user's to merge."
+
+    def giant(self, name="data.json"):
+        self.change(name, '{"a": [%s{}]}' % ('{"id": 1, "name": "x"},' * 20000))  # one line, 460 KB
+
+    def test_a_giant_line_is_refused_without_being_read(self):
+        self.giant()
+        with mock.patch.object(agent_merge, "MOST_READ", 200000), mock.patch.object(detector, "detect", side_effect=AssertionError("read")):
+            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID)
+        self.assertIsNone(self.card())
+        self.assertIsNone(self.terminal())  # under the real one it is read
+
+    def test_all_the_answers_count_together(self):
+        self.giant()  # it is in the diff, in the history and in the diff that is looked for among the reviews
+        for most in (600000, 1000000):
+            with mock.patch.object(agent_merge, "MOST_READ", most):
+                self.assertIn(self.SAID, self.refused(lets=False), most)
+
+    def test_an_answer_taken_for_nothing_there_is_no_way_around(self):
+        """``try_git`` says None to what was too large, as to what is not there."""
+        limit = detector.Deadline(60, 1000)
+        token = detector.WITHIN.set(limit)
+        try:
+            self.giant()
+            repo = detector.Repo(self.root)
+            self.assertTrue(repo.try_git("rev-parse", "HEAD"))
+            self.assertIsNone(repo.try_git("show", "HEAD:data.json"))
+            with mock.patch.object(detector, "run", side_effect=AssertionError("asked")):  # nothing is asked after it
+                self.assertIsNone(repo.try_git("rev-parse", "HEAD"))
+                self.assertRaises(detector.GitError, repo.git, "rev-parse", "HEAD")
+        finally:
+            detector.WITHIN.reset(token)
+        real = agent_merge._inspected
+
+        def swallowed(*args):
+            v = real(*args)
+            detector.WITHIN.get().most = -1
+            return v
+        with mock.patch.object(agent_merge, "_inspected", swallowed):
+            self.assertIn(self.SAID, self.refused(lets=False))
+
+    def test_what_gh_answers_counts_too(self):
+        self.hub.view = {"title": "x" * 300000}
+        with mock.patch.object(agent_merge, "MOST_READ", 200000):
+            self.assertIn(self.SAID, self.refused(lets=False))
+
+    def test_both_limits_are_read_inside_a_line_too(self):
+        self.change("data.json", "a\r" * 50000)  # one line for git, 50,000 to judge
+        real = detector._one_line_finding
+        for name, said in (("end", "time budget exhausted"), ("most", self.SAID)):
+            judged = []
+
+            def slow(*args):
+                judged.append(1)
+                if len(judged) == 10:
+                    setattr(detector.WITHIN.get(), name, -1)
+                return real(*args)
+            with mock.patch.object(detector, "_one_line_finding", slow):
+                self.refused(said, lets=False)
+            self.assertEqual(len(judged), 10, name)
+
+    def test_no_other_command_has_that_limit(self):
+        self.giant()
+        with mock.patch.object(agent_merge, "MOST_READ", 1):
+            self.assertEqual(board.pr_verdict(self.root, 7)["verdict"], "CLEAN")
+            self.assertIsNone(gate.on_pre_tool_call("terminal", {"command": "git push origin feature", "workdir": self.root}, task_id="t"))
+        self.assertIsNone(detector.Deadline(5).most)
 
 
 class TheReview(AgentMergeCase):

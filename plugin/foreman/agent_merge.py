@@ -26,6 +26,9 @@ KEY = "agent_merge"
 # GitHub Actions publishes its checks as this one App, whatever workflow runs, the pull request's own included. The number is
 # github.com's; on another host the name says it.
 ACTIONS_APP, ACTIONS_SLUG = 15368, "github-actions"
+# What git and gh may answer in all during one check, in bytes: the detector looks at the clock between two lines and not inside one,
+# and a hook that outlasts its harness's limit (30 seconds) stops nothing. Measured in docs/decisions/0022.md.
+MOST_READ = 2 << 20
 # The whole command, as it is typed: matched as text, so no wrapper, second command, variable, redirection or option that is
 # not here can be in it.
 _EXACT = re.compile(r"gh pr merge (?P<number>[1-9][0-9]{0,8}) --repo (?P<host>[A-Za-z0-9][A-Za-z0-9.-]*)/(?P<owner>[A-Za-z0-9_-]+)/"
@@ -50,17 +53,19 @@ def decide(command: str, args: list, where: Callable[[], str], deadline: float, 
     """None when the agent may run ``command``; else the block, which is ``refusal`` and, where the option is on, what is
     missing. ``args``: the words after ``gh pr merge``, for the command to print. Never raises: a merge that could not be read is
     refused, never put to an approval that somebody may have given for good."""
-    token = detector.WITHIN.set(detector.Deadline(deadline - time.monotonic()))  # every git and gh call below takes from it
+    limit = detector.Deadline(deadline - time.monotonic(), MOST_READ)  # every git and gh call below takes from it
+    token, known, why = detector.WITHIN.set(limit), False, ""  # known: that the repository has the option
     try:
         folder = where()
         root = detector.find_repo(folder, deadline=deadline) if os.path.isdir(folder) else None
         exact = _EXACT.fullmatch(command.strip(" \t\n"))
+        known = root is not None and _in_the_clone(root)
         if exact is None:
-            why = _exact_command(root, args) if root else ""
-        elif root is None:
-            why = "Foreman found no clone of that repository where this runs, so it could not inspect the change. Run it from the clone."
-        else:
-            _permit(exact, root)
+            why = _exact_command(root, args) if known else ""
+        elif root is not None:
+            asked = _ask(exact, root)
+            known = True
+            _permit(exact, root, *asked)
             return None
     except _No as e:
         why = str(e)
@@ -68,19 +73,24 @@ def decide(command: str, args: list, where: Callable[[], str], deadline: float, 
         if not isinstance(e, (board.GhError, detector.GitError)):
             logger.warning("foreman: could not check the agent's merge", exc_info=True)
         why = "Foreman could not check whether the agent may merge it: %s. Try again, or leave it to the user." % (
-            detector.one_line(e, 200).rstrip(".") or type(e).__name__)
+            detector.one_line(e, 200).rstrip(".") or type(e).__name__) if known else ""
     finally:
         detector.WITHIN.reset(token)
+    if known and limit.most < 0:  # whatever was said for want of it
+        why = "This change is too large for Foreman to read in the time that a command's check has, so it is the user's to merge."
     return {"action": "block", "message": refusal + ("\n" + why if why else "")}
 
 
-def _exact_command(root: str, args: list) -> str:
-    """The one command that is read, when the clone's copy of the default branch has the option: it only decides whether to say it, and
-    saves everybody else a question to GitHub."""
+def _in_the_clone(root: str) -> bool:
+    """Whether the clone's copy of the default branch has the option: it allows nothing, it only decides whether a refusal says more than
+    it does everywhere else, and saves GitHub a question."""
     repo = Repo(root)
     label = repo.base_ref(remote_only=True)[1]
-    if not label or KEY not in detector.config_at(repo, "refs/remotes/" + label):
-        return ""
+    return bool(label) and KEY in detector.config_at(repo, "refs/remotes/" + label)
+
+
+def _exact_command(root: str, args: list) -> str:
+    """The one command that is read, filled in for the pull request that was named."""
     words = " ".join(args)
     method = re.search(r"(?:^| )--(squash|merge|rebase)(?: |$)", words)
     named = re.search(r"(?:^| )(?:--repo|-R)[ =]([A-Za-z0-9_./-]+)", words)
@@ -124,10 +134,9 @@ def _option(blob) -> object:
     return data.get(KEY) if isinstance(data, dict) else None
 
 
-def _permit(typed, root: str) -> None:
-    """Raises ``_No`` unless everything holds; then notes on the change's card that the agent merges it."""
-    host, owner, name, number, head = (typed[k] for k in ("host", "owner", "name", "number", "head"))
-    number, where = int(number), "%s/%s/%s" % (host, owner, name)
+def _ask(typed, root: str) -> tuple:
+    """(the pull request, the three files, what the base's says) as GitHub has them; ``_No`` when it says nothing."""
+    host, owner, name, number = typed["host"], typed["owner"], typed["name"], int(typed["number"])
     found = _query(_PULL_REQUEST, host, root, owner=owner, name=name, number=number)
     pr = found.get("pullRequest")
     if not isinstance(pr, dict):
@@ -137,9 +146,16 @@ def _permit(typed, root: str) -> None:
     if not all(isinstance(t, str) and board._OID.fullmatch(t) for t in tips.values()):
         raise board.GhError("GitHub did not give the commits of the pull request and its base")
     files = _query(_FILES, host, root, owner=owner, name=name, **{k: "%s:%s" % (t, detector.CONFIG_FILE) for k, t in tips.items()})
-    option, base = _option(files.get("base")), detector.one_line(pr.get("baseRefName"), 60)
+    option = _option(files.get("base"))
     if option is None:
         raise _No()
+    return pr, files, option
+
+
+def _permit(typed, root: str, pr: dict, files: dict, option) -> None:
+    """Raises ``_No`` unless everything holds; then notes on the change's card that the agent may merge it."""
+    host, owner, name, head = (typed[k] for k in ("host", "owner", "name", "head"))
+    number, where, base = int(typed["number"]), "%s/%s/%s" % (host, owner, name), detector.one_line(pr.get("baseRefName"), 60)
     check, app = (option.get("check"), option.get("app")) if isinstance(option, dict) else (None, None)
     if not (isinstance(check, str) and check.strip() and type(app) is int and app > 0):
         raise _No("The `%s` of the `%s` in %s is not valid, so it allows nothing: it needs `check`, the check's name, and `app`, the "
@@ -159,17 +175,18 @@ def _permit(typed, root: str) -> None:
         raise no("it comes from a fork, or another account opened it. That is a person's decision.")
     if pr.get("isMergeQueueEnabled") is not False:
         raise no("%s merges through a queue, or GitHub did not say, so it would be merged later on its own." % base)
-    right = _typed(pr.get("url"), number, typed["method"], tips["head"])
-    if head != tips["head"] or (" --repo %s " % where).lower() not in right.lower():
+    right = _typed(pr.get("url"), number, typed["method"], pr["headRefOid"])
+    if head != pr["headRefOid"] or (" --repo %s " % where).lower() not in right.lower():
         raise no("GitHub has it at another commit or address than the one typed. If the present one is what you mean, type: `%s`" % right)
     if (files.get("head") or {}).get("oid") != files["base"].get("oid"):
-        raise no("its `%s` is not %s's. If it changes that file, a person merges it; if it is only behind, bring %s into the branch and "
-                 "push." % (detector.CONFIG_FILE, base, base))
+        raise no("its `%s` is not identical to %s's. If it changes that file, a person merges it; if the branch is only behind, bring %s "
+                 "into it and push." % (detector.CONFIG_FILE, base, base))
     slug = _green(host, "%s/%s" % (owner, name), head, check, app, root, no)
     v = _inspected(root, number, where, pr, no)
     limit = detector.WITHIN.get()
     if limit.left() <= 0:
         raise board.GhError("the time for a command's check ran out")
+    limit.took(0)  # what was too large may have been taken for "there is none" on the way
     ref = board._pipeline_pr(root, v, merging=True)
     if ref is None or pipeline.record_agent_merge(ref, typed["method"], "%s (%s)" % (under, slug)) is not True:
         raise no("Foreman could not write it down in its own record.")
@@ -219,7 +236,9 @@ def _inspected(root: str, number: int, where: str, pr: dict, no: Callable[[str],
     # GitHub's own commit of the base: the clone's branch of that name is a file the agent can move
     if v.get("how") != "local" or Repo(root).try_git("cat-file", "-e", str(pr.get("baseRefOid")) + "^{commit}") is None \
             or v.get("base_oid") != pr.get("baseRefOid"):
-        raise no("the clone does not have its commits as GitHub has them. Run `git fetch origin`, then type the same command again.")
+        shallow = Repo(root).try_git("rev-parse", "--is-shallow-repository") == "true"
+        raise no("the clone does not have its commits as GitHub has them%s. Run `git fetch %sorigin`, then type the same command again." % (
+            (", or not their history: it is a shallow one", "--unshallow ") if shallow else ("", "")))
     if v["verdict"] != board.CLEAN:
         shown = ["[%s] %s: %s" % (d["rule"], d["location"], d["message"]) for d in v["blockers"] + v["marked"]] + list(v.get("errors") or [])
         raise no("Foreman's verdict is %s: %s" % (v["verdict"], "; ".join(detector.one_line(s, 200) for s in shown[:5])))

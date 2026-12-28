@@ -169,7 +169,7 @@ def say(item: dict, why: str) -> str:
     if why == "merged":
         yours = item.get("stage") == "merged" and _stage(item, "owner").get("status") == "approved"
         if item.get("stage") == "merged" and _word(_dict(item.get("agent_merge")).get("under")):
-            return "merged by the agent, under " + item["agent_merge"]["under"]
+            return "merged on GitHub, after Foreman let the agent merge it, under " + item["agent_merge"]["under"]
         return "merged by you, from Foreman" if yours else "merged on GitHub"
     if why == "closed":
         return "closed by you, from Foreman" if _by_the_person(item, "Rejected and closed") else "closed on GitHub, not merged"

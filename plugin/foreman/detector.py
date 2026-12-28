@@ -1534,8 +1534,11 @@ def _line_finding(path, line, text, history: bool = False, new_files=frozenset()
     judged whole and, when a language may break it (Python and YAML end a line at a lone "\\r"), piece by piece:
     the first finding counts. Only a search for something wrong sees the pieces; the windows ``before`` and
     ``after`` stay whole lines, so a piece cannot end a step or stand in for a definition."""
-    parts = pieces(text[1:], path)
+    parts, limit = pieces(text[1:], path), WITHIN.get()
     for candidate in [text] + [text[:1] + p for p in (parts if len(parts) > 1 else [])]:
+        if limit is not None and limit.most is not None:  # something else ends that command: not even one line may outlast it
+            _check_deadline(limit.end)
+            limit.took(0)
         f = _one_line_finding(path, line, candidate, history, new_files, before, after, version_of, above,
                               on_unresolved)
         if f:
@@ -2499,13 +2502,22 @@ def _end_tree(proc: subprocess.Popen) -> None:
 
 class Deadline:
     """One limit for everything a command does before it answers: every git and ``gh`` call takes what is left of it.
-    ``stuck`` names the first step that ran into it."""
+    ``stuck`` names the first step that ran into it. ``most``: how many bytes those calls may answer in all, None for any; it is
+    for a command that something else would cut off, since a line is read whole, whatever its length, before the next look at the clock."""
 
-    def __init__(self, seconds: float):
-        self.seconds, self.end, self.stuck = seconds, time.monotonic() + seconds, ""
+    def __init__(self, seconds: float, most: Optional[int] = None):
+        self.seconds, self.end, self.stuck, self.most = seconds, time.monotonic() + seconds, "", most
 
     def left(self) -> float:
         return self.end - time.monotonic()
+
+    def took(self, size: int) -> None:
+        """An answer of ``size`` bytes, 0 before a call. Past ``most`` this and every later one raises, so an answer that a caller
+        took for "there is none" (``try_git``) is not the end of it."""
+        if self.most is not None:
+            self.most -= size
+            if self.most < 0:
+                raise GitError("the change is too large to be read here")
 
     def ran_out(self, step: str) -> None:
         if not self.stuck and self.left() <= 0:
@@ -2544,11 +2556,14 @@ class Repo:
             if timeout <= 0:
                 self._ran_out(args[0])
                 raise self._timeout("time budget exhausted before `git %s`" % args[0])
-        env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+        if self._within is not None:
+            self._within.took(0)
+        # No grafts, as no replaced objects: `.git/info/grafts` gives a commit other parents here, and a push sends the real ones.
+        env = child_env("git", {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_GRAFT_FILE": os.devnull})
         try:
             # --no-replace-objects: a `git replace` of the commit being read would show another commit's content,
             # while a push sends the real one.
-            r = run([program("git"), "--no-replace-objects", "-c", "core.quotePath=false",
+            r = run([program("git"), "--no-replace-objects", "-c", "advice.graftFileDeprecated=false", "-c", "core.quotePath=false",
                      "-c", "log.showSignature=false", "-c", "color.ui=false", *args],
                     cwd=self.root, input=stdin, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
@@ -2556,6 +2571,8 @@ class Repo:
             raise self._timeout("`git %s` timed out" % args[0])
         except OSError as e:
             raise GitError("cannot run git: %s" % e)
+        if self._within is not None:
+            self._within.took(len(r.stdout))
         if r.returncode not in ok_codes:
             raise GitError("`git %s` failed: %s" % (args[0], r.stderr.decode("utf-8", "replace").strip()[-300:]))
         return r.stdout.decode("utf-8", "replace")

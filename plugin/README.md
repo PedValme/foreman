@@ -316,14 +316,17 @@ gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-he
 - **the check** ran on the pull request's present commit, published by that App, every run of it has ended, and the newest of each suite
   is a success. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
 - **the pull request** is open, from the same repository, opened by the account that merges, at the commit in the command, not a draft, without conflicts
-  or a merge queue, and does not change `.foreman.json`;
-- **Foreman's own verdict** is CLEAN (a finding you allowed counts as allowed), read from your clone, which needs both commits (`git fetch origin`);
+  or a merge queue, and its `.foreman.json` is identical to the base's (a branch that is only behind on that file is refused too: bring the base into it);
+- **Foreman's own verdict** is CLEAN (a finding you allowed counts as allowed), read from your clone, which needs both commits (`git fetch origin`,
+  or `git fetch --unshallow origin` in a shallow one);
 - **no review stored in Foreman blocks it.** Only you go over a block, with `/foreman merge`.
 
-If GitHub does not answer within the hook's 18 seconds it is refused. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
+If GitHub does not answer within the hook's 18 seconds it is refused, and so is a change too large to be read in them (git and `gh` may answer 2 MiB in
+all, about 700 KB of change): that one is yours to merge. `--admin`, `--auto`, `gh api`, GraphQL and a merge inside another
 command stay refused, and so does everything where the option is not there. The change's line in `/foreman pipeline` says that the
-agent was let to merge and under which check, and with notices on you are told; since that is written in a hook, the notice goes out with the next
-`/foreman` command or Foreman tool call.
+agent was allowed to merge and under which check, and with notices on you are told; since that is written in a hook, the notice goes out with the next
+`/foreman` command or Foreman tool call. Once GitHub shows that commit merged, it says *merged on GitHub, after Foreman let the agent merge it*: not who
+did it, since you may have merged it there yourself.
 
 **What it trusts, and its limits:**
 
@@ -335,6 +338,10 @@ agent was let to merge and under which check, and with notices on you are told; 
   the App as its source: GitHub then holds the merge too, whatever happens on the agent's machine.
 - **A check is about a commit, not a pull request.** One that was given while the pull request went into another base, or to another
   pull request with the same commit, counts here as it does for GitHub.
+- **The command holds the commit, not the base.** A pull request sent to another base between Foreman's check and the merge is not seen.
+- **The verdict is read from a clone that the agent can alter.** Foreman's git ignores replaced objects and grafts and takes the base from GitHub, but the
+  clone, `gh`'s settings and Foreman's own files are on the agent's machine. The lock is the check required on GitHub.
+- **An older GitHub Enterprise** that does not say whether a pull request's base has a merge queue (`isMergeQueueEnabled`) is refused.
 - **Nobody looks at the rest.** Failing CI is not a reason to refuse here: make what has to pass required on GitHub. A commit that somebody else
   pushed to the agent's own branch is not told apart.
 - **It is the same gate.** An agent that hides its commands gets past this as past the rest (*Known limits*): it does not give
@@ -419,8 +426,9 @@ by the loop.
 
 Off by default. `/foreman notify on telegram` (or `telegram:<chat id>`, `discord:#channel`, `slack:<channel id>`, any
 `hermes send` target; typed in a chat, `/foreman notify on` uses that platform's home channel) sends one plain-text
-message each time a pull request is ready for you or needs your decision, and when one is merged or rejected through
-Foreman, once per pull request head and kind. Titles and branch names are made inert first (no Markdown, HTML,
+message each time a pull request is ready for you or needs your decision, when one is merged or rejected through
+Foreman, and when Foreman let the agent merge one under [an external check](#letting-the-agent-merge-under-an-external-check) (*Foreman let the agent merge PR #7*, with the
+check), once per pull request head and kind. Titles and branch names are made inert first (no Markdown, HTML,
 mentions, links or Hermes media directives). `/foreman notify test` sends a sample, `/foreman notify off` stops them,
 and `/foreman notify` shows the last send with what Hermes answered. A message looks like this (trimmed):
 
@@ -708,7 +716,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 - **Runs the GitHub CLI (`gh`) only for a `/foreman` subcommand you type, what you do in the pane, the repository or
   change the pane is showing** (read again about once a minute while it is on screen)**, or the agent's own merge**, with its own login, in the repository's
   directory. For that merge, inside the hook and only to read: `gh api graphql`, `gh api repos/<owner>/<name>/commits/<sha>/check-runs`, `gh pr view`
-  and `gh pr diff`, when the agent types the one command that `agent_merge` lets through, and `gh pr view` when it types another and your clone's default
+  and `gh pr diff`, when the agent types the one command that `agent_merge` lets through (in any repository: only GitHub says whether the option is there), and `gh pr view` when it types another and your clone's default
   branch has that option. Reads: `gh repo view`, `gh pr list`, `gh issue list`, `gh pr view`, `gh pr diff`, and before a merge
   `gh api repos/<owner>/<name>/rules/branches/<base>` (whether the base branch has a merge queue). And when you type
   `/foreman` or `/foreman pipeline`, or the pane shows what waits for you, `gh api graphql`: one read-only request per

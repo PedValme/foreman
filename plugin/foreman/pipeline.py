@@ -1305,15 +1305,16 @@ def record_agent_merge(ref: Ref, method: str, under: str) -> bool:
 
 
 def agent_merged(item: dict, meta: dict, head: Optional[str], at: str) -> bool:
-    """GitHub shows ``item`` as merged: when it is the commit that the agent was let to merge, that is what is written."""
+    """GitHub shows ``item`` as merged: when it is the commit that the agent was allowed to merge, that is written beside it. Not that the
+    agent did it: a person may have merged that commit there, with the same account."""
     let = inbox._dict(item.get("agent_merge"))
     if not head or let.get("head") != head:
         item.pop("agent_merge", None)
         return False
-    stage_of(item, "owner").update(status="skipped", detail="under %s" % let.get("under"), at=at)
-    stage_of(item, "merge").update(status="done", detail="%s, by the agent" % let.get("method"), at=at)
+    stage_of(item, "owner").update(status="skipped", detail="", at=at)
+    stage_of(item, "merge").update(status="done", detail="on GitHub", at=at)
     _finish(item, "merged", meta)
-    _event(item, "Merged by the agent (%s), under %s" % (let.get("method"), let.get("under")), at)
+    _event(item, "Merged on GitHub, after Foreman let the agent merge it, under %s" % let.get("under"), at)
     return True
 
 
