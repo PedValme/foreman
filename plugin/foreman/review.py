@@ -850,6 +850,8 @@ def _in_time(ctx: Any, call: Any, kwargs: dict, left: float) -> Any:
     def work() -> None:
         try:
             box.append((asyncio.run(cancellable()) if inspect.iscoroutinefunction(call) else call(**kwargs), None))
+        except asyncio.CancelledError:  # not a plain Exception. Ours comes once nobody waits for this any more
+            box.append((None, RuntimeError("the call to the reviewer was cancelled")))
         except BaseException as e:  # noqa: BLE001 — raised below, where it is waited for
             box.append((None, e))
         ended.set()

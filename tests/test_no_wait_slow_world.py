@@ -499,6 +499,11 @@ class TheReviewersTime(MergeCase):
         _took, r = self.ask(self.cancellable([], fail=ValueError("odd")), 30.0)
         self.assertEqual(r["error"], "ValueError: odd")
 
+    def test_a_call_that_somebody_else_cancels_is_a_review_that_could_not_run(self):
+        _took, r = self.ask(self.cancellable([], fail=asyncio.CancelledError()), 30.0)
+        self.assertEqual(r["verdict"], "COULD NOT RUN")
+        self.assertIn("cancelled", r["error"])
+
     def test_the_sync_call_has_the_profile_too(self):
         seen = []
         llm = types.SimpleNamespace(complete_structured=lambda **kw: seen.append(PROFILE.get()))
