@@ -340,8 +340,8 @@ function cardOf(raw) {
 
 // What the card says of the stored review; null from a Foreman before it did: then `notes` and `unreviewed` are what there is.
 function cardReview(raw) {
-  if (!raw || typeof raw !== 'object' || !['passed', 'none', 'failed', 'blocked'].includes(raw.state)) return null
-  return { state: raw.state, line: str(raw.line), notes: Array.isArray(raw.notes) ? raw.notes.map(str).filter(Boolean) : [], can: raw.can === true, first: raw.first === true,
+  if (!raw || typeof raw !== 'object' || !['passed', 'none', 'failed', 'blocked', 'unread'].includes(raw.state)) return null
+  return { state: raw.state, all: raw.all === true, line: str(raw.line), notes: Array.isArray(raw.notes) ? raw.notes.map(str).filter(Boolean) : [], can: raw.can === true, first: raw.first === true,
     findings: (Array.isArray(raw.findings) ? raw.findings : []).filter(f => f && typeof f === 'object') }
 }
 
@@ -1250,15 +1250,16 @@ function Confirm({ ctx, run, card, sid }) {
       : card.unreviewed ? h('p', { className: 'fm-confirm-warn' }, `The second-model review could not run (${card.unreviewed}).`) : null,
     blocked && review.findings.length ? h('ul', { className: 'fm-reasons fm-confirm-block', 'aria-label': 'What the review found', tabIndex: 0 }, review.findings.map((f, i) => h(Reason, { key: String(i), tone: 'blocked',
       label: str(f.severity), place: placeOf(f), message: str(f.title), why: str(f.why), fix: str(f.fix) }, str(f.quote) ? h('pre', { className: 'fm-run-output' }, str(f.quote)) : null))) : null,
+    blocked && !review.all ? h('p', { className: 'fm-confirm-warn' }, `There is more than this card can show, so it does not offer to merge anyway. Type /foreman review ${card.number} to read it all.`) : null,
     card.late ? h('p', { className: 'fm-confirm-warn' }, card.late) : null,
     card.ci && !passing ? h('p', { className: 'fm-confirm-warn' }, card.ci) : null,
     notes.length ? h('ul', { className: 'fm-confirm-notes', 'aria-label': 'Review notes' }, notes.map((n, i) => h('li', { key: String(i) }, n))) : null,
     h('div', { className: 'fm-actions' },
       ...(blocked ? [
         button('Send back', () => sendBack(ctx, card.number, card.repo), '', 'Shows the comment first: add a note, and close the pull request or not.'),
-        button('Merge anyway', answer('anyway'), 'outline', `Merges exactly ${card.head.slice(0, 7)} over what the review found. It is recorded.`)]
+        review.all ? button('Merge anyway', answer('anyway'), 'outline', `Merges exactly ${card.head.slice(0, 7)} over what the review found. It is recorded.`) : null]
         : review && review.first ? [first(''), button('Merge without review', answer('confirm'), 'outline')]
-          : [button(!review && card.unreviewed ? 'Merge without review' : `Confirm merge #${card.number}`, answer('confirm')),
+          : review && review.state === 'unread' ? [button('Merge without review', answer('confirm'))] : [button(!review && card.unreviewed ? 'Merge without review' : `Confirm merge #${card.number}`, answer('confirm')),
             review && review.can && (review.state === 'none' || review.state === 'failed') ? first('outline') : null]),
       button('Cancel', answer('cancel'), 'outline')))
 }
@@ -1984,7 +1985,7 @@ function SettingsPage({ ctx, store }) {
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One less', ...hold(off, fixed || b.value <= b.min), onClick: () => { if (b.value > b.min) void set('max_bounces', Math.min(b.value - 1, b.max)) } }, '−'),
         h('span', { className: 'fm-count', 'aria-live': 'polite' }, String(b.value)),
         h(Button, { size: 'sm', variant: 'outline', 'aria-label': 'One more', ...hold(off, fixed || b.value >= b.max), onClick: () => void set('max_bounces', b.value + 1) }, '+')) }),
-    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `How long a review may take, all its tries together. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}${minutesChosen ? '' : ', from Hermes’s own limit for Foreman review'}. A slow or reasoning model may need more on a large change. After it Foreman stops waiting; Hermes may still finish the tries it began.${d.auto_review.value === 'finish' ? ' With a review every turn, Hermes also stops the agent’s tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call.' : ''}`,
+    minutes ? h(Row, { title: 'Minutes for the reviewer', description: `How long a review may take, all its tries together. Now: ${minutes === 1 ? '1 minute' : `${minutes} minutes`}${minutesChosen ? '' : ', from Hermes’s own limit for Foreman review'}. A slow or reasoning model may need more on a large change. After it Foreman cancels the call; a Hermes that runs its plugins apart may still finish the tries it began.${d.auto_review.value === 'finish' ? ' With a review every turn, Hermes also stops the agent’s tool at 7 minutes in all, unless you raise its timeouts.tools.sequential_call.' : ''}`,
       action: h('div', { className: 'fm-actions', role: 'group', 'aria-label': 'Minutes for the reviewer' }, [0, 3, 5, 10, 20, 30].map(m => h(Button, { key: m, size: 'sm', ...hold(off, fixed),
         variant: minutesChosen === m ? 'default' : 'outline', 'aria-pressed': minutesChosen === m, 'aria-label': m ? `${m} minutes` : 'Hermes’s limit', onClick: () => { if (minutesChosen !== m) void set('review_minutes', m) } }, m ? String(m) : 'Hermes’s'))) }) : null,
     h(Row, { title: 'Reviewer', description: [reviewer, ...listOfText(who.notes), how].join(' '),

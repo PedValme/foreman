@@ -865,8 +865,9 @@ def snapshot(root: str) -> dict:
 
 def _local_has_github(root: str) -> Optional[str]:
     """A reason GitHub cannot be used, found without the network: no remote at all."""
-    remotes = Repo(root, budget=5).try_git("remote")
-    return None if remotes else "this repository has no remote"
+    repo = Repo(root, budget=5)
+    remotes = repo.try_git("remote")
+    return None if remotes else repo.timed_out or "this repository has no remote"
 
 
 # ─── Verdicts ────────────────────────────────────────────────────────────────
@@ -1574,16 +1575,17 @@ def _prepare_pr(args: str, keys: tuple, platform: Optional[str], verb: str) -> t
     return root, _pr_number(numbers[0]), rest, None
 
 
-def _confirm(question: str, options: list) -> Optional[str]:
+def _confirm(question: str, options: list, about: str = "") -> Optional[str]:
     """The value the person picked with Hermes's documented ``ctx.ask_choice``, or None when nothing can ask here
-    (an older Hermes, a cron job, a chat that cannot ask) or nobody answered."""
+    (an older Hermes, a cron job, a chat that cannot ask) or nobody answered. ``about``: what the question is about, when its
+    words may not tell; a harness that asks in one run and answers in another holds the answer to it (``standin.ask_choice``)."""
     ask = _asker()
     if ask is None:
         return None
     try:
         # No description: Telegram prints "<n>. <label> — <description>" above bare numbered buttons, so the
         # label says the action and the detail lives in the question.
-        return ask(question, [{"value": v, "label": l} for v, l in options])
+        return ask(question, [dict({"value": v, "label": l}, **({"about": about} if about else {})) for v, l in options])
     except Exception:
         logger.warning("foreman: ask_choice failed", exc_info=True)
         return None
@@ -1615,6 +1617,10 @@ class _TooLate(Exception):
         self.step, self.seconds = limit.stuck, limit.seconds
 
 
+class _Changed(Exception):
+    """What the person said yes to is not what there is any more: the verdict is worked out and the question asked again."""
+
+
 class _ReviewFirst(Exception):
     """The person wants the review before they decide. ``fresh``: the last one could not run, and is tried again."""
 
@@ -1642,11 +1648,12 @@ def _on_time() -> None:
         raise _TooLate(limit)
 
 
-def _too_late(e: _TooLate, number: Optional[int], where: str) -> str:
-    return wrap("Foreman merged nothing: %s did not end in the %d s that git and GitHub have before a merge%s. Type "
-                "`/foreman merge%s%s` to try again." % (
-                    "`%s`" % e.step if e.step else "reading the change", e.seconds,
-                    " (PR #%d)" % number if number else "", " %d" % number if number else "", where))
+def _too_late(e: Exception, number: Optional[int], where: str) -> str:
+    """Rule 14: what did not answer, that nothing was merged, and what to do. ``e``: ``_TooLate``, or a git call's own time-out."""
+    what = "%s did not end in the %d s that git and GitHub have before a merge" % (
+        "`%s`" % e.step if e.step else "reading the change", e.seconds) if isinstance(e, _TooLate) else detector.one_line(e, 200)
+    return wrap("Foreman merged nothing: %s%s. Type `/foreman merge%s%s` to try again." % (
+        what, " (PR #%d)" % number if number else "", " %d" % number if number else "", where))
 
 
 def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) -> str:
@@ -1654,10 +1661,11 @@ def cmd_merge(args: str = "", keys: tuple = (), platform: Optional[str] = None) 
     if answered:
         return _answer_card(int(answered.group(1)), answered.group(2), answered.group(3), keys, platform)
     with _clock() as limit:
-        root, number, rest, problem = _prepare_pr(args, keys, platform, "merge")
+        number = next((_pr_number(w) for w in (args or "").split() if _pr_number(w) is not None), None)
         try:
+            root, number, rest, problem = _prepare_pr(args, keys, platform, "merge")
             _on_time()
-        except _TooLate as e:
+        except (_TooLate, GitTimeout) as e:
             return _too_late(e, number, _repo_suffix(args))
     if problem:
         return problem
@@ -1734,6 +1742,9 @@ def _answer_card(number: int, answer: str, card_id: str, keys: tuple, platform: 
         return ("Foreman: this answer changed nothing: a merge of PR #%d is already under way. %s" % (number, busy)) if busy else closed
     if card.held["number"] != number:
         return "Foreman: that confirmation is for another pull request, so this answer merged nothing."
+    if card.held["withheld"] and answer != "cancel":
+        return ("Foreman merged nothing: its card could not show everything that blocks PR #%d. `/foreman review %d` prints it; to "
+                "merge it anyway, type:\n  %s" % (number, number, card.held["withheld"]))
     if (answer == "anyway") != bool(card.held["over"]) and answer != "cancel":  # one word is never enough for both
         return ("Foreman merged nothing: the review blocks PR #%d, and that question is still open. To merge it anyway, type "
                 "`/foreman merge %d --anyway %s`." % (number, number, card_id)) if card.held["over"] else (
@@ -1763,10 +1774,15 @@ def _merge_once(held: dict, yes: bool, keys: tuple, platform: Optional[str], lim
     try:
         if claim is not None and claim() is None:
             return closed
-        with _clock(limit):
-            return _merge(held, yes, keys, platform)
-    except _TooLate as e:
-        _pipeline_refused(held.get("ref"), "%s did not answer in time" % (e.step or "reading the change"))
+        while True:
+            try:
+                with _clock(limit):
+                    return _merge(held, yes, keys, platform)
+            except _Changed:  # the same ``held``: its turn is the one that is left at the end
+                held.update(over="", unreviewed="")
+                limit, yes = None, False
+    except (_TooLate, GitTimeout) as e:
+        _pipeline_refused(held.get("ref"), "%s did not answer in time" % (getattr(e, "step", "") or "git"))
         return _too_late(e, held["number"], held["where"])
     finally:
         _leave_turn(held)
@@ -1934,28 +1950,27 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
     state, pre, notes, unreviewed = file["state"], file["pre"], file["notes"], file["unreviewed"]
     # --match-head-commit: GitHub merges exactly the commit Foreman inspected, or nothing.
     command = "gh pr merge %d%s --%s --delete-branch --match-head-commit %s" % (number, on_repo, method, v["head_oid"])
-    # What a yes covers: never a block it was not told of, nor, where the person wants reviews, that there is none.
-    covered = held.get("over") == file["id"] if state == BLOCKED_BY_REVIEW else level == "off" or not unreviewed or bool(held["unreviewed"])
-    asked = not yes or not covered
+    asked = not yes or not _covers(held, file, level)
+    told = {"over": held.get("over"), "unreviewed": held.get("unreviewed")}  # what the person knows when they say yes
     late = "" if queue is False else ("Foreman could not check whether %s has a merge queue. If it does, GitHub may merge "
                                       "this later, on its own." % (trim(v.get("base"), 60) or "its base"))
     if late and not asked and not held.get("late"):  # nobody is asked, and no card said it
         pre = pre + [wrap(late)]
     if asked:
-        typed = " --over-review %s" % file["id"] if state == BLOCKED_BY_REVIEW else \
-            " --without-review" if unreviewed and level != "off" else " --yes"
+        apart = state == "unread" or bool(unreviewed and level != "off")  # merging without a review is what is decided
+        typed = " --over-review %s" % file["id"] if state == BLOCKED_BY_REVIEW else " --without-review" if apart else " --yes"
         rerun = "/foreman merge %d%s%s%s --head %s" % (number, "" if method == "squash" else " --" + method,
                                                        held["where"], typed, v["head_oid"][:12])
         ci = v.get("ci") or "CI unknown"
         warn = "" if ci == "CI passing" else "WARNING: %s.\n" % ci
         # What is there to decide goes first; what only informs goes with the rest.
-        decides = state in (BLOCKED_BY_REVIEW, "failed") or bool(unreviewed and level != "off")
+        decides = apart or state in (BLOCKED_BY_REVIEW, "failed")
         first = "\n".join([file["line"]] + file["blocks"]) + "\n" if decides else ""
         if state == BLOCKED_BY_REVIEW:
             first += "To send it back, `/foreman reject %d [note]` posts these reasons on the pull request.\n" % number
         noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
         label = "Merge PR #%d anyway" % number if state == BLOCKED_BY_REVIEW else \
-            "Merge without review" if unreviewed and level != "off" else "Merge PR #%d" % number
+            "Merge without review" if apart else "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).
         question = "%s%s%s%sMerge PR #%d of %s (%s, %s) into %s?\n%s%s\nCloses: %s" % (
             first, noted, warn, late and late + "\n", number, detector.one_line(v.get("name") or root), v["head_oid"][:7], method,
@@ -1967,8 +1982,16 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
                          "Choose %s to merge, or Cancel." % (trim(ci, 60), number, on_repo, method, v["head_oid"][:7], label))
         else:
             question += "\nIts branch on GitHub is deleted (a fork's stays)."
+        card = _asker() is None and not running.may_ask()  # a Desktop window: a card, held to this very commit
+        shows_all = len(file["findings"]) <= MOST_ON_A_CARD if card else _fits(question, platform)
+        if state == BLOCKED_BY_REVIEW and not card and not shows_all and _asker() is not None:
+            # A question that cut what blocks would ask for a yes to something nobody read.
+            return "\n".join(pre + [file["line"]] + file["blocks"] + [wrap(
+                "Foreman: PR #%d was not merged. That is more than a question can show here, so it was not asked. "
+                "`/foreman review %d%s` prints the review, and `/foreman reject %d [note]` sends the change back. To merge it "
+                "anyway, type:" % (number, number, held["where"], number)), "  " + rerun])
         _pipeline_call(pipeline.record_waiting, ref, "merge question asked")
-        if _asker() is None and not running.may_ask():  # a Desktop window: a card, held to this very commit
+        if card:
             shown = {"number": number, "repo": v.get("name") or os.path.basename(root), "title": v.get("title") or "",
                      "head": v["head_oid"], "base": v.get("base") or "", "method": method, "ci": ci,
                      "closes": list(v.get("closes") or []),
@@ -1977,17 +2000,19 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
                                + [_review_line(f) for f in file["findings"]] + notes],
                      "unreviewed": detector.one_line(unreviewed, 200) if state == "failed" else "", "late": late,
                      "review": {"state": state, "line": file["line"], "notes": [detector.one_line(n) for n in notes],
-                                "findings": file["findings"], "can": file["can"], "first": file["can"] and level != "off"}}
+                                "findings": file["findings"][:MOST_ON_A_CARD], "all": shows_all,
+                                "can": file["can"], "first": file["can"] and level != "off"}}
             text = "\n".join(pre + [question.rsplit("\n", 1)[0], "Answer it on its card, above the chat box or "
-                                    "in Foreman's pane. Or type:\n  /foreman merge %d --%s %s%s"
+                                    "in Foreman's pane. Or type:\n  %s%s"
                                     # the card's own id, so what is typed is held to all it shows, as its button is
-                                    % (number, "anyway" if state == BLOCKED_BY_REVIEW else "confirm", running.CARD_ID,
+                                    % (rerun if not shows_all else "/foreman merge %d --%s %s" % (
+                                        number, "anyway" if state == BLOCKED_BY_REVIEW else "confirm", running.CARD_ID),
                                        "\nTo review it first:\n  /foreman review %d%s" % (number, held["where"])
                                        if file["can"] and level != "off" else "")])
             keep = {k: held[k] for k in ("root", "number", "method", "where")}
             return running.MergeCard(text, shown, dict(keep, head=v["head_oid"], base=v.get("base") or "", ci=ci, on=on_repo,
-                                                      unreviewed=unreviewed, over=file["id"], late=late, ref=ref,
-                                                      fresh=state == "failed"))
+                                                      unreviewed=state if unreviewed else "", over=file["id"], late=late, ref=ref,
+                                                      withheld="" if shows_all else rerun, fresh=state == "failed"))
         options = [("merge", label), ("cancel", "Cancel")]
         if state == BLOCKED_BY_REVIEW:  # the one a stray Enter picks changes nothing
             options = [("cancel", "Cancel"), ("anyway", label)]
@@ -1997,7 +2022,7 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
             options.insert(1, ("review", "Review first"))
         _leave_turn(held)  # nothing is being merged while the person decides
         try:
-            answer = _confirm(question, options)
+            answer = _confirm(question, options, file["id"])
         except KeyboardInterrupt:
             _pipeline_call(pipeline.record_question_ended, ref, "Merge question not answered; nothing merged")
             raise
@@ -2016,18 +2041,14 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
         if answer not in ("merge", "anyway"):
             first = file["blocks"] if state == BLOCKED_BY_REVIEW else []
             advice = [wrap("Foreman: %s `--yes` does not cover that. `/foreman review %d%s` reviews it first."
-                           % (file["line"], number, " --fresh" if state == "failed" else ""))] if unreviewed and level != "off" else []
+                           % (file["line"], number, " --fresh" if state != "none" else ""))] if apart else []
             return "\n".join(pre + first + ([wrap(late)] if late else []) + advice
                              + [_no_answer("PR #%d was not merged" % number, rerun)])
         if not _take_turn(held):
             return "Foreman: this answer merged nothing. %s" % _busy(number)
-        # A review that ended while the question was open: a block nobody has seen is shown, never merged over.
-        seen, file = file["id"], _review_for_merge(root, number, v, keys, platform, file["asked"])
-        if file["id"] and file["id"] != seen:
-            return _merge(dict(held, over="", unreviewed=""), False, keys, platform)
-    # The question may have taken minutes: gh holds the commit, only this holds the base and CI.
+        told = {"over": file["id"], "unreviewed": state if unreviewed else ""}
+    # The question may have taken minutes: gh holds the commit, only this holds the base, CI and what Foreman itself has.
     now = _now(root, number, on_repo, "baseRefName,statusCheckRollup")
-    _on_time()
     if not now.get("baseRefName"):
         _pipeline_refused(ref, "its base branch could not be checked")
         return "\n".join(pre + ["Foreman did not merge PR #%d: GitHub did not answer whether it still goes into %s. Type "
@@ -2040,7 +2061,14 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
         _pipeline_refused(ref, "CI failed before the confirmation")
         return "\n".join(pre + ["Foreman did not merge PR #%d: %s now, and it was not when you were asked. Type `/foreman merge "
                                 "%d%s` to decide again." % (number, detector.one_line(ci_now, 60), number, held["where"])])
-    over = file["findings"] if state == BLOCKED_BY_REVIEW else []
+    if not all(grants.is_granted(d.get("fingerprint") or "", root) for d in v.get("allowed_by_user") or []):
+        raise _Changed()  # an exception this verdict leaned on was withdrawn, or it ended
+    # Last of all: a review that ended meanwhile. A block nobody has seen is shown, never merged over.
+    file = _review_for_merge(root, number, v, keys, platform, file["asked"])
+    _on_time()
+    if not _covers(told, file, level):
+        raise _Changed()
+    over = file["findings"]
     if over:
         pre = pre + ["You chose to merge over the reviewer's block:"] + file["blocks"]
     _step(held, "sending it to GitHub")
@@ -2076,10 +2104,10 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
     return "\n".join(lines)
 
 
-def _review_line(f: dict) -> str:
+def _review_line(f: dict, width: int = 50) -> str:
     from .review import _one_line  # a file's name is its author's words too
     return "  %s %s%s — %s" % (_one_line(f.get("severity")), _one_line(f.get("file")), ":%d" % f["line"] if f.get("line") else "",
-                               trim(f.get("title"), 50))
+                               trim(f.get("title"), width))
 
 
 def _said_by_the_host(number: int, head: str, rec: dict) -> Optional[list]:
@@ -2109,9 +2137,10 @@ def _new_clock(limited: bool = True) -> None:
     pipeline._WAIT_LEFT.set([grants.LOCK_SECONDS])
 
 
-def _block_id(rec: dict, findings: list) -> str:
-    """Names one review's block of one commit: another commit, another review or another finding is another block."""
-    said = json.dumps([rec.get("head"), rec.get("time"), rec.get("cache_key"), findings], sort_keys=True)
+def _block_id(repository: str, head: str, held: list) -> str:
+    """Names what blocks one commit of one repository: another commit or another review is another block, whatever it says."""
+    from .review import identity
+    said = json.dumps([repository, head, [identity(rec) for rec in held]])
     return "r" + hashlib.sha256(said.encode("utf-8", "replace")).hexdigest()[:11]
 
 
@@ -2119,18 +2148,38 @@ def _shown_finding(f: dict) -> dict:
     """A blocking finding, as the card and the question show it: where it is, what it quotes, why, and what fixes it."""
     one = detector.one_line
     return {"severity": one(f.get("severity"), 20), "file": one(f.get("file"), 300), "line": f["line"] if type(f.get("line")) is int else 0,
-            "title": one(f.get("title"), 200), "why": one(f.get("why"), 600), "quote": one(f.get("evidence"), 300), "fix": one(f.get("fix"), 600)}
+            "title": one(f.get("title"), 200), "why": one(f.get("why"), 1000), "quote": one(f.get("evidence"), 300), "fix": one(f.get("fix"), 1000)}
 
 
-MAX_BLOCKS = 10
+MOST_ON_A_CARD = 100  # findings the pane is given of a card (``panel_api.MAX_ITEMS``)
+QUESTION_LINES = 40  # what a terminal or a harness's dialog shows of a question without cutting it
+QUESTION_CHARS = 1400  # and a message with buttons: Discord's holds 2000, with its options
+
+
+def _fits(question: str, platform: Optional[str]) -> bool:
+    from . import running
+    if (platform or "").lower() in gate.LOCAL_PLATFORMS and not running._on_phone(_CTX, platform):
+        return question.count("\n") < QUESTION_LINES
+    return len(question) <= QUESTION_CHARS
+
+
+def _covers(held: dict, file: dict, level: str) -> bool:
+    """Whether the person's yes is about what the store says now: a block only by its own id, and a review that is not there, or
+    could not be read, only if it was said so."""
+    said = held.get("unreviewed") or ""
+    if file["state"] == BLOCKED_BY_REVIEW:
+        return held.get("over") == file["id"]
+    if file["state"] == "unread":
+        return said in ("unread", "typed")
+    return not file["unreviewed"] or level == "off" or bool(said)
 
 
 def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Optional[str], asked=None) -> dict:
     """The stored review of the pull request's exact diff (``review.on_file``): it only reads, never a model's call.
-    {"state": "passed" | "none" | "failed" (it could not run) | "blocked", "line": the one line that says it, "pre": lines for
-    the reply, "notes": lines for the question, "unreviewed": why there is no review, or "", "findings": the ones that block,
-    "blocks": them as lines, "id": their name (``_block_id``), "can": whether a review could say more, "asked": what to give
-    back to read it again without git}."""
+    {"state": "passed" | "none" | "failed" (it could not run) | "blocked" (by any reviewer) | "unread" (the store or the diff could
+    not be read), "line": the one line that says it, "pre": lines for the reply, "notes": lines for the question, "unreviewed":
+    why there is no review, or "", "findings": the ones that block, "blocks": them as lines, "id": their name (``_block_id``),
+    "can": whether a review could say more, "asked": what to give back to read it again without git}."""
     from . import pipeline, review
     out = {"state": "failed", "line": "", "pre": [], "notes": [], "unreviewed": "", "findings": [], "blocks": [], "id": "",
            "can": True, "asked": asked}
@@ -2138,11 +2187,25 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
     try:
         if asked is None:
             asked = out["asked"] = review.ask_about(root, review.pr_target(root, str(number), v))
-        rec = review.on_file(asked, None, lambda: stored_review(v.get("name") or "", number, v.get("head_oid") or "", v.get("head") or "", root))
-    except Exception as e:  # noqa: BLE001 — a review that cannot be read is none
+        rec = review.on_file(asked, None, lambda: stored_review(v.get("name") or "", number, v.get("head_oid") or "", v.get("head") or "",
+                                                                root, strict=True))
+    except Exception as e:  # noqa: BLE001 — not known is not none
         if not isinstance(e, GitError):
             logger.warning("foreman: the stored review could not be read", exc_info=True)
-        rec = {"verdict": "COULD NOT RUN", "error": "%s" % (str(e) or type(e).__name__)}
+        rec = {"unread": str(e) or type(e).__name__, "held": []}
+    held = rec["held"] if "held" in rec else [rec] if review.blocking(rec) else []
+    if rec.get("unread") and not held:
+        out.update(state="unread", can=False, unreviewed=detector.one_line(rec["unread"], 160))
+        out["line"] = "Foreman could not read whether %s (%s)." % (
+            "this change was reviewed" if host else "a second model reviewed this change", out["unreviewed"].rstrip("."))
+        out["pre"] = [wrap(out["line"])]
+        return out
+    today = rec
+    if held and not review.blocking(rec):  # another reviewer's, or of another commit with this same diff
+        rec = dict(held[-1], verdict="BLOCKED", head=v.get("head_oid"), **{k: today[k] for k in ("repo", "slug", "target", "deterministic") if k in today})
+        other = today.get("by_another") if today.get("error") else review._said_by(today)
+        if other:
+            out["notes"].append("  another reviewer, of this same change: %s" % other)
     verdict = rec.get("verdict")
     if verdict == review.NOT_REVIEWED:
         out["state"], out["unreviewed"] = "none", "none is stored of this exact diff"
@@ -2170,18 +2233,19 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         out["can"] = asked is not None and bool(asked.b.files)  # nothing a reviewer reads: only binaries, for one
         return out
     out["can"] = False  # there is one: `/foreman review --fresh` is another
-    blocking = review.blocking(rec)
-    if blocking:
+    failed = review.last_failure(rec)
+    if held:
         out["state"] = BLOCKED_BY_REVIEW
-        out["findings"] = [_shown_finding(f) for f in blocking]
-        out["id"] = _block_id(rec, out["findings"])
-        out["line"] = "The second-model review blocks this change (each quote checked against the diff):"
-        for f in out["findings"][:MAX_BLOCKS]:
-            out["blocks"] += [_review_line(f)] + [wrap(f[key], "      ", "      %s: " % key) for key in ("quote", "why", "fix") if f[key]]
-        if len(blocking) > MAX_BLOCKS:
-            out["blocks"].append("  ... and %d more (`/foreman review %d`)" % (len(blocking) - MAX_BLOCKS, number))
+        out["findings"] = [_shown_finding(f) for h in held for f in review.blocking(h)]
+        out["id"] = _block_id(v.get("name") or root, v.get("head_oid") or "", held)
+        out["line"] = "The second-model review blocks this change (each quote checked against the diff%s):" % ("; " + failed if failed else "")
+        for f in out["findings"]:
+            out["blocks"] += [wrap(_review_line(f, 200).strip(), "    ", "  ")] + [
+                wrap(f[key], "      ", "      %s: " % key) for key in ("quote", "why", "fix") if f[key]]
+        if today.get("unread"):
+            out["notes"].append("  another stored review could not be read (%s)" % detector.one_line(today["unread"], 120))
         return out
-    out["state"], out["line"] = "passed", "Second-model review of this commit: %s." % verdict
+    out["state"], out["line"] = "passed", "Second-model review of this commit: %s%s." % (verdict, " (%s)" % failed if failed else "")
     notes = [_review_line(f) for f in (rec.get("findings") or [])[:4]]
     if len(rec.get("findings") or []) > 4:
         notes.append("  ... and %d more (`/foreman review %d`)" % (len(rec["findings"]) - 4, number))
@@ -2285,7 +2349,7 @@ MAX_REVIEW_FINDINGS = 20
 
 
 def stored_review(name_with_owner: str, number: int, head_oid: str = "", head_branch: str = "",
-                  root: str = "") -> Optional[dict]:
+                  root: str = "", strict: bool = False) -> Optional[dict]:
     """The last ``/foreman review`` of this pull request, or of its head branch (``review.load``), of exactly the commit
     ``head_oid``. A review of another commit (or one that does not say which commit it read) is stale: None."""
     from . import review
@@ -2293,7 +2357,7 @@ def stored_review(name_with_owner: str, number: int, head_oid: str = "", head_br
         return None
     wanted = [("pr", str(number), "")] + ([("branch", head_branch, root)] if head_branch else [])
     for kind, ref, where in wanted:
-        found = review.load(name_with_owner, kind, ref, where, head=head_oid)
+        found = review.load(name_with_owner, kind, ref, where, head=head_oid, strict=strict)
         if isinstance(found, dict) and found.get("head") == head_oid:
             return found
     return None
@@ -2307,7 +2371,10 @@ def saved_review(name_with_owner: str, number: int, head_oid: str = "", head_bra
     except Exception:
         logger.warning("foreman: cannot read the saved review", exc_info=True)
         return []
-    findings = data.get("findings") if isinstance(data, dict) else None
+    return _as_bullets(data.get("findings") if isinstance(data, dict) else None)
+
+
+def _as_bullets(findings) -> list:
     out = []
     for f in findings if isinstance(findings, list) else []:
         if isinstance(f, str):
@@ -2431,6 +2498,15 @@ def needs_note(v: dict) -> str:
 
 
 def review_to_post(v: dict, root: str) -> list:
+    """The findings of the reviews that block this very diff, whoever made them; else those of the last review."""
+    from . import review
+    try:
+        held = [] if v.get("error") else review.blocks_of(review.diff_sha(pr_diff(root, v)))
+    except Exception:  # the last review is what is left
+        logger.warning("foreman: cannot read the reviews that block", exc_info=True)
+        held = []
+    if held:
+        return _as_bullets([f for h in held for f in h.get("findings") or []])
     return saved_review(v.get("name") or "", v["number"], v.get("head_oid") or "", v.get("head") or "", root)
 
 

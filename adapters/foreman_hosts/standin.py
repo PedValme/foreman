@@ -115,7 +115,8 @@ class _Context:
         if not options:
             return None
         values = [o["value"] for o in options]
-        asked = question_id(str(question), values)
+        about = sorted({str(c["about"]) for c in choices or [] if isinstance(c, dict) and c.get("about")})
+        asked = question_id(str(question), values + about)  # two reviews with the same words are two questions
         if self.answer.get("id") == asked:
             # Once: after "Review first" the same command may ask the same words again, and that is another question.
             picked, self.answer = self.answer.get("value"), {}

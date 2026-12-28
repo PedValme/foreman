@@ -401,12 +401,12 @@ def normalize_card(raw: Any) -> Optional[dict]:
 
 def _card_review(raw: Any, lines: Callable[[Any, int], list]) -> Optional[dict]:
     """What a merge's card says of the stored review (``board._review_for_merge``)."""
-    if not isinstance(raw, dict) or raw.get("state") not in ("passed", "none", "failed", "blocked"):
+    if not isinstance(raw, dict) or raw.get("state") not in ("passed", "none", "failed", "blocked", "unread"):
         return None
     found = [f for f in (raw.get("findings") if isinstance(raw.get("findings"), list) else [])[:MAX_ITEMS] if isinstance(f, dict)]
     return {"state": raw["state"], "line": text(raw.get("line"), MAX_TITLE) or "", "notes": lines(raw.get("notes"), 8),
-            "can": raw.get("can") is True, "first": raw.get("first") is True,
-            "findings": [dict({k: text(f.get(k), 600) or "" for k in ("severity", "file", "title", "why", "quote", "fix")},
+            "can": raw.get("can") is True, "first": raw.get("first") is True, "all": raw.get("all") is True,
+            "findings": [dict({k: text(f.get(k), 1000) or "" for k in ("severity", "file", "title", "why", "quote", "fix")},
                               line=count(f.get("line"), 0, 10 ** 9) or 0) for f in found]}
 
 

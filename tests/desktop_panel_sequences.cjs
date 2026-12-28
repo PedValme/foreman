@@ -455,7 +455,13 @@ async function goesOnWithoutTheReviewer() {
   await again()
   check('card: a review that passed is said, and offers no other', JSON.stringify(words()) === JSON.stringify(['Confirm merge #7', 'Cancel']) && m.text().includes('PASS'), m.text())
   const finding = { severity: 'BLOCKING', file: 'a.py', line: 2, title: 'Loosened', why: 'it asserts <b>less</b>', quote: 'assert x', fix: 'put it back' }
-  commands = [of({ state: 'blocked', line: 'The second-model review blocks this change', can: false, findings: [finding] })]
+  commands = [of({ state: 'unread', line: 'Foreman could not read whether', can: false })]
+  await again()
+  check('card: not known is not none', JSON.stringify(words()) === JSON.stringify(['Merge without review', 'Cancel']) && m.text().includes('could not read whether'), words().join())
+  commands = [of({ state: 'blocked', line: 'L', can: false, findings: [finding], all: false })]
+  await again()
+  check('card: what it cannot show whole it does not offer to merge over', JSON.stringify(words()) === JSON.stringify(['Send back', 'Cancel']) && m.text().includes('/foreman review 7'), m.text())
+  commands = [of({ state: 'blocked', line: 'The second-model review blocks this change', can: false, findings: [finding], all: true })]
   await again()
   check('card: a block shows what was found', ['a.py:2', 'Loosened', 'it asserts <b>less</b>', 'assert x', 'put it back'].every(t => m.text().includes(t)), m.text())
   check('card: and its answers', JSON.stringify(words()) === JSON.stringify(['Send back', 'Merge anyway', 'Cancel']), words().join())

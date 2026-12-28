@@ -101,7 +101,7 @@ class Board(_Inert):
     def test_an_error_of_the_review_before_merge_is_cleaned(self):
         with mock.patch.object(review, "pr_target", side_effect=review.GitError(HOSTILE)):
             out = board._review_for_merge("/x", 7, {"head_oid": "a" * 40}, (), None)
-        self.assertEqual(out["state"], "failed")
+        self.assertEqual(out["state"], "unread")
         for text in [out["unreviewed"], out["line"]]:
             self.assertInert(text)
 
@@ -220,7 +220,7 @@ class SecondPass(_Inert):
                 mock.patch.object(board, "_pipeline_call"), \
                 mock.patch.object(board, "not_ready", return_value=[]), \
                 mock.patch.object(pipeline, "level", return_value="off"), \
-                mock.patch.object(board, "_confirm", side_effect=lambda q, c: asked.append(q) or "cancel"):
+                mock.patch.object(board, "_confirm", side_effect=lambda q, c, about="": asked.append(q) or "cancel"):
             board.cmd_merge("7")
         self.assertInert(asked[0])
 

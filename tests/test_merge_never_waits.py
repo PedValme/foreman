@@ -2,6 +2,8 @@
 What a person answers over a reviewer's block is held to that commit and that review, and "Review first" is a command of
 its own. Fakes only: no model, no network."""
 import json
+import os
+import shutil
 import threading
 import time
 import types
@@ -12,7 +14,7 @@ from test_board import KEYS, FakeCtx, pr_view
 from test_merge_two_steps import OID, OTHER, MergeCase, Window
 from test_ownership import Owned
 from test_pipeline import FakeLlm, answer, finding
-from foreman import act, board, commands, panel_api, pipeline, review, running
+from foreman import act, board, commands, grants, panel_api, pipeline, review, running
 from foreman_hosts import neutral, pi, standin
 
 BLOCK = answer([finding("BLOCKING", "app.py", "y = 2\n+z = 3", "Wrong total", 2)], "BLOCK")
@@ -350,6 +352,7 @@ class ReviewFirst(NoWait):
         self.level("merge")
         for platform in ("telegram", "cli"):
             with self.subTest(platform=platform):
+                shutil.rmtree(os.path.join(grants.store_dir(), "reviews"), ignore_errors=True)  # nothing answered before
                 self.reviewed(exc=RuntimeError("no"), fresh=True)
                 llm = FakeLlm(parsed=answer())
                 self.reader(llm)

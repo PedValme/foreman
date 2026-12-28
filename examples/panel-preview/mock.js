@@ -197,7 +197,7 @@
       review: [
         { state: 'passed', line: 'Second-model review of this commit: PASS WITH NOTES.', notes: ['LOW src/schedule.py:12 — Unused import'], findings: [], can: false, first: false },
         { state: 'none', line: 'No second model has reviewed this change.', notes: [], findings: [], can: true, first: true },
-        { state: 'blocked', line: 'The second-model review blocks this change (each quote checked against the diff):', notes: [], can: false, first: false,
+        { state: 'blocked', line: 'The second-model review blocks this change (each quote checked against the diff):', notes: [], can: false, first: false, all: true,
           findings: [{ severity: 'BLOCKING', file: 'tests/test_schedule.py', line: 41, title: 'The exact time is not asserted any more',
             why: 'It passes for any time of the day.', quote: 'assert job.next_run', fix: 'Compare it with the exact time again.' }] }
       ][step] }

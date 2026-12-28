@@ -1144,36 +1144,107 @@ def save(record: dict) -> Optional[str]:
     path = review_path(record["slug"], t["kind"], t["ref"], record.get("repo", ""))
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".review-", dir=os.path.dirname(path))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(record, fh, indent=1, sort_keys=True)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _write_json(path, record)
     except OSError:
         logger.warning("foreman: cannot store the review", exc_info=True)
         return None
     return path
 
 
-def load(slug: str, kind: str, ref: str, root: str = "", head: Optional[str] = None) -> Optional[dict]:
-    """The last stored review for that repository and target, or None; with ``head``, only a review of exactly that
-    commit."""
-    try:
-        with open(review_path(slug, kind, ref, root), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
+class Unreadable(Exception):
+    """A stored review that is there and cannot be read: whether it blocks is not known."""
+
+
+def _stored_at(path: str) -> Optional[dict]:
+    """The record in ``path``; None only when there is no file."""
+    for wait in (0.02, 0.1, None):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            break
+        except FileNotFoundError:
+            return None
+        except (ValueError, RecursionError):
+            raise Unreadable("a stored review is damaged")
+        except OSError as e:  # Windows refuses it while another process replaces it
+            if wait is None:
+                raise Unreadable("a stored review cannot be read: %s" % (e.strerror or type(e).__name__))
+            time.sleep(wait)
     if not (isinstance(data, dict) and data.get("schema") == SCHEMA_VERSION):
-        return None
-    if head is not None and data.get("head") != head:
-        return None
+        raise Unreadable("a stored review has another version's form")
     return data
+
+
+def load(slug: str, kind: str, ref: str, root: str = "", head: Optional[str] = None, strict: bool = False) -> Optional[dict]:
+    """The last stored review for that repository and target, or None; with ``head``, only a review of exactly that
+    commit. ``strict``: one that cannot be read raises ``Unreadable`` instead of being none."""
+    try:
+        data = _stored_at(review_path(slug, kind, ref, root))
+    except Unreadable:
+        if strict:
+            raise
+        return None
+    return None if data is None or (head is not None and data.get("head") != head) else data
+
+
+# ─── Blocks: one file per diff and reviewer, until that reviewer takes it back ─
+
+BLOCKS_DIR = "blocks"
+
+
+def _who(reviewer: str, ran: str) -> str:
+    """Who answered: the reviewer asked for and the model that did (Hermes may use another for it)."""
+    return hashlib.sha256(("%s\0%s" % (reviewer, _model_key(ran))).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _blocks_dir() -> str:
+    return os.path.join(grants.store_dir(), REVIEWS_DIR, BLOCKS_DIR)
+
+
+def _settle_block(record: dict) -> None:
+    """After an answer: its block is kept for that diff, whatever its head or target; or, when the same reviewer blocked it
+    before and does not any more, taken away."""
+    path = os.path.join(_blocks_dir(), "%s-%s.json" % (record["diff_sha"][:40], record["who"]))
+    try:
+        if not blocking(record):
+            if os.path.exists(path):
+                os.unlink(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _write_json(path, record)
+    except OSError:  # kept, it goes on blocking; not kept, the cache and the target's last review still have it
+        logger.warning("foreman: cannot update the reviewer's block", exc_info=True)
+
+
+def blocks_of(sha: str) -> list:
+    """The reviews that block the diff with this ``diff_sha``, the oldest first. Raises ``Unreadable``."""
+    try:
+        names = [n for n in os.listdir(_blocks_dir()) if n.startswith(sha[:40] + "-") and n.endswith(".json")]
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise Unreadable("the stored reviews cannot be read: %s" % (e.strerror or type(e).__name__))
+    found = [r for r in (_stored_at(os.path.join(_blocks_dir(), n)) for n in names) if r and r.get("diff_sha") == sha]
+    return sorted((r for r in found if blocking(r)), key=lambda r: str(r.get("time") or ""))
+
+
+def identity(record: dict) -> list:
+    """What tells one review from another."""
+    return [record.get("run") or "", record.get("time") or "", record.get("cache_key") or ""]
+
+
+def _write_json(path: str, record: dict) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".review-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(record, fh, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ─── Review cache: one model call per exact diff and reviewer ───────────────
@@ -1369,22 +1440,46 @@ def blocking(record: dict) -> list:
 
 def on_file(q: Asked, ctx: Any = None, others: Callable[[], Optional[dict]] = lambda: None) -> dict:
     """The review a merge goes by: the stored one of this exact diff by today's reviewer, else a record with the verdict
-    NOT REVIEWED. It only reads: no model is called from here. ``others``: the last stored review of this commit, whoever
-    made it. Of the same diff by another reviewer, a block still holds (choosing another reviewer does not lift it); anything
-    else does not count, and ``by_another`` says it."""
-    stored = cache_load(q.key)
-    if stored:
-        return _from_store(ctx if ctx is not None else _CTX, q, stored)
-    record = _blank(q)
-    if not q.b.files:
-        return _nothing_in_it(q, record)
-    other = others()
-    if other and not other.get("error") and other.get("diff_sha") == record["diff_sha"]:
-        _one_line_each(other)
-        if blocking(other):
-            return dict(other, cached=True, deterministic=q.deterministic, coverage=q.b.to_dict(), verdict="BLOCKED")
-        record["by_another"] = "%s: %s" % (_one_line(reviewer_of(other.get("model") or {})), _one_line(other.get("verdict")))
-    return record
+    NOT REVIEWED. It only reads: no model is called from here. ``held``: the reviews that block this diff, whoever made them and
+    at whatever commit or target; another reviewer's pass takes none away (``by_another`` says it). ``unread``: why some of the
+    store could not be read; then what is not here is not known. ``others``: the last stored review of this commit, whoever
+    made it, for the blocks of a version that kept them only there."""
+    ctx = ctx if ctx is not None else _CTX
+    stored = other = None
+    held, unread, sha = [], "", diff_sha(q.target.diff)
+    try:
+        stored = cache_load(q.key, strict=True)
+    except Unreadable as e:
+        unread = str(e)
+    record = _from_store(ctx, q, stored) if stored else _blank(q) if q.b.files else _nothing_in_it(q, _blank(q))
+    try:
+        held = blocks_of(sha)
+    except Unreadable as e:
+        unread = str(e)
+    try:
+        other = others()
+        if other and (other.get("error") or other.get("diff_sha") != sha or identity(other) == identity(record)):
+            other = None
+        if other and blocking(other):  # unless its own reviewer answered since, under another target
+            since = cache_load(other.get("cache_key") or "", strict=True)
+            if since and not since.get("error") and not blocking(since):
+                other = None
+    except Unreadable as e:
+        unread, other = str(e), None
+    for one in (record, other):
+        if one and not one.get("error") and blocking(one) and identity(one) not in [identity(h) for h in held]:
+            held.append(one)
+    for one in held + ([other] if other else []):
+        _one_line_each(one)
+    if other and not blocking(other):
+        record["by_another"] = _said_by(other)
+    return dict(record, held=held, unread=unread)
+
+
+def _said_by(record: dict) -> str:
+    m = record.get("model") or {}
+    name, ran = reviewer_of(m), str(m.get("ran") or "")
+    return "%s%s: %s" % (_one_line(name), " (%s)" % _one_line(ran) if ran and ran not in name else "", _one_line(record.get("verdict")))
 
 
 _asking: dict = {}  # the key of a review under way -> the event of its end
@@ -1446,20 +1541,45 @@ def _ask_the_model(ctx: Any, q: Asked, record: dict, failures: int) -> dict:
     # The key of the reviewer that really ran (Hermes may have refused the override); the requested key points to
     # the same record, which names the model that ran, so asking again does not call the model again.
     actual = cache_key(target.diff, reviewer_key(choice, cfg))
-    record["cache_key"] = actual
+    record["cache_key"], record["run"] = actual, secrets.token_hex(8)
     if error:
         record["error"] = error
         record["failures"], record["limit"] = failures + 1, llm_seconds(cfg)
         record["verdict"] = _final_verdict(record, target.det_blocked, b.complete)
         _finish(ctx, record)
-        record["saved"] = _save_both(record, key)
-        return record
+        return _save_failure(record, key)
+    record["who"] = _who(reviewer_key(choice, cfg), ran)
     kept, dropped = verify(parsed.get("findings", []), b.files)
     record.update(findings=kept, dropped_unverified=dropped, summary=_short(_one_line(parsed.get("summary", "")), 600),
                   model_verdict=str(parsed.get("verdict", ""))[:20])
     record["verdict"] = _final_verdict(record, target.det_blocked, b.complete)
     _finish(ctx, record)
+    _settle_block(record)
     record["saved"] = _save_both(record, key)
+    return record
+
+
+def _save_failure(record: dict, requested_key: str) -> dict:
+    """A review that could not run never takes the place of an answer about the same diff: that one is kept, with why the
+    last try failed (``last_failure``), and ``stands`` gives it back beside the failure."""
+    failed = {"error": record["error"], "time": record["time"]}
+    t, stands = record["target"], None
+    for k in dict.fromkeys((requested_key, record["cache_key"])):
+        had = cache_load(k)
+        if had and not had.get("error"):
+            stands = stands or had
+            cache_save(k, dict(had, last_failure=failed))
+        else:
+            cache_save(k, record)
+    last = load(record["slug"], t["kind"], t["ref"], record["repo"])
+    if last and not last.get("error") and last.get("diff_sha") == record["diff_sha"]:
+        stands = stands or last
+        record["saved"] = save(dict(last, last_failure=failed))
+    else:
+        record["saved"] = save(record)
+    if stands:
+        record["stands"] = dict(stands, repo=record["repo"], slug=record["slug"], head=record["head"], target=t,
+                                deterministic=record["deterministic"])
     return record
 
 
@@ -1508,15 +1628,15 @@ def _cache_path(key: str) -> str:
     return os.path.join(grants.store_dir(), REVIEWS_DIR, CACHE_DIR, "%s.json" % _safe(key)[:64])
 
 
-def cache_load(key: str) -> Optional[dict]:
+def cache_load(key: str, strict: bool = False) -> Optional[dict]:
+    """``strict``: as in ``load``."""
     try:
-        with open(_cache_path(key), "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
+        data = _stored_at(_cache_path(key))
+    except Unreadable:
+        if strict:
+            raise
         return None
-    if not isinstance(data, dict) or data.get("schema") != SCHEMA_VERSION:
-        return None
-    if not (data.get("error") or data.get("findings") or data.get("dropped_unverified")) \
+    if data is None or not (data.get("error") or data.get("findings") or data.get("dropped_unverified")) \
             and _model_verdict(data.get("model_verdict")) not in VERDICTS:
         return None  # up to 0.2.1 an answer that was not a review was stored as one that found nothing
     return data
@@ -1526,17 +1646,7 @@ def cache_save(key: str, record: dict) -> None:
     path = _cache_path(key)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".cache-", dir=os.path.dirname(path))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({k: v for k, v in record.items() if k != "saved"}, fh, indent=1, sort_keys=True)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _write_json(path, {k: v for k, v in record.items() if k != "saved"})
         entries = sorted(os.scandir(os.path.dirname(path)), key=lambda e: e.stat().st_mtime)
         for e in [e for e in entries if e.name.endswith(".json")][:-MAX_CACHE_FILES]:
             os.unlink(e.path)
@@ -1549,6 +1659,12 @@ def cache_save(key: str, record: dict) -> None:
 TEXT_PLATFORMS = {"", "cli", "local", "tui"}  # where a reply stays text: a file path in it is not sent as a file
 
 
+def last_failure(record: dict) -> str:
+    """That the last try after this answer failed, and why; or ""."""
+    failed = record.get("last_failure")
+    return "the last try could not run: %s" % _short(str(failed.get("error") or "?"), 160).rstrip(".") if isinstance(failed, dict) else ""
+
+
 def format_review(r: dict, platform: Optional[str] = None) -> str:
     show_path = (platform or "").lower() in TEXT_PLATFORMS
     if r.get("verdict") in ("NO_REPOSITORY", "ERROR"):
@@ -1558,6 +1674,12 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
     if r.get("cached"):
         lines.append("Same diff as the review of %s: this is the stored result; the model was not called again "
                      "(`/foreman review --fresh` runs it again)." % (r.get("time") or "earlier"))
+    if r.get("last_failure"):
+        lines.append("It still holds; %s." % last_failure(r))
+    if r.get("stands"):
+        lines.append("The stored review of this diff still holds: %s (%s)." % (_said_by(r["stands"]), r["stands"].get("time") or "earlier"))
+    lines += ["Another reviewer's block of this diff still holds: %s. Only that reviewer takes it back." % _one_line(b)
+              for b in r.get("others_block") or []]
     t = r["target"]
     lines.append("Target: %s%s — %s" % (_one_line(t["title"]), " vs %s" % _one_line(t["base"])
                                         if t.get("base") and t["kind"] != "pr" else "", _one_line(r.get("slug", ""))))
@@ -1646,10 +1768,17 @@ def review_now(args: str, keys: tuple, platform: Optional[str], root: Optional[s
                then: str = "ready") -> dict:
     """A review a person asked for, on the pipeline too. ``then``: as in ``pipeline.record_review``."""
     r = run_review(args, keys, platform, where=root, fresh=fresh)
-    record_in_pipeline(r, then=then)
+    record_in_pipeline(r.get("stands") or r, then=then)
+    if r.get("diff_sha"):
+        try:
+            r["others_block"] = [_said_by(b) for b in blocks_of(r["diff_sha"]) if identity(b) != identity(r.get("stands") or r)]
+        except Unreadable as e:
+            logger.warning("foreman: %s", e)
     try:  # a person reviewed this change: the agent's review budget for it starts again
         from . import pipeline
         ref = _pipeline_ref(r)
+        if ref is not None and r.get("stands") and pipeline.find(ref):
+            pipeline.record_event(ref, "Another review could not run (%s); the stored one still holds" % _short(r["error"], 120))
         if ref is not None:
             pipeline.reset_model_calls(ref)
     except Exception:
@@ -1665,7 +1794,7 @@ def _what_next(r: dict) -> Optional[dict]:
     if (r.get("deterministic") or {}).get("verdict") != "CLEAN":
         return None  # nothing to merge: the text says what to fix
     return {"number": int(t["ref"]), "repo": r["slug"], "path": r["repo"], "head": r.get("head") or "",
-            "blocked": bool(blocking(r))}
+            "blocked": bool(blocking(r) or r.get("others_block"))}
 
 
 def _pipeline_ref(r: dict):
