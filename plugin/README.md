@@ -30,7 +30,7 @@ agent  > git commit -am "Treat discount as a percentage"   (passes, nothing to r
 
 That block also holds under `--yolo`: the gate is a plugin hook, not an approval prompt.
 
-**Used Foreman 0.1.0?** Version 0.2.3 is close to a new plugin: [what is new, and what to do when you update](#coming-from-010).
+**Updating?** What is new and what to do: [from 0.2.3](#coming-from-023), or [from 0.1.0](#coming-from-010), after which it is close to a new plugin.
 
 ## Why a plugin and not a prompt
 
@@ -971,9 +971,31 @@ followed by the same line in another test of that file is covered by it.
 **The review** can miss things, and an exact quote can still back a wrong conclusion: read the findings. The
 same-model warning compares with the main model in your config, not one you switched to inside a session.
 
+## Coming from 0.2.3
+
+What 0.3.0 brings, all in one place.
+
+**New**
+
+- **A merge never waits for a model.** From your command to the question, and from your answer to the merge, only git and GitHub count, with 60
+  seconds each time.
+- **The second model is off as installed, and Foreman asks you once** whether you want it. You also decide who reviews and how long it may take.
+- **You have the last word over the reviewer**: after reading what it found you can merge anyway. The gate's own verdict still has no way around.
+- **The pane shows only your turn**, says how many changes wait for you, and follows what happens on GitHub: what was merged or closed there
+  stops waiting.
+- **You may let the agent merge** its own pull request while an external check that you name is green. Off unless your base branch says so.
+
+**What to do when you update**
+
+- **If you counted on a review before each merge**, turn it on: `/foreman auto-review on`. It is suggested then, and no longer starts by itself. A level you had
+  saved stays.
+- **Nothing else.** The exceptions you allowed and your settings stay.
+
+The detail is in [what changed in 0.3.0](#what-changed-in-030).
+
 ## Coming from 0.1.0
 
-What 0.2.3 brings, all in one place.
+What 0.2.3 brought, all in one place; then read [what 0.3.0 adds](#coming-from-023).
 
 **New**
 
@@ -1005,9 +1027,7 @@ What 0.2.3 brings, all in one place.
 
 The detail, version by version:
 
-## What changed since 0.2.3
-
-On `main`, for the next version. Version 0.2.3 does not have these changes.
+## What changed in 0.3.0
 
 - **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
   was ready was not counted unless someone had asked to merge it. Now a view you open asks GitHub how your changes stand,
@@ -1241,6 +1261,10 @@ Every change since 0.1.0 was read again together, and this version fixes what th
   `uses: PedValme/foreman@<full commit SHA>` does it for you.
 
 ## Status
+
+**Foreman 0.3.0**, on Hermes v1.1.1 (macOS), with pull requests of 1,400 lines and a reviewer that never answered: a merge confirmed through
+Hermes Desktop's connection and in a terminal, merged 8 to 14 seconds after the answer; `--yes` held by the reviewer's block, and "merge anyway" going over
+it; GitHub not answering, refused in 20 seconds.
 
 **Foreman 0.2.3**, on Hermes v1.0.8. In Hermes Desktop (macOS): a merge confirmed on its card, a rejection posted
 and closed from its form, and a marked finding decided from the pane. In its web app (Chrome): choosing the repository,
