@@ -114,8 +114,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     finding fails unless the user turns that off.
 28. **A command is never silent.** Where the host sends a slash command with a deadline (Hermes Desktop), a
     `/foreman` command shows that it was received and is working, and then its result or its failure; it runs once
-    however often the host sends it, and one that died says so. In Desktop the panel keeps it in view until it is
-    read, and Foreman suggests the panel where it is off. Its result and what it asks are for the chat, the user and
+    however often the host sends it, and one that died says so. In Desktop the panel keeps it in view, while its
+    chat is on screen, until it is read, and Foreman suggests the panel where it is off. Its result and what it asks are for the chat, the user and
     the profile that sent it: nobody else reads or answers them, and each is answered once.
 
 ## Not covered

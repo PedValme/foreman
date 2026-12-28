@@ -2767,7 +2767,7 @@ def _unread(actions: list, unread: list, what: str, deadline: float) -> dict:
         seen.findings += o.findings
         seen.repos += o.repos
         seen.sarif_notes += o.sarif_notes
-        seen.parts.append(Outcome(repos=o.repos, errors=[act.unread] if act.unread else []))
+        seen.parts.append(Outcome(repos=o.repos, errors=([act.unread] if act.unread else []) + o.errors))
     blocking, waiting = _split_by_repo(seen.findings)
     why = list(dict.fromkeys(a.unread for a in unread))
     if blocking or waiting:

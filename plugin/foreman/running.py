@@ -522,8 +522,8 @@ def _took(seconds: float) -> str:
     return "%d s" % seconds if seconds < 60 else "%d min %d s" % divmod(seconds, 60)
 
 
-PANEL_OFF = ("Foreman's panel is off in this Desktop. Keep it on to see what every command is doing, and its result, while "
-             "you work on something else: Hermes Market → Installed → Foreman (classic layout: Capabilities → Plugins, Desktop).")
+PANEL_OFF = ("Foreman's panel is off in this Desktop. Keep it on to see what the commands of the chats on screen are doing, "
+             "and their results: Hermes Market → Installed → Foreman (classic layout: Capabilities → Plugins, Desktop).")
 
 
 def panel_on() -> bool:
@@ -540,8 +540,8 @@ def _acknowledge(record: dict) -> str:
     age = time.time() - record["started"]
     since = "started" if age < SLOW_GRACE_SECONDS + 1 else "still running, %s so far" % _took(age)
     if panel_on():
-        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay in Foreman's pane until you "
-                "read them. `/foreman result` prints it here." % (record["command"], since))
+        return ("Foreman: `%s` %s. You can keep working: its progress and its result stay in Foreman's pane, in "
+                "this chat, until you read them. `/foreman result` prints it here." % (record["command"], since))
     return ("Foreman: `%s` %s. You can keep working: a notice says when it is ready, and `/foreman result` prints it "
             "here.\n%s" % (record["command"], since, PANEL_OFF))
 
