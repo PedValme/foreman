@@ -136,7 +136,7 @@ class TwoSteps(MergeCase):
     def test_an_answer_after_the_merge_began_says_so(self):
         self.slash("merge 7")
         [card] = self.cards()
-        running.take_card(card["id"])
+        self.assertIsNotNone(running.take_card(card["id"], KEYS))
         board._merging.add((board._same_place(self.root), 7))
         self.assertIn("already under way", self.slash("merge 7 --cancel " + card["id"]))
 
@@ -266,6 +266,57 @@ class TwoSteps(MergeCase):
         self.gh.add(["api", "repos/acme/widgets/rules/branches/main"], [{"type": "pull_request"}, {"type": "merge_queue"}])
         self.assertIn("merges through a queue", " ".join(self.slash("merge 7 --yes").split()))
         self.assertEqual(self.merges(), [])
+
+    UNKNOWN = "could not check whether main has a merge queue"
+
+    def rules(self, answer=None):
+        """What GitHub says of the base branch's rules; nothing (the call fails) without ``answer``."""
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0][0] != "api"]
+        if answer is not None:
+            self.gh.add(["api", "repos/acme/widgets/rules/branches/main"], answer)
+
+    def test_a_queue_github_does_not_tell_of_is_said_on_the_card(self):
+        for answer in (None, {"message": "Not Found"}):
+            with self.subTest(answer=answer):
+                self.rules(answer)
+                out = self.slash("merge 7")
+                [card] = self.cards()
+                self.assertIn(self.UNKNOWN, card["card"]["late"])
+                self.assertIn("GitHub may merge this later, on its own", out)
+        self.assertNotIn(self.UNKNOWN, " ".join(self.slash("merge 7 --confirm " + card["id"]).split()))  # said already
+        self.assertEqual(len(self.merges()), 1)
+
+    def test_and_in_the_question_a_terminal_or_a_phone_asks(self):
+        class Phone(FakeCtx):
+            def session_viewers(self):
+                return [{"kind": "mobile"}]
+        for ctx in (FakeCtx(choice="cancel"), Phone(choice="cancel")):
+            board.bind(ctx)
+            self.slash("merge 7")
+            self.assertIn(self.UNKNOWN, ctx.asked[0][0])
+
+    def test_and_in_the_reply_where_nothing_is_asked(self):
+        out = " ".join(self.slash("merge 7 --yes").split())
+        self.assertIn(self.UNKNOWN, out)
+        self.assertIn("merged PR #7", out)
+        self.gh.after = "OPEN"  # it was only armed
+        out = " ".join(self.slash("merge 7 --yes").split())
+        self.assertIn(self.UNKNOWN, out)
+        self.assertNotIn("merged PR #7", out)
+
+    def test_and_where_nobody_can_answer_and_the_command_is_typed_again(self):
+        self.rules()
+        board.bind(FakeCtx(choice=None))
+        out = " ".join(self.slash("merge 7").split())
+        self.assertIn(self.UNKNOWN, out)
+        self.assertIn("--yes", out)
+        self.assertEqual(self.merges(), [])
+
+    def test_a_base_without_a_queue_says_nothing_of_it(self):
+        self.rules([{"type": "pull_request"}])
+        self.assertNotIn("merge queue", self.slash("merge 7"))
+        self.assertEqual(self.cards()[0]["card"]["late"], "")
+        self.assertNotIn("merge queue", self.slash("merge 7 --yes"))
 
     def test_one_merge_of_a_pull_request_at_a_time(self):
         board._merging.add((board._same_place(self.root), 7))

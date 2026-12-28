@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import act, board, commands, detector, gate, grants, notify, panel_api, pipeline, review, where
+from . import act, board, commands, detector, gate, grants, notify, panel_api, pipeline, review, running, where
 from .detector import MARKER, GitError, Repo
 from .verdicts import ALL, CLEAN
 
@@ -477,6 +477,14 @@ def _settings() -> dict:
             "can_save": callable(getattr(board._CTX, "set_config", None))}
 
 
+def _commands(sid: str) -> dict:
+    """The day's commands of the chat Hermes authorized this window for, and of no other."""
+    with running.called_by(window=True):
+        who = running.caller(where.keys_of(sid))
+    return {"commands": panel_api.read_commands(os.path.join(grants.store_dir(), running.RUNNING_DIR),
+                                                mine=lambda record: running.mine(record, who))}
+
+
 # ─── The call ────────────────────────────────────────────────────────────────
 
 WHAT: dict = {"repositories": _repositories, "repository": _repository, "change": _change, "rejection": _rejection,
@@ -576,11 +584,12 @@ def _answer(key: tuple, work: Callable[[], dict], keep: float, fresh: bool) -> d
 def read(params: Any, sid: str) -> dict:
     params = params if isinstance(params, dict) else {}
     what, cwd, repo, change = params.get("what"), params.get("cwd"), None, None
-    if what == "settings":  # answered in the call: small local files, no repository, and never the value before a change
+    if what in ("settings", "commands"):
+        # Answered in the call: small local files, no repository, and never the value before a change.
         try:
-            return dict({"what": what, "problem": None, "age": 0}, **_settings())
+            return dict({"what": what, "problem": None, "age": 0}, **(_settings() if what == "settings" else _commands(sid)))
         except Exception as e:
-            logger.warning("foreman: cannot read the settings", exc_info=True)
+            logger.warning("foreman: cannot read the %s", what, exc_info=True)
             return {"problem": _failed(e)}
     if not isinstance(what, str) or what not in WHAT:
         raise act.Refused("Foreman does not know that question. Update Foreman.")

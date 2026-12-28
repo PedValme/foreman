@@ -38,7 +38,15 @@
     wideVisible: atom(false),
     busy: atom(false),
     noticed: [],             // system notices the plugin asked for
-    undismissed: []          // pane ids the plugin asked the host to forget a Close for
+    undismissed: [],         // pane ids the plugin asked the host to forget a Close for
+    // A snapshot here holds the commands of every chat; as in Foreman, the route leaves them out (`rest`, below) and
+    // each chat is answered with its own.
+    served: Promise.resolve([]),
+    commands: function (sessionId) {
+      return new Promise(function (resolve) { setTimeout(resolve, 5) }).then(function () { return preview.served }).then(function (all) {
+        return { what: 'commands', problem: null, age: 0, commands: all.filter(function (r) { return !r || !r.sessions || r.sessions.indexOf(sessionId) >= 0 }) }
+      })
+    }
   }
 
   function say(kind, text) { preview.chat.set(preview.chat.get().concat([{ kind: kind, text: text, at: Date.now() }]).slice(-8)) }
@@ -52,6 +60,7 @@
         say('did', JSON.stringify(params))
         return Promise.resolve(preview.act ? preview.act(params) : { id: 'abcdefabcdef' })
       }
+      if (method === 'plugin.foreman.read' && params.what === 'commands') return preview.commands(params.session_id)
       if (method === 'plugin.foreman.read') return preview.read ? Promise.resolve(preview.read(params)) : Promise.reject(new Error('no such method'))
       return preview.where ? Promise.resolve(preview.where(method, params)) : Promise.reject(new Error('no such method'))
     },
@@ -106,7 +115,16 @@
       register: function (c) { contributions.push(c); return function () {} },
       registerMany: function (cs) { cs.forEach(function (c) { contributions.push(c) }); return function () {} },
       registerSettingsPage: function (page) { contributions.push(Object.assign({ area: 'settings.plugins' }, page)); return function () {} },
-      rest: function (path) { return backend(path) },
+      rest: function (path) {
+        var said = Promise.resolve(backend(path))
+        preview.served = said.then(function (s) { return (s && s.commands) || [] }, function () { return [] })
+        return said.then(function (s) {
+          if (!s || !s.commands) return s
+          var rest = Object.assign({}, s)
+          delete rest.commands
+          return rest
+        })
+      },
       onEvent: function (type, fn) {
         (listeners[type] = listeners[type] || []).push(fn)
         return track(function () { listeners[type] = (listeners[type] || []).filter(function (x) { return x !== fn }) })
