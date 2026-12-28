@@ -247,11 +247,14 @@ def _last(v: dict, slug: str, root: str) -> tuple:
     return rec, bool(rec) and (rec.get("head") != head or bool(v.get("uncommitted_files")))
 
 
-def _held(v: dict, root: str) -> list:
-    """The reviews that block this very diff, whoever made them (``review.blocks_of``)."""
+def _held(v: dict, slug: str, root: str) -> list:
+    """The reviews that block this change, whoever made them (``review.blocks_of``)."""
     if v["kind"] == "pr":
-        return [] if v.get("error") else review.blocks_of(review.diff_sha(board.pr_diff(root, v)))
-    return review.blocks_of(review.diff_sha(review.worktree_diff(Repo(root, budget=20))[0])) if v.get("current") else []
+        return [] if v.get("error") else review.held_by_pr(root, v)
+    if not v.get("current"):
+        return []
+    commit = "" if v.get("uncommitted_files") else review.commit_of({"slug": slug, "head": v.get("head_oid"), "target": {"kind": "branch"}})
+    return review.blocks_of(review.diff_sha(review.worktree_diff(Repo(root, budget=20))[0]), commit)
 
 
 def _review(v: dict, pr: Optional[dict], slug: str, root: str) -> tuple:
@@ -263,7 +266,7 @@ def _review(v: dict, pr: Optional[dict], slug: str, root: str) -> tuple:
             mine, old = _stored(v, slug, root)
             if mine and (not rec or old is False):
                 rec, stale = mine, old
-        held = _held(v, root)
+        held = _held(v, slug, root)
         if held and not (rec and stale is False and any(review.identity(rec) == review.identity(h) for h in held)):
             rec, stale = held[-1], False  # another reviewer's, or of another commit with this same diff: it holds
         if not rec:

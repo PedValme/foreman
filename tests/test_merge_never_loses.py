@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 from test_board import KEYS, FakeCtx
-from test_merge_never_waits import BLOCK, NoWait
+from test_merge_never_waits import BLOCK, NoWait, two_lines_added
 from test_merge_two_steps import OTHER, Window
 from test_pipeline import answer, finding
 from foreman import board, detector, grants, pipeline, read, review
@@ -113,6 +113,129 @@ class ABlockIsNeverLost(Lost):
         v = board.pr_verdict(self.root, 7)
         self.assertIn("Wrong total", "\n".join(board.review_to_post(v, self.root)))
         self.assertTrue(read._review(v, None, "acme/widgets", self.root)[1])
+
+
+def local_text():
+    """The same change as ``two_lines_added``, as a git with longer ids and another context writes it."""
+    return two_lines_added().replace("index 1111111..2222222", "index " + "1" * 40 + ".." + "2" * 40)
+
+
+class ACommitWrittenAnotherWay(Lost):
+    """GitHub's diff, then the local git's: other text, the same commit."""
+    def text(self, diff):
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0][:3] != ("pr", "diff", "7")]
+        self.gh.add(["pr", "diff", "7"], diff)
+
+    def setUp(self):
+        super().setUp()
+        self.by(A, BLOCK)
+        self.text(local_text())
+
+    def titles(self, config=A):
+        said = self.shown(config)
+        return said["state"], [f["title"] for f in said["findings"]]
+
+    def test_a_merge_still_has_the_block(self):
+        self.level("off")
+        self.terminal(None)
+        out = self.slash("merge 7 --yes")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("Wrong total", out)
+        self.assertNotIn("exact diff", " ".join(out.split()))
+        for config in (A, B):
+            self.assertEqual(self.titles(config), ("blocked", ["Wrong total"]))
+
+    def test_what_is_shown_and_posted_has_it(self):
+        self.by(B, answer())
+        v = board.pr_verdict(self.root, 7)
+        self.assertIn("Wrong total", "\n".join(board.review_to_post(v, self.root)))
+        self.assertTrue(read._review(v, None, "acme/widgets", self.root)[1])
+
+    def test_the_branch_with_nothing_uncommitted_is_that_commit(self):
+        here = {"kind": "branch", "current": True, "head_oid": "f" * 40, "name_branch": "feature"}
+        self.assertEqual(len(read._held(here, "acme/widgets", self.root)), 1)
+        self.assertEqual(read._held(dict(here, uncommitted_files=1), "acme/widgets", self.root), [])
+
+    def test_another_reviewer_does_not_end_it(self):
+        r = self.by(B, answer())
+        self.assertIn("still holds: ", review.format_review(r))
+        self.assertTrue(review._what_next(r)["blocked"])
+        self.assertEqual(self.titles(B), ("blocked", ["Wrong total"]))
+
+    def test_nor_does_a_failure(self):
+        r = self.by(A, exc=RuntimeError("gone"))
+        self.assertIn("still holds", review.format_review(r))
+        self.assertEqual(self.titles(), ("blocked", ["Wrong total"]))
+        self.assertEqual(pipeline.review_status(review.load("acme/widgets", "pr", "7"))[0], "fail")
+
+    def test_its_own_reviewer_ends_it_for_both_texts(self):
+        self.by(A, answer())
+        self.assertEqual(self.titles()[0], "passed")
+        self.assertNotIn(self.titles(B)[0], ("blocked", "unread"))
+        self.text(two_lines_added())
+        self.assertNotIn(self.titles(B)[0], ("blocked", "unread"))
+        self.assertNotIn(self.titles()[0], ("blocked", "unread"))
+
+    def test_its_own_reviewers_newer_block_is_the_one_shown(self):
+        with mock.patch.object(review, "CLOCK", lambda: review.time.time() + 60):
+            self.by(A, answer([finding("BLOCKING", "app.py", "y = 2\n+z = 3", "Another one", 3)], "BLOCK"))
+        self.assertEqual(self.titles(), ("blocked", ["Another one"]))
+        self.by(A, answer())
+        self.text(two_lines_added())
+        self.assertNotEqual(self.titles()[0], "blocked")
+
+    def test_the_answers_over_it_go_on_covering_it(self):
+        self.text(two_lines_added())
+        with mock.patch.object(review, "hermes_config", return_value=A):
+            board.bind(Window())
+            self.slash("merge 7")
+            card = self.card_of()
+            named = card["card"]["review"].get("id") or board._review_for_merge(self.root, 7, board.pr_verdict(self.root, 7), KEYS, None)["id"]
+            self.text(local_text())
+            self.assertIn("over the reviewer's block", self.slash("merge 7 --anyway " + card["id"]))
+            self.terminal(None)
+            out = self.slash("merge 7 --over-review %s --head %s" % (named, "f" * 40))
+            self.assertIn("over the reviewer's block", out)
+
+    def test_another_commit_with_another_text_is_another_change(self):
+        self.pr(head=OTHER)
+        self.text(local_text())
+        self.assertEqual(self.titles()[0], "none")
+
+
+class WhatNamesACommit(Lost):
+    def record(self, slug="acme/widgets", kind="pr", head="a" * 40, sha="1" * 64, who="x", block=True):
+        findings = [{"severity": "BLOCKING", "title": "t"}] if block else []
+        return {"schema": review.SCHEMA_VERSION, "slug": slug, "head": head, "diff_sha": sha, "who": who, "findings": findings,
+                "target": {"kind": kind, "ref": "7"}, "time": "2026", "run": slug + kind, "cache_key": "k", "error": None}
+
+    def held(self, **kw):
+        asked = self.record(**kw)
+        return len(review.blocks_of(asked["diff_sha"], review.commit_of(asked)))
+
+    def test_the_repository_too(self):
+        review._settle_block(self.record())
+        self.assertEqual(self.held(sha="2" * 64), 1)
+        self.assertEqual(self.held(sha="2" * 64, slug="Acme/Widgets", kind="branch"), 1)
+        self.assertEqual(self.held(sha="2" * 64, slug="other/widgets"), 0)
+        self.assertEqual(self.held(sha="2" * 64, head="b" * 40), 0)
+
+    def test_head_does_not_name_uncommitted_work(self):
+        review._settle_block(self.record(kind="worktree"))
+        self.assertEqual((self.held(sha="2" * 64), self.held()), (0, 1))
+        review._settle_block(self.record(sha="3" * 64))
+        self.assertEqual(self.held(sha="2" * 64, kind="worktree"), 0)
+        review._settle_block(self.record(sha="2" * 64, kind="worktree", block=False))  # its pass takes back nothing of the commit
+        self.assertEqual(self.held(sha="2" * 64), 1)
+
+    def test_no_head_matches_nothing(self):
+        review._settle_block(self.record(head=None))
+        self.assertEqual(self.held(sha="2" * 64, head=None), 0)
+
+    def test_a_pass_in_another_repository_takes_nothing_back(self):
+        review._settle_block(self.record())
+        review._settle_block(self.record(sha="2" * 64, slug="other/widgets", block=False))
+        self.assertEqual(self.held(), 1)
 
 
 class NotReadIsNotNone(Lost):

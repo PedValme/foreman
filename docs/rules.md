@@ -56,7 +56,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
     GitHub's (conflicts, draft, a merge queue) cannot be overridden. It never waits for a model or calls one, at any level: it shows
     the stored review of that exact diff, or says that there is none and offers to review first, apart. When the reviewer
     blocks, the person, never the agent, may merge anyway after seeing each finding: an answer about that commit and
-    that review, recorded, which `--yes` never covers. A block holds for its exact diff until the same reviewer takes it back, and a
+    that review, recorded, which `--yes` never covers. A block holds for its exact diff, and for its commit
+    however the diff is written, until the same reviewer takes it back, and a
     review that could not be read is said as that, never as none. What changed while the person answered is asked again. Git and GitHub have 60 seconds in all before the question, and 60 more once it is
     answered; then it refuses, names what did not answer, and nothing is merged or passed as clean ([0020](decisions/0020.md)).
 15. **One line for every change.** write → gate → second-model review (when there is one) → bounce → the owner approves → merge. Each

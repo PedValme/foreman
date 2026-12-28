@@ -1189,7 +1189,7 @@ def load(slug: str, kind: str, ref: str, root: str = "", head: Optional[str] = N
     return None if data is None or (head is not None and data.get("head") != head) else data
 
 
-# ─── Blocks: one file per diff and reviewer, until that reviewer takes it back ─
+# ─── Blocks: one file per diff, commit and reviewer, until that reviewer takes it back ─
 
 BLOCKS_DIR = "blocks"
 
@@ -1203,31 +1203,87 @@ def _blocks_dir() -> str:
     return os.path.join(grants.store_dir(), REVIEWS_DIR, BLOCKS_DIR)
 
 
+def commit_of(record: dict) -> str:
+    """The commit a review was of, with its repository; "" when none names what was read: the current branch goes with its
+    uncommitted changes, which HEAD does not tell."""
+    head, slug = record.get("head"), record.get("slug")
+    return "%s@%s" % (slug.lower(), head) if head and slug and (record.get("target") or {}).get("kind") in ("pr", "branch") else ""
+
+
+def _block_name(sha: str, commit: str, who: str) -> str:
+    return "%s-%s-%s.json" % (sha[:40], hashlib.sha256(commit.encode("utf-8", "replace")).hexdigest()[:16] if commit else "none", who)
+
+
+def _block_files(sha: str, commit: str) -> list:
+    """(path, who) of the blocks of this change: of this very diff, or of this commit however its diff was written (GitHub's
+    text and the local git's differ, and so do two settings of git). A pull request that goes into another base now keeps
+    the block of its commit: asked once more, never merged unseen."""
+    names = [n[:-5].split("-") for n in os.listdir(_blocks_dir()) if n.endswith(".json") and n.count("-") == 2]
+    diff, at, _who_ = _block_name(sha, commit, "")[:-5].split("-")
+    return [(os.path.join(_blocks_dir(), "-".join(n) + ".json"), n[2]) for n in names if n[0] == diff or (commit and n[1] == at)]
+
+
 def _settle_block(record: dict) -> None:
-    """After an answer: its block is kept for that diff, whatever its head or target; or, when the same reviewer blocked it
-    before and does not any more, taken away."""
-    path = os.path.join(_blocks_dir(), "%s-%s.json" % (record["diff_sha"][:40], record["who"]))
+    """After an answer: its block is kept for that diff and that commit; or, when the same reviewer blocked the change before
+    and does not any more, taken away."""
+    sha, commit = record["diff_sha"], commit_of(record)
     try:
-        if not blocking(record):
-            if os.path.exists(path):
-                os.unlink(path)
+        if blocking(record):
+            os.makedirs(_blocks_dir(), exist_ok=True)
+            _write_json(os.path.join(_blocks_dir(), _block_name(sha, commit, record["who"])), record)
             return
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        _write_json(path, record)
+        gone = []
+        for path, who in _block_files(sha, commit) if os.path.isdir(_blocks_dir()) else []:
+            if who == record["who"]:
+                try:
+                    gone.append(identity(_stored_at(path) or {}))
+                except Unreadable:
+                    pass
+                os.unlink(path)
+        if gone:
+            _forget(gone)
     except OSError:  # kept, it goes on blocking; not kept, the cache and the target's last review still have it
         logger.warning("foreman: cannot update the reviewer's block", exc_info=True)
 
 
-def blocks_of(sha: str) -> list:
-    """The reviews that block the diff with this ``diff_sha``, the oldest first. Raises ``Unreadable``."""
+def _forget(taken_back: list) -> None:
+    """The copies of the reviews that were taken back, in the cache and as a target's last one: under the diff's other text,
+    or for the commit's other target, they would block again."""
+    folder = os.path.join(grants.store_dir(), REVIEWS_DIR)
+    for where in (folder, os.path.join(folder, CACHE_DIR)):
+        for name in os.listdir(where) if os.path.isdir(where) else []:
+            path = os.path.join(where, name)
+            try:
+                record = _stored_at(path) if name.endswith(".json") else None
+            except Unreadable:
+                continue
+            if record and identity(record) in taken_back:
+                os.unlink(path)
+
+
+def blocks_of(sha: str, commit: str = "") -> list:
+    """The reviews that block the change with this ``diff_sha`` or this ``commit`` (``commit_of``), the oldest first; of each
+    reviewer, the newest. Raises ``Unreadable``."""
     try:
-        names = [n for n in os.listdir(_blocks_dir()) if n.startswith(sha[:40] + "-") and n.endswith(".json")]
+        files = _block_files(sha, commit)
     except FileNotFoundError:
         return []
     except OSError as e:
         raise Unreadable("the stored reviews cannot be read: %s" % (e.strerror or type(e).__name__))
-    found = [r for r in (_stored_at(os.path.join(_blocks_dir(), n)) for n in names) if r and r.get("diff_sha") == sha]
-    return sorted((r for r in found if blocking(r)), key=lambda r: str(r.get("time") or ""))
+    found = [(who, r) for who, r in ((who, _stored_at(path)) for path, who in files) if r and blocking(r) and _same_change(r, sha, commit)]
+    newest = dict(sorted(found, key=lambda one: str(one[1].get("time") or "")))
+    return sorted(newest.values(), key=lambda r: str(r.get("time") or ""))
+
+
+def held_by_pr(root: str, v: dict) -> list:
+    """``blocks_of`` for a pull request's verdict (``board.pr_verdict``)."""
+    from .board import pr_diff
+    slug = v.get("name") or slug_of(Repo(root, budget=10))
+    return blocks_of(diff_sha(pr_diff(root, v)), commit_of({"slug": slug, "head": v.get("head_oid"), "target": {"kind": "pr"}}))
+
+
+def _same_change(record: dict, sha: str, commit: str) -> bool:
+    return record.get("diff_sha") == sha or bool(commit) and commit_of(record) == commit
 
 
 def identity(record: dict) -> list:
@@ -1442,25 +1498,27 @@ def blocking(record: dict) -> list:
 
 def on_file(q: Asked, ctx: Any = None, others: Callable[[], Optional[dict]] = lambda: None) -> dict:
     """The review a merge goes by: the stored one of this exact diff by today's reviewer, else a record with the verdict
-    NOT REVIEWED. It only reads: no model is called from here. ``held``: the reviews that block this diff, whoever made them and
-    at whatever commit or target; another reviewer's pass takes none away (``by_another`` says it). ``unread``: why some of the
+    NOT REVIEWED. It only reads: no model is called from here. ``held``: the reviews that block this change, whoever made them:
+    this diff at whatever commit or target, or this commit however its diff is written; another reviewer's pass takes none away (``by_another`` says it). ``unread``: why some of the
     store could not be read; then what is not here is not known. ``others``: the last stored review of this commit, whoever
     made it, for the blocks of a version that kept them only there."""
     ctx = ctx if ctx is not None else _CTX
     stored = other = None
     held, unread, sha = [], "", diff_sha(q.target.diff)
+    commit = commit_of(_blank(q))
     try:
         stored = cache_load(q.key, strict=True)
     except Unreadable as e:
         unread = str(e)
     record = _from_store(ctx, q, stored) if stored else _blank(q) if q.b.files else _nothing_in_it(q, _blank(q))
     try:
-        held = blocks_of(sha)
+        held = blocks_of(sha, commit)
     except Unreadable as e:
         unread = str(e)
     try:
         other = others()
-        if other and (other.get("error") or other.get("diff_sha") != sha or identity(other) == identity(record)):
+        if other and (other.get("error") or identity(other) == identity(record) or other.get("diff_sha") != sha
+                      and not (blocking(other) and _same_change(other, sha, commit))):  # a pass counts for the diff it read
             other = None
         if other and blocking(other):  # unless its own reviewer answered since, under another target
             since = cache_load(other.get("cache_key") or "", strict=True)
@@ -1469,7 +1527,8 @@ def on_file(q: Asked, ctx: Any = None, others: Callable[[], Optional[dict]] = la
     except Unreadable as e:
         unread, other = str(e), None
     for one in (record, other):
-        if one and not one.get("error") and blocking(one) and identity(one) not in [identity(h) for h in held]:
+        if one and not one.get("error") and blocking(one) and identity(one) not in [identity(h) for h in held] \
+                and not (one.get("who") and one["who"] in [h.get("who") for h in held]):  # that reviewer's newest is there
             held.append(one)
     for one in held + ([other] if other else []):
         _one_line_each(one)
@@ -1574,7 +1633,8 @@ def _save_failure(record: dict, requested_key: str) -> dict:
         else:
             cache_save(k, record)
     last = load(record["slug"], t["kind"], t["ref"], record["repo"])
-    if last and not last.get("error") and last.get("diff_sha") == record["diff_sha"]:
+    if last and not last.get("error") and (last.get("diff_sha") == record["diff_sha"]
+                                           or blocking(last) and _same_change(last, "", commit_of(record))):
         stands = stands or last
         record["saved"] = save(dict(last, last_failure=failed))
     else:
@@ -1680,7 +1740,7 @@ def format_review(r: dict, platform: Optional[str] = None) -> str:
         lines.append("It still holds; %s." % last_failure(r))
     if r.get("stands"):
         lines.append("The stored review of this diff still holds: %s (%s)." % (_said_by(r["stands"]), r["stands"].get("time") or "earlier"))
-    lines += ["Another reviewer's block of this diff still holds: %s. Only that reviewer takes it back." % _one_line(b)
+    lines += ["A block of this change still holds: %s. Only the reviewer that made it takes it back." % _one_line(b)
               for b in r.get("others_block") or []]
     t = r["target"]
     lines.append("Target: %s%s — %s" % (_one_line(t["title"]), " vs %s" % _one_line(t["base"])
@@ -1773,7 +1833,7 @@ def review_now(args: str, keys: tuple, platform: Optional[str], root: Optional[s
     record_in_pipeline(r.get("stands") or r, then=then)
     if r.get("diff_sha"):
         try:
-            r["others_block"] = [_said_by(b) for b in blocks_of(r["diff_sha"]) if identity(b) != identity(r.get("stands") or r)]
+            r["others_block"] = [_said_by(b) for b in blocks_of(r["diff_sha"], commit_of(r)) if identity(b) != identity(r.get("stands") or r)]
         except Unreadable as e:
             logger.warning("foreman: %s", e)
     try:  # a person reviewed this change: the agent's review budget for it starts again

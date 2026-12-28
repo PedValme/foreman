@@ -2200,8 +2200,9 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
             "this change was reviewed" if host else "a second model reviewed this change", out["unreviewed"].rstrip("."))
         out["pre"] = [wrap(out["line"])]
         return out
-    today = rec
+    today, same_text = rec, True
     if held and not review.blocking(rec):  # another reviewer's, or of another commit with this same diff
+        same_text = held[-1].get("diff_sha") == today.get("diff_sha")
         rec = dict(held[-1], verdict="BLOCKED", head=v.get("head_oid"), **{k: today[k] for k in ("repo", "slug", "target", "deterministic") if k in today})
         other = today.get("by_another") if today.get("error") else review._said_by(today)
         if other:
@@ -2221,8 +2222,8 @@ def _review_for_merge(root: str, number: int, v: dict, keys: tuple, platform: Op
         out["pre"] += said
     else:
         m = rec.get("model") or {}
-        out["pre"].append(wrap("Second-model review of %s: %s (stored review of this exact diff, %s; the model "
-                               "was not called again)." % (v["head_oid"][:7], verdict, rec.get("time") or "earlier")))
+        out["pre"].append(wrap("Second-model review of %s: %s (stored review of this %s, %s; the model "
+                               "was not called again)." % (v["head_oid"][:7], verdict, "exact diff" if same_text else "commit", rec.get("time") or "earlier")))
         if m and m.get("same_as_author") is True and not rec.get("error"):
             out["notes"].append("  " + (review.TASK_SAME_MODEL if m.get("source") == "task" else review.SAME_MODEL))
         elif m and m.get("same_as_author") is None and m.get("ran") and not rec.get("error"):
@@ -2498,10 +2499,10 @@ def needs_note(v: dict) -> str:
 
 
 def review_to_post(v: dict, root: str) -> list:
-    """The findings of the reviews that block this very diff, whoever made them; else those of the last review."""
+    """The findings of the reviews that block this change, whoever made them; else those of the last review."""
     from . import review
     try:
-        held = [] if v.get("error") else review.blocks_of(review.diff_sha(pr_diff(root, v)))
+        held = [] if v.get("error") else review.held_by_pr(root, v)
     except Exception:  # the last review is what is left
         logger.warning("foreman: cannot read the reviews that block", exc_info=True)
         held = []
