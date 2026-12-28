@@ -233,6 +233,12 @@ def _shown_ids(data: dict) -> dict:
     return out
 
 
+def shown_id(fingerprint: str, repo: str) -> str:
+    """The id to show of one finding of ``repo``, waiting or decided."""
+    with _lock:
+        return _shown_ids(_load()).get(_key(fingerprint, repo), fingerprint[:8])
+
+
 def pending() -> list:
     """What waits, the oldest first; ``key`` names each one exactly, for ``grant`` and ``deny``."""
     with _lock:

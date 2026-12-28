@@ -1459,6 +1459,13 @@ class Outcome:
     state: list = field(default_factory=list)  # what an approval covers besides the message (the commits pushed)
     # the errors do not pass with time (a directory that is not on this host): "always" may cover them
     lasting: bool = False
+    parts: list = field(default_factory=list)  # of a command with several actions: each one's own outcome
+
+
+@dataclass
+class Located(Finding):
+    """A finding with the root of the repository it was found in: a person's answer counts in that one only."""
+    repo: str = ""
 
 
 _MAX_MESSAGE_BYTES = 64 * 1024
@@ -1578,6 +1585,7 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         out.errors.append(_short(e, 0))
     if repo.timed_out and not out.errors:  # a probe that ran out of time reads as "there is none": not a clean pass
         out.errors.append(repo.timed_out)
+    out.findings = [Located(**{**vars(f), "repo": root}) for f in out.findings]
     return out
 
 
@@ -2235,22 +2243,32 @@ def _merge_target(args: list) -> str:
 def _dedupe(findings: Iterable) -> list:
     seen, out = set(), []
     for f in findings:
-        key = (f.rule, f.file, f.line, f.allowed, f.fingerprint)
+        key = (_repo_of(f), f.rule, f.file, f.line, f.allowed, f.fingerprint)
         if key not in seen:
             seen.add(key)
             out.append(f)
     return out
 
 
-def _line(f: Finding) -> str:
-    text = "- [%s] %s — %s" % (_short(f.rule, 0), f.location or "(command)", _short(f.message, 0))
+def _repo_of(f: Finding) -> str:
+    return getattr(f, "repo", "")
+
+
+def _line(f: Finding, many: bool = False) -> str:
+    """``many``: the command is about several repositories, so it says which, and gives the id that names it there."""
+    shown, message, place = f.short_id, f.message, ""
+    if many:
+        shown = grants.shown_id(f.fingerprint, _repo_of(f))
+        message = message.replace("id %s:" % f.short_id, "id %s:" % shown)  # what ``grants.with_denials`` wrote
+        place = " in " + _short(_repo_of(f) or "a repository Foreman cannot tell", 0)
+    text = "- [%s] %s%s — %s" % (_short(f.rule, 0), f.location or "(command)", place, _short(message, 0))
     if f.allowed:
-        return text + " (marked `%s`; id %s)" % (MARKER, f.short_id)
+        return text + " (marked `%s`; id %s)" % (MARKER, shown)
     return text + "\n  Fix: " + _short(f.fix, 0)
 
 
-def _list(findings: list) -> str:
-    lines = [_line(f) for f in findings[:MAX_LISTED]]
+def _list(findings: list, many: bool = False) -> str:
+    lines = [_line(f, many) for f in findings[:MAX_LISTED]]
     if len(findings) > MAX_LISTED:
         lines.append("- ... and %d more (run `/foreman status`)" % (len(findings) - MAX_LISTED))
     return "\n".join(lines)
@@ -2291,12 +2309,25 @@ def split_marked(findings: Iterable, repo: str = "") -> tuple:
     return blocking, waiting
 
 
+def _split_by_repo(findings: Iterable) -> tuple:
+    """``split_marked`` of each repository's own findings: what a person answered in one says nothing about another.
+    With no repository known there is no answer to look up, so a mark counts for nothing."""
+    by_repo, blocking, waiting = {}, [], []
+    for f in findings:
+        by_repo.setdefault(_repo_of(f), []).append(f)
+    for repo, mine in by_repo.items():
+        b, w = split_marked(mine if repo else [replace(f, allowed=False) for f in mine], repo)
+        blocking += b
+        waiting += w
+    return blocking, waiting
+
+
 def directive(what: str, outcome: Outcome) -> Optional[dict]:
-    blocking, waiting = split_marked(outcome.findings, outcome.repos[0] if outcome.repos else "")
+    blocking, waiting = _split_by_repo(outcome.findings)
     if outcome.reasons or blocking or waiting:
         parts = ["Foreman blocked %s." % what] + outcome.reasons
         if blocking or waiting:
-            parts.append(_list(blocking + waiting))
+            parts.append(_list(blocking + waiting, many=len(set(outcome.repos)) > 1))
         if waiting:
             parts.append(_ASK_USER)
         if outcome.sarif_notes:
@@ -2687,7 +2718,9 @@ def gate_command(command: str, workdir: Optional[str] = None, task_id: str = "")
         total.sarif_notes += o.sarif_notes
         total.state += o.state
         total.repos += o.repos
-        total.errors += ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
+        errors = ["%s in %s: %s" % (_LABELS[act.kind], _short(act.cwd, 0), err) for err in o.errors]
+        total.errors += errors
+        total.parts.append(replace(o, errors=errors))
     total.lasting = not passing
     if not (total.errors and total.lasting):
         # The message is shown cleaned (one line per quoted value), so two commands that differ only in what the
@@ -2734,7 +2767,8 @@ def _unread(actions: list, unread: list, what: str, deadline: float) -> dict:
         seen.findings += o.findings
         seen.repos += o.repos
         seen.sarif_notes += o.sarif_notes
-    blocking, waiting = split_marked(seen.findings, seen.repos[0] if seen.repos else "")
+        seen.parts.append(Outcome(repos=o.repos, errors=[act.unread] if act.unread else []))
+    blocking, waiting = _split_by_repo(seen.findings)
     why = list(dict.fromkeys(a.unread for a in unread))
     if blocking or waiting:
         result = directive(what, seen)
@@ -2779,29 +2813,42 @@ def _pipeline_gate(outcome: Outcome, what: str, result: Optional[dict], deadline
         return
     try:
         from . import pipeline
-        repo = outcome.repos[0] if outcome.repos else ""
-        blocking = [f for f in _dedupe(outcome.findings)
-                    if not f.allowed or not grants.is_granted(f.fingerprint, repo)]
-        if result and result.get("action") == "block":
-            status = "fail"
-            first = blocking[0] if blocking else None
-            detail = ("%d blocker(s): %s" % (len(blocking), ", ".join(dict.fromkeys(f.rule for f in blocking)))
-                      if blocking else _one(outcome.reasons[0] if outcome.reasons else "blocked"))
-            event = "Gate blocked %s: %s" % (what, "%s in %s" % (first.message, first.location) if first
-                                              else detail)
-        elif outcome.errors:
-            status, detail = "pending", "INCOMPLETE: %s" % _one(outcome.errors[0])
-            event = "Gate could not inspect %s: %s" % (what, _one(outcome.errors[0]))
-        elif result:  # an approval asked for what Foreman noted (several branches pushed...): a person decides
-            why = _one(next((n for n in outcome.notes if n), "") or result.get("message") or "approval asked")
-            status, detail = "pending", "NEEDS YOUR OK: " + why
-            event = "Gate asked for your approval of %s: %s" % (what, why)
-        else:
-            status, detail, event = "pass", "CLEAN", "Gate passed %s" % what
-        for root in dict.fromkeys(outcome.repos):
+        blocked = bool(result) and result.get("action") == "block"
+        roots = list(dict.fromkeys(outcome.repos))
+        for root in roots:
+            own = outcome if len(roots) == 1 else _own(outcome, root)
+            blocking = [f for f in _dedupe(own.findings)
+                        if not f.allowed or not _repo_of(f) or not grants.is_granted(f.fingerprint, _repo_of(f))]
+            if blocked and (blocking or own.reasons or own is outcome):
+                status = "fail"
+                first = blocking[0] if blocking else None
+                detail = ("%d blocker(s): %s" % (len(blocking), ", ".join(dict.fromkeys(f.rule for f in blocking)))
+                          if blocking else _one(own.reasons[0] if own.reasons else "blocked"))
+                event = "Gate blocked %s: %s" % (what, "%s in %s" % (first.message, first.location) if first
+                                                  else detail)
+            elif own.errors:
+                status, detail = "pending", "INCOMPLETE: %s" % _one(own.errors[0])
+                event = "Gate could not inspect %s: %s" % (what, _one(own.errors[0]))
+            elif result and not blocked and (own.notes or own is outcome):
+                # an approval asked for what Foreman noted (several branches pushed...): a person decides
+                why = _one(next((n for n in own.notes if n), "") or result.get("message") or "approval asked")
+                status, detail = "pending", "NEEDS YOUR OK: " + why
+                event = "Gate asked for your approval of %s: %s" % (what, why)
+            else:
+                status, detail = "pass", "CLEAN"
+                event = ("Gate found nothing here; it blocked %s for another repository" if blocked
+                         else "Gate passed %s") % what
             pipeline.record_gate(pipeline.local_ref(root, deadline=deadline), status, detail, event)
     except Exception:
         logger.warning("foreman: cannot record the gate on the pipeline", exc_info=True)
+
+
+def _own(outcome: Outcome, root: str) -> Outcome:
+    """What of a command about several repositories is about ``root``. What no repository is known for counts for all."""
+    parts = [p for p in outcome.parts or [outcome] if root in p.repos or not p.repos]
+    return Outcome(findings=[f for f in outcome.findings if _repo_of(f) in (root, "")],
+                   reasons=[r for p in parts for r in p.reasons], notes=[n for p in parts for n in p.notes],
+                   errors=[e for p in parts for e in p.errors])
 
 
 def _one(text: str, limit: int = 160) -> str:
