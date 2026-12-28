@@ -19,12 +19,12 @@ B = {"model": {"provider": "p", "default": "reviewer-b"}}
 
 
 class Lost(NoWait):
-    def by(self, config, parsed=None, exc=None):
+    def by(self, config, parsed=None, exc=None, number="7"):
         with mock.patch.object(review, "hermes_config", return_value=config):
             llm_model = config["model"]["default"]
             llm = types.SimpleNamespace(complete_structured=lambda **_kw: self.said(llm_model, parsed, exc))
             self.reader(llm)
-            return review.review_now("7", KEYS, None, self.root, True)
+            return review.review_now(number, KEYS, None, self.root, True)
 
     def said(self, model, parsed, exc):
         if exc:
@@ -38,6 +38,15 @@ class Lost(NoWait):
             record = self.card_of()
             self.slash("merge 7 --cancel " + record["id"])
         return record["card"]["review"]
+
+
+    def text(self, diff, number="7"):
+        self.gh.responses[:] = [r for r in self.gh.responses if r[0][:3] != ("pr", "diff", number)]
+        self.gh.add(["pr", "diff", number], diff)
+
+    def titles(self, config=A):
+        said = self.shown(config)
+        return said["state"], [f["title"] for f in said["findings"]]
 
 
 class ABlockIsNeverLost(Lost):
@@ -122,18 +131,10 @@ def local_text():
 
 class ACommitWrittenAnotherWay(Lost):
     """GitHub's diff, then the local git's: other text, the same commit."""
-    def text(self, diff):
-        self.gh.responses[:] = [r for r in self.gh.responses if r[0][:3] != ("pr", "diff", "7")]
-        self.gh.add(["pr", "diff", "7"], diff)
-
     def setUp(self):
         super().setUp()
         self.by(A, BLOCK)
         self.text(local_text())
-
-    def titles(self, config=A):
-        said = self.shown(config)
-        return said["state"], [f["title"] for f in said["findings"]]
 
     def test_a_merge_still_has_the_block(self):
         self.level("off")
@@ -152,7 +153,7 @@ class ACommitWrittenAnotherWay(Lost):
         self.assertTrue(read._review(v, None, "acme/widgets", self.root)[1])
 
     def test_the_branch_with_nothing_uncommitted_is_that_commit(self):
-        here = {"kind": "branch", "current": True, "head_oid": "f" * 40, "name_branch": "feature"}
+        here = {"kind": "branch", "current": True, "head_oid": "f" * 40, "name_branch": "feature", "base": "origin/main"}
         self.assertEqual(len(read._held(here, "acme/widgets", self.root)), 1)
         self.assertEqual(read._held(dict(here, uncommitted_files=1), "acme/widgets", self.root), [])
 
@@ -203,11 +204,55 @@ class ACommitWrittenAnotherWay(Lost):
         self.assertEqual(self.titles()[0], "none")
 
 
+class OneCommitIntoTwoBases(Lost):
+    """One head, a pull request into ``main`` and another into ``release``: two changes, each with its own diff."""
+    THERE = two_lines_added().replace("+1,3 @@", "+1,4 @@") + "+w = total - 4\n"
+
+    def setUp(self):
+        super().setUp()
+        self.level("off")
+        self.git("branch", "release")
+        self.pr(8, baseRefName="release")
+        self.text(self.THERE, "8")
+        self.by(A, BLOCK)
+
+    def merge(self):
+        self.terminal(None)
+        return self.slash("merge 7 --yes")
+
+    def test_a_pass_of_the_other_takes_nothing_back(self):
+        self.by(A, answer(), number="8")
+        out = self.merge()
+        self.assertEqual(self.merges(), [])
+        self.assertIn("Wrong total", out)
+        self.assertEqual(self.titles(), ("blocked", ["Wrong total"]))
+
+    def test_a_block_of_the_other_hides_nothing(self):
+        with mock.patch.object(review, "CLOCK", lambda: review.time.time() + 60):
+            self.by(A, answer([finding("BLOCKING", "app.py", "w = total - 4", "Another one", 4)], "BLOCK"), number="8")
+        out = self.merge()
+        self.assertEqual(self.merges(), [])
+        self.assertIn("Wrong total", out)
+        self.assertNotIn("Another one", out)
+        self.text(local_text())
+        self.assertEqual(self.titles(), ("blocked", ["Wrong total"]))
+
+    def test_a_pull_request_that_changes_base_is_another_change_there_and_the_same_when_it_comes_back(self):
+        self.pr(baseRefName="release")
+        self.text(self.THERE)
+        self.assertEqual(self.titles()[0], "none")
+        self.by(A, answer())
+        self.assertEqual(self.titles()[0], "passed")
+        self.pr()
+        self.text(local_text())
+        self.assertEqual(self.titles(), ("blocked", ["Wrong total"]))
+
+
 class WhatNamesACommit(Lost):
-    def record(self, slug="acme/widgets", kind="pr", head="a" * 40, sha="1" * 64, who="x", block=True):
+    def record(self, slug="acme/widgets", kind="pr", head="a" * 40, sha="1" * 64, who="x", block=True, base="main"):
         findings = [{"severity": "BLOCKING", "title": "t"}] if block else []
         return {"schema": review.SCHEMA_VERSION, "slug": slug, "head": head, "diff_sha": sha, "who": who, "findings": findings,
-                "target": {"kind": kind, "ref": "7"}, "time": "2026", "run": slug + kind, "cache_key": "k", "error": None}
+                "target": {"kind": kind, "ref": "7", "base": base}, "time": "2026", "run": slug + kind, "cache_key": "k", "error": None}
 
     def held(self, **kw):
         asked = self.record(**kw)
@@ -219,6 +264,19 @@ class WhatNamesACommit(Lost):
         self.assertEqual(self.held(sha="2" * 64, slug="Acme/Widgets", kind="branch"), 1)
         self.assertEqual(self.held(sha="2" * 64, slug="other/widgets"), 0)
         self.assertEqual(self.held(sha="2" * 64, head="b" * 40), 0)
+
+    def test_the_base_by_its_branch_name(self):
+        review._settle_block(self.record(base="release/2"))
+        for remote in ("origin", "upstream", "work"):
+            self.assertEqual(self.held(sha="2" * 64, kind="branch", base=remote + "/release/2"), 1)
+        for other in ("2", "main", "origin/release/2"):  # a pull request's base is a branch's whole name
+            self.assertEqual(self.held(sha="2" * 64, base=other), 0)
+        self.assertEqual(self.held(sha="2" * 64, kind="branch", base="origin/2"), 0)
+
+    def test_with_no_known_base_only_the_diff_tells(self):
+        for unknown in (None, ""):
+            review._settle_block(self.record(base=unknown))
+            self.assertEqual((self.held(sha="2" * 64, base=unknown), self.held(base=unknown)), (0, 1))
 
     def test_head_does_not_name_uncommitted_work(self):
         review._settle_block(self.record(kind="worktree"))

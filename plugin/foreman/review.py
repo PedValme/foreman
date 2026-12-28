@@ -1204,10 +1204,13 @@ def _blocks_dir() -> str:
 
 
 def commit_of(record: dict) -> str:
-    """The commit a review was of, with its repository; "" when none names what was read: the current branch goes with its
-    uncommitted changes, which HEAD does not tell."""
-    head, slug = record.get("head"), record.get("slug")
-    return "%s@%s" % (slug.lower(), head) if head and slug and (record.get("target") or {}).get("kind") in ("pr", "branch") else ""
+    """The commit a review was of, with its repository and the base it goes into, without which one head is two changes; ""
+    when they do not name what was read: with no known base, or the current branch, which goes with its uncommitted changes."""
+    head, slug, target = record.get("head"), record.get("slug"), record.get("target") or {}
+    kind, base = target.get("kind"), str(target.get("base") or "")
+    if kind == "branch":  # the clone's name of it: ``origin/release/2``, or a local ``main``. A pull request's is GitHub's
+        base = base.partition("/")[2] or base
+    return "%s@%s>%s" % (slug.lower(), head, base) if head and slug and base and kind in ("pr", "branch") else ""
 
 
 def _block_name(sha: str, commit: str, who: str) -> str:
@@ -1216,8 +1219,8 @@ def _block_name(sha: str, commit: str, who: str) -> str:
 
 def _block_files(sha: str, commit: str) -> list:
     """(path, who) of the blocks of this change: of this very diff, or of this commit however its diff was written (GitHub's
-    text and the local git's differ, and so do two settings of git). A pull request that goes into another base now keeps
-    the block of its commit: asked once more, never merged unseen."""
+    text and the local git's differ, and so do two settings of git). A pull request that goes into another base is another
+    change, with another diff; the block it had waits for it under the base it had."""
     names = [n[:-5].split("-") for n in os.listdir(_blocks_dir()) if n.endswith(".json") and n.count("-") == 2]
     diff, at, _who_ = _block_name(sha, commit, "")[:-5].split("-")
     return [(os.path.join(_blocks_dir(), "-".join(n) + ".json"), n[2]) for n in names if n[0] == diff or (commit and n[1] == at)]
@@ -1279,7 +1282,7 @@ def held_by_pr(root: str, v: dict) -> list:
     """``blocks_of`` for a pull request's verdict (``board.pr_verdict``)."""
     from .board import pr_diff
     slug = v.get("name") or slug_of(Repo(root, budget=10))
-    return blocks_of(diff_sha(pr_diff(root, v)), commit_of({"slug": slug, "head": v.get("head_oid"), "target": {"kind": "pr"}}))
+    return blocks_of(diff_sha(pr_diff(root, v)), commit_of({"slug": slug, "head": v.get("head_oid"), "target": {"kind": "pr", "base": v.get("base")}}))
 
 
 def _same_change(record: dict, sha: str, commit: str) -> bool:

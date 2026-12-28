@@ -348,8 +348,8 @@ by the loop.
   quote that is not in the diff is dropped, so a model's claim alone never blocks. A model error, refusal, timeout or
   malformed answer (one with no list of findings, say) gives *review could not run*, never a pass.
 - **Asked for twice at once**, from two chats or with a button and a command, the same diff is reviewed once, and both get the answer.
-- **A block holds for its exact diff**, at whatever commit or pull request, **and for its commit**, however the diff is written, whoever reviews now. It ends
-  when both the diff and the commit are others, or when the same reviewer, asked again with `--fresh`, does not block any more. Another reviewer's pass does not end it: a merge shows both. (Hermes may answer with
+- **A block holds for its exact diff**, at whatever commit or pull request, **and for its commit into the same base branch**, however the diff is written, whoever reviews now. It ends
+  when the diff changes and so does the commit or its base, or when the same reviewer, asked again with `--fresh`, does not block any more. Another reviewer's pass does not end it: a merge shows both. (Hermes may answer with
   another model than the one you set: that is another reviewer.) You can always decide over it.
 - **A review that could not run takes nothing away.** The answer that was stored stays, and says that the last try could not run.
 - **Another reviewer.** A pass counts for the reviewer you have now. If you chose another one since, a merge says that this one has not

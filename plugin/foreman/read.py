@@ -253,7 +253,8 @@ def _held(v: dict, slug: str, root: str) -> list:
         return [] if v.get("error") else review.held_by_pr(root, v)
     if not v.get("current"):
         return []
-    commit = "" if v.get("uncommitted_files") else review.commit_of({"slug": slug, "head": v.get("head_oid"), "target": {"kind": "branch"}})
+    commit = "" if v.get("uncommitted_files") else review.commit_of(
+        {"slug": slug, "head": v.get("head_oid"), "target": {"kind": "branch", "base": v.get("base")}})
     return review.blocks_of(review.diff_sha(review.worktree_diff(Repo(root, budget=20))[0]), commit)
 
 
