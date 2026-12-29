@@ -361,10 +361,12 @@ class Green(AgentMergeCase):
         opened = run(1, None, "in_progress", started_at=early)
         self.hub.runs = [run(2, started_at=late), opened]  # the App opens one when it begins, and publishes its result as another
         self.assertIsNone(self.terminal())
+        self.hub.runs = [run(2, started_at=early), opened]  # within the same second
+        self.assertIsNone(self.terminal())
         self.hub.runs = [run(2, "failure", started_at=late), opened]
         self.refused("that check ended as `failure`")
         for runs in ([run(2, started_at=early), run(1, None, "in_progress", started_at=late)],  # it began again after the success
-                     [run(2, started_at=early), opened], [run(2), opened], [run(2, started_at=late), run(1, None, "in_progress")],
+                     [run(2), opened], [run(2, started_at=late), run(1, None, "in_progress")],
                      [run(2, started_at=late), run(1, None, "queued", started_at="")], [run(2, started_at="9"), opened],
                      [run(2, started_at=late, suite=11), opened],  # of another suite
                      [run(2, None, "in_progress", started_at=late), opened], [run(3, None, "queued", started_at=late), run(2, started_at=late), opened]):

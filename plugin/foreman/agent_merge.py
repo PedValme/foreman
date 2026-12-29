@@ -110,7 +110,7 @@ def _exact_command(root: str, args: list) -> str:
         typed = _COMMAND % ("<number>", "<host>/<owner>/<name>", method, _DELETE if delete else "", "<the full commit you checked>")
     return ("Foreman did not run this merge as it was typed. This repository's `%s` may let the agent merge its own pull request, while the check it "
             "names is green. If the user asked you to merge it, type this command, as it is and alone in its call: `%s`. Foreman "
-            "reads all of it from GitHub when it is run, and refuses it if something does not hold." % (detector.CONFIG_FILE, typed))
+            "checks all of it when it is run, and refuses it if something does not hold." % (detector.CONFIG_FILE, typed))
 
 
 def _typed(url: str, number: int, method: str, head: str, delete: bool) -> str:
@@ -238,9 +238,9 @@ def _green(host: str, repository: str, head: str, check: str, app: int, root: st
 
 
 def _replaced(run: dict, newest: dict) -> bool:
-    """Whether ``newest``, another run of the same suite that ended, began after ``run`` did. Without both times it is not known, so no."""
+    """Whether ``newest``, another run of the same suite that ended, began when ``run`` did or later. Without both times it is not known, so no."""
     began, later = run.get("started_at"), newest.get("started_at")
-    return newest.get("status") == "completed" and all(isinstance(t, str) and _TIME.fullmatch(t) for t in (began, later)) and began < later
+    return newest.get("status") == "completed" and all(isinstance(t, str) and _TIME.fullmatch(t) for t in (began, later)) and began <= later
 
 
 def _inspected(root: str, number: int, where: str, pr: dict, no: Callable[[str], _No]) -> dict:
