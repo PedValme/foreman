@@ -356,6 +356,21 @@ class Green(AgentMergeCase):
         self.hub.runs = [run(1), run(2, None, "in_progress")]
         self.refused("that check has not finished")
 
+    def test_one_left_open_that_a_newer_run_replaced(self):
+        early, late = "2026-01-02T03:04:05Z", "2026-01-02T03:06:07Z"
+        opened = run(1, None, "in_progress", started_at=early)
+        self.hub.runs = [run(2, started_at=late), opened]  # the App opens one when it begins, and publishes its result as another
+        self.assertIsNone(self.terminal())
+        self.hub.runs = [run(2, "failure", started_at=late), opened]
+        self.refused("that check ended as `failure`")
+        for runs in ([run(2, started_at=early), run(1, None, "in_progress", started_at=late)],  # it began again after the success
+                     [run(2, started_at=early), opened], [run(2), opened], [run(2, started_at=late), run(1, None, "in_progress")],
+                     [run(2, started_at=late), run(1, None, "queued", started_at="")], [run(2, started_at="9"), opened],
+                     [run(2, started_at=late, suite=11), opened],  # of another suite
+                     [run(2, None, "in_progress", started_at=late), opened], [run(3, None, "queued", started_at=late), run(2, started_at=late), opened]):
+            self.hub.runs = runs
+            self.refused("that check has not finished on %s" % self.hub.head[:7])
+
     def test_more_runs_than_were_read(self):
         self.hub.total = 101
         self.refused("Foreman could not read every run of that check")
@@ -469,7 +484,7 @@ class OneCommand(AgentMergeCase):
 
     def test_what_to_type_comes_before_whose_decision_it_is_otherwise(self):
         got = self.terminal("gh pr merge 7 --squash")["message"]
-        self.assertTrue(got.startswith("Foreman did not run this merge as it was typed. This repository's `.foreman.json` lets the agent merge"), got)
+        self.assertTrue(got.startswith("Foreman did not run this merge as it was typed. This repository's `.foreman.json` may let the agent merge"), got)
         self.assertTrue(got.endswith(OTHERWISE % 7), got)
 
     def test_for_the_pull_request_that_was_named(self):
@@ -487,6 +502,8 @@ class TheSamePullRequest(AgentMergeCase):
         self.change("app.py", "x = 3\n")
         got = self.refused("GitHub has it at another commit", command=self.command(head=old))
         self.assertIn("type: `%s`" % self.command(), got)
+        kept = [self.command(head=h).replace(" --delete-branch", "") for h in (old, self.hub.head)]
+        self.assertIn("type: `%s`" % kept[1], self.refused(command=kept[0]))
 
     def test_a_repository_that_has_another_name_now(self):
         self.hub.name = "acme/gadgets"

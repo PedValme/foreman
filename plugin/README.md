@@ -314,8 +314,8 @@ gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-he
 
 (`--merge` or `--rebase` instead of `--squash`; `--delete-branch` may be left out.) Before it runs, Foreman asks GitHub and refuses unless all of this holds:
 
-- **the check** ran on the pull request's present commit, published by that App, every run of it has ended, and the newest of each suite
-  is a success. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
+- **the check** ran on the pull request's present commit, published by that App, and the newest run of each suite ended as
+  a success. One left open counts as not finished, unless the newest began after it. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
 - **the pull request** is open, from the same repository, opened by the account that merges, at the commit in the command, not a draft, without conflicts
   or a merge queue, and its `.foreman.json` is identical to the base's (a branch that is only behind on that file is refused too: bring the base into it);
 - **Foreman's own verdict** is CLEAN (a finding you allowed counts as allowed), read from your clone, which needs both commits (`git fetch origin`,

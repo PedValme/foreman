@@ -35,6 +35,7 @@ _EXACT = re.compile(r"gh pr merge (?P<number>[1-9][0-9]{0,8}) --repo (?P<host>[A
                     r"(?P<name>[A-Za-z0-9_.-]+) --(?P<method>squash|merge|rebase)(?: --delete-branch)? "
                     r"--match-head-commit (?P<head>[0-9a-f]{40})")
 _COMMAND = "gh pr merge %s --repo %s --%s%s --match-head-commit %s"
+_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")  # as GitHub writes them: compared as text
 _DELETE = " --delete-branch"
 _PULL_REQUEST = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
  defaultBranchRef { target { oid } }
@@ -107,9 +108,9 @@ def _exact_command(root: str, args: list) -> str:
         typed = _typed(pr["url"], pr["number"], method, pr["headRefOid"], delete)
     except (board.GhError, KeyError, TypeError):
         typed = _COMMAND % ("<number>", "<host>/<owner>/<name>", method, _DELETE if delete else "", "<the full commit you checked>")
-    return ("Foreman did not run this merge as it was typed. This repository's `%s` lets the agent merge its own pull request while the check it "
+    return ("Foreman did not run this merge as it was typed. This repository's `%s` may let the agent merge its own pull request, while the check it "
             "names is green. If the user asked you to merge it, type this command, as it is and alone in its call: `%s`. Foreman "
-            "reads the check from GitHub when it is run, and refuses it if it is not green." % (detector.CONFIG_FILE, typed))
+            "reads all of it from GitHub when it is run, and refuses it if something does not hold." % (detector.CONFIG_FILE, typed))
 
 
 def _typed(url: str, number: int, method: str, head: str, delete: bool) -> str:
@@ -210,8 +211,9 @@ _ACTIONS = ("The `%s` of this repository names GitHub Actions, so it allows noth
 
 def _green(host: str, repository: str, head: str, check: str, app: int, root: str, no: Callable[[str], _No]) -> str:
     """The App's name, when the newest run of the check in each of its suites on that commit completed with success. Every run is
-    asked for, not GitHub's own choice of the latest: one that began again must count while it has not ended. Commit statuses, which
-    anyone who can push may write, are another list, never read."""
+    asked for, not GitHub's own choice of the latest: one that began again must count while it has not ended. One that a newer run
+    replaced does not: some Apps open a run when they begin, publish the result as another, and never close the first. Commit
+    statuses, which anyone who can push may write, are another list, never read."""
     said = board.gh_json(["api", "repos/%s/commits/%s/check-runs?check_name=%s&app_id=%d&filter=all&per_page=100" % (
         repository, head, quote(check, safe=""), app), "--hostname", host], root)
     runs = said.get("check_runs") if isinstance(said, dict) else None
@@ -225,14 +227,20 @@ def _green(host: str, repository: str, head: str, check: str, app: int, root: st
     slug = detector.one_line(mine[0][2]["app"].get("slug"), 60)
     if slug == ACTIONS_SLUG:
         raise _No(_ACTIONS)
-    if any(r.get("status") != "completed" for _id, _suite, r in mine):
-        raise no("that check has not finished on %s. Wait for it, then type the same command again." % head[:7])
     newest = {suite: r for _id, suite, r in sorted(mine, key=lambda one: one[0])}
+    if any(r.get("status") != "completed" and not _replaced(r, newest[suite]) for _id, suite, r in mine):
+        raise no("that check has not finished on %s. Wait for it, then type the same command again." % head[:7])
     ended = sorted({detector.one_line(r.get("conclusion"), 30) or "unknown" for r in newest.values()})
     if ended != ["success"]:
         raise no("that check ended as %s on %s. Read what it says, fix it and push; only its success counts." % (
             " and ".join("`%s`" % e for e in ended), head[:7]))
     return slug
+
+
+def _replaced(run: dict, newest: dict) -> bool:
+    """Whether ``newest``, another run of the same suite that ended, began after ``run`` did. Without both times it is not known, so no."""
+    began, later = run.get("started_at"), newest.get("started_at")
+    return newest.get("status") == "completed" and all(isinstance(t, str) and _TIME.fullmatch(t) for t in (began, later)) and began < later
 
 
 def _inspected(root: str, number: int, where: str, pr: dict, no: Callable[[str], _No]) -> dict:
