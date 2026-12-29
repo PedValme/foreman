@@ -34,7 +34,8 @@ MOST_READ = 2 << 20
 _EXACT = re.compile(r"gh pr merge (?P<number>[1-9][0-9]{0,8}) --repo (?P<host>[A-Za-z0-9][A-Za-z0-9.-]*)/(?P<owner>[A-Za-z0-9_-]+)/"
                     r"(?P<name>[A-Za-z0-9_.-]+) --(?P<method>squash|merge|rebase)(?: --delete-branch)? "
                     r"--match-head-commit (?P<head>[0-9a-f]{40})")
-_COMMAND = "gh pr merge %s --repo %s --%s --delete-branch --match-head-commit %s"
+_COMMAND = "gh pr merge %s --repo %s --%s%s --match-head-commit %s"
+_DELETE = " --delete-branch"
 _PULL_REQUEST = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
  defaultBranchRef { target { oid } }
  pullRequest(number: $number) { url state isCrossRepository viewerDidAuthor isMergeQueueEnabled headRefOid baseRefName baseRefOid
@@ -50,8 +51,9 @@ class _No(Exception):
 
 
 def decide(command: str, args: list, where: Callable[[], str], deadline: float, refusal: str) -> Optional[dict]:
-    """None when the agent may run ``command``; else the block, which is ``refusal`` and, where the option is on, what is
-    missing. ``args``: the words after ``gh pr merge``, for the command to print. Never raises: a merge that could not be read is
+    """None when the agent may run ``command``; else the block: ``refusal`` alone, or, where the option is on, first what is missing and
+    then whose decision it is otherwise. An agent that read "it is the user's decision" first did not type the command that came
+    after it, with its check green. ``args``: the words after ``gh pr merge``, for the command to print. Never raises: a merge that could not be read is
     refused, never put to an approval that somebody may have given for good."""
     limit = detector.Deadline(deadline - time.monotonic(), MOST_READ)  # every git and gh call below takes from it
     token, known, why = detector.WITHIN.set(limit), False, ""  # known: that the repository has the option
@@ -79,7 +81,7 @@ def decide(command: str, args: list, where: Callable[[], str], deadline: float, 
     if known and limit.most < 0:  # whatever was said for want of it
         why = ("This change is too large, or has a line too long, for Foreman to read in the time that a command's check has, so it is the "
                "user's to merge.")
-    return {"action": "block", "message": refusal + ("\n" + why if why else "")}
+    return {"action": "block", "message": "%s\nOtherwise m%s" % (why, refusal[1:]) if why else refusal}
 
 
 def _in_the_clone(root: str) -> bool:
@@ -91,26 +93,30 @@ def _in_the_clone(root: str) -> bool:
 
 
 def _exact_command(root: str, args: list) -> str:
-    """The one command that is read, filled in for the pull request that was named."""
+    """The one command that is read, filled in for the pull request that was named, with the method that was typed. The branch is deleted
+    only if that was typed too: an agent does not add on its own what nobody asked for, and then it merges nothing."""
     words = " ".join(args)
-    method = re.search(r"(?:^| )--(squash|merge|rebase)(?: |$)", words)
+    method = re.search(r"(?:^| )-(-squash|-merge|-rebase|s|m|r)(?= |$)", words)
+    method = {"s": "squash", "m": "merge", "r": "rebase"}[method.group(1).lstrip("-")[0]] if method else "squash"
+    delete = bool(re.search(r"(?:^| )(?:--delete-branch|-d)(?: |$)", words))
     named = re.search(r"(?:^| )(?:--repo|-R)[ =]([A-Za-z0-9_./-]+)", words)
     target = re.search(r"(?:^| )(?:#?([0-9]+)|(https?://[^ ]+/pull/[0-9]+))(?: |$)", words)
     asked = ["pr", "view"] + ([target.group(1) or target.group(2)] if target else []) + (["--repo", named.group(1)] if named else [])
     try:
         pr = board.gh_json(asked + ["--json", "number,url,headRefOid"], root)
-        typed = _typed(pr["url"], pr["number"], method.group(1) if method else "squash", pr["headRefOid"])
+        typed = _typed(pr["url"], pr["number"], method, pr["headRefOid"], delete)
     except (board.GhError, KeyError, TypeError):
-        typed = _COMMAND % ("<number>", "<host>/<owner>/<name>", "squash", "<the full commit you checked>")
-    return ("This repository's `%s` may let the agent merge, only with this command, as it is and alone in its call: `%s`. "
-            "Foreman reads the check from GitHub when it is run." % (detector.CONFIG_FILE, typed))
+        typed = _COMMAND % ("<number>", "<host>/<owner>/<name>", method, _DELETE if delete else "", "<the full commit you checked>")
+    return ("Foreman did not run this merge as it was typed. This repository's `%s` lets the agent merge its own pull request while the check it "
+            "names is green. If the user asked you to merge it, type this command, as it is and alone in its call: `%s`. Foreman "
+            "reads the check from GitHub when it is run, and refuses it if it is not green." % (detector.CONFIG_FILE, typed))
 
 
-def _typed(url: str, number: int, method: str, head: str) -> str:
+def _typed(url: str, number: int, method: str, head: str, delete: bool) -> str:
     where = board._on_repo({"url": url})[8:]
     if not where:
         raise board.GhError("GitHub did not say which repository the pull request is in")
-    return _COMMAND % (number, where, method, head)
+    return _COMMAND % (number, where, method, _DELETE if delete else "", head)
 
 
 def _query(query: str, host: str, root: str, **values) -> dict:
@@ -176,7 +182,7 @@ def _permit(typed, root: str, pr: dict, files: dict, option) -> None:
         raise no("it comes from a fork, or another account opened it. That is a person's decision.")
     if pr.get("isMergeQueueEnabled") is not False:
         raise no("%s merges through a queue, or GitHub did not say, so it would be merged later on its own." % base)
-    right = _typed(pr.get("url"), number, typed["method"], pr["headRefOid"])
+    right = _typed(pr.get("url"), number, typed["method"], pr["headRefOid"], _DELETE in typed.group())
     if head != pr["headRefOid"] or (" --repo %s " % where).lower() not in right.lower():
         raise no("GitHub has it at another commit or address than the one typed. If the present one is what you mean, type: `%s`" % right)
     if (files.get("head") or {}).get("oid") != files["base"].get("oid"):

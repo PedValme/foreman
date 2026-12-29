@@ -305,7 +305,8 @@ that is another branch):
 `gh api repos/<owner>/<name>/commits/<sha>/check-runs --jq '.check_runs[] | [.name, .app.slug, .app.id]'`. To turn it off, take it
 out of the base: it counts at once.
 
-One command goes through, alone in its call and as it is written here; when the agent types another, the refusal prints this one filled in:
+One command goes through, alone in its call and as it is written here; when the agent types another, the refusal prints this one filled in,
+with `--delete-branch` only if the agent had typed it:
 
 ```
 gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit <the full commit>

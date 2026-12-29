@@ -17,6 +17,7 @@ APP, CHECK = 7654321, "independent-review"
 ON = {"agent_merge": {"check": CHECK, "app": APP}}
 REFUSED = "Merging is the user's decision. Ask them to run `/foreman merge %s`."
 UNDER = "the check `independent-review` of the App 7654321"
+OTHERWISE = "\nOtherwise merging is the user's decision. Ask them to run `/foreman merge %s`."
 LETS = "This repository lets the agent merge its own pull request under %s. Not this one: " % UNDER
 
 
@@ -105,7 +106,7 @@ class AgentMergeCase(GitRepoCase):
         got = self.terminal(command)
         self.assertEqual(got["action"], "block", got)
         self.assertNotIn("rule_key", got)
-        self.assertTrue(got["message"].startswith(REFUSED % 7), got["message"])
+        self.assertTrue(got["message"] == REFUSED % 7 or got["message"].endswith(OTHERWISE % 7), got["message"])  # what is missing comes first
         for text in ((LETS,) if lets else ()) + said:
             self.assertIn(text, got["message"])
         return got["message"]
@@ -454,12 +455,22 @@ class OneCommand(AgentMergeCase):
 
     def test_the_refusal_prints_the_command_to_type(self):
         exact = self.command()
-        for command in ("gh pr merge 7", "gh pr merge", "gh pr merge 7 --squash --delete-branch", "gh pr merge 7 --auto --squash", "gh pr merge 7 && ls",
-                        "gh pr merge https://github.com/acme/widgets/pull/7"):
+        kept = exact.replace(" --delete-branch", "")
+        for command, typed in (("gh pr merge 7", kept), ("gh pr merge", kept), ("gh pr merge 7 --squash --delete-branch", exact), ("gh pr merge 7 -s -d", exact),
+                               ("gh pr merge 7 --auto --squash", kept), ("gh pr merge 7 && ls", kept),
+                               ("gh pr merge https://github.com/acme/widgets/pull/7", kept)):
             got = self.terminal(command)["message"]
-            self.assertIn("only with this command, as it is and alone in its call: `%s`." % exact, got)
-        self.assertIn(self.command(method="rebase"), self.terminal("gh pr merge 7 --rebase")["message"])
+            self.assertIn("type this command, as it is and alone in its call: `%s`." % typed, got)
+        for method in ("rebase", "merge"):
+            for word in ("--" + method, "-" + method[0]):
+                self.assertIn(self.command(method=method).replace(" --delete-branch", ""), self.terminal("gh pr merge 7 " + word)["message"])
+        self.assertIsNone(self.terminal(kept))
         self.assertIsNone(self.terminal(exact))
+
+    def test_what_to_type_comes_before_whose_decision_it_is_otherwise(self):
+        got = self.terminal("gh pr merge 7 --squash")["message"]
+        self.assertTrue(got.startswith("Foreman did not run this merge as it was typed. This repository's `.foreman.json` lets the agent merge"), got)
+        self.assertTrue(got.endswith(OTHERWISE % 7), got)
 
     def test_for_the_pull_request_that_was_named(self):
         self.terminal("gh pr merge 9 --repo acme/other --squash")
@@ -593,7 +604,7 @@ class TooLarge(AgentMergeCase):
     def test_a_giant_change_is_refused_without_being_read(self):
         self.giant()
         with mock.patch.object(agent_merge, "MOST_READ", 200000), mock.patch.object(detector, "detect", side_effect=AssertionError("read")):
-            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID)
+            self.assertEqual(self.refused(lets=False), self.SAID + OTHERWISE % 7)
         self.assertIsNone(self.card())
         self.assertIsNone(self.terminal())  # under the real one it is read
 
@@ -634,7 +645,7 @@ class TooLarge(AgentMergeCase):
             return real(path, line, text, *more)
         with mock.patch.object(detector, "_one_line_finding", short), \
                 mock.patch.object(detector, "_soft_tests", side_effect=AssertionError("read")):
-            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID, what)
+            self.assertEqual(self.refused(lets=False), self.SAID + OTHERWISE % 7, what)
         self.git("reset", "-q", "--hard", "HEAD~1")
 
     def test_a_long_line_is_refused_whatever_it_holds_and_wherever_it_is(self):
