@@ -305,7 +305,8 @@ that is another branch):
 `gh api repos/<owner>/<name>/commits/<sha>/check-runs --jq '.check_runs[] | [.name, .app.slug, .app.id]'`. To turn it off, take it
 out of the base: it counts at once.
 
-One command goes through, alone in its call and as it is written here; when the agent types another, the refusal prints this one filled in:
+One command goes through, alone in its call and as it is written here; when the agent types another, the refusal prints this one filled in,
+with `--delete-branch` only if the agent had typed it:
 
 ```
 gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-head-commit <the full commit>
@@ -313,8 +314,8 @@ gh pr merge 7 --repo github.com/acme/widgets --squash --delete-branch --match-he
 
 (`--merge` or `--rebase` instead of `--squash`; `--delete-branch` may be left out.) Before it runs, Foreman asks GitHub and refuses unless all of this holds:
 
-- **the check** ran on the pull request's present commit, published by that App, every run of it has ended, and the newest of each suite
-  is a success. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
+- **the check** ran on the pull request's present commit, published by that App, and the newest run of each suite ended as
+  a success. One left open counts as not finished, unless the newest began with it or later. Missing, waiting, neutral, skipped, cancelled, stale, on an older commit or in disagreement is not green;
 - **the pull request** is open, from the same repository, opened by the account that merges, at the commit in the command, not a draft, without conflicts
   or a merge queue, and its `.foreman.json` is identical to the base's (a branch that is only behind on that file is refused too: bring the base into it);
 - **Foreman's own verdict** is CLEAN (a finding you allowed counts as allowed), read from your clone, which needs both commits (`git fetch origin`,

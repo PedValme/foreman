@@ -17,6 +17,7 @@ APP, CHECK = 7654321, "independent-review"
 ON = {"agent_merge": {"check": CHECK, "app": APP}}
 REFUSED = "Merging is the user's decision. Ask them to run `/foreman merge %s`."
 UNDER = "the check `independent-review` of the App 7654321"
+OTHERWISE = "\nOtherwise merging is the user's decision. Ask them to run `/foreman merge %s`."
 LETS = "This repository lets the agent merge its own pull request under %s. Not this one: " % UNDER
 
 
@@ -105,7 +106,7 @@ class AgentMergeCase(GitRepoCase):
         got = self.terminal(command)
         self.assertEqual(got["action"], "block", got)
         self.assertNotIn("rule_key", got)
-        self.assertTrue(got["message"].startswith(REFUSED % 7), got["message"])
+        self.assertTrue(got["message"] == REFUSED % 7 or got["message"].endswith(OTHERWISE % 7), got["message"])  # what is missing comes first
         for text in ((LETS,) if lets else ()) + said:
             self.assertIn(text, got["message"])
         return got["message"]
@@ -355,6 +356,23 @@ class Green(AgentMergeCase):
         self.hub.runs = [run(1), run(2, None, "in_progress")]
         self.refused("that check has not finished")
 
+    def test_one_left_open_that_a_newer_run_replaced(self):
+        early, late = "2026-01-02T03:04:05Z", "2026-01-02T03:06:07Z"
+        opened = run(1, None, "in_progress", started_at=early)
+        self.hub.runs = [run(2, started_at=late), opened]  # the App opens one when it begins, and publishes its result as another
+        self.assertIsNone(self.terminal())
+        self.hub.runs = [run(2, started_at=early), opened]  # within the same second
+        self.assertIsNone(self.terminal())
+        self.hub.runs = [run(2, "failure", started_at=late), opened]
+        self.refused("that check ended as `failure`")
+        for runs in ([run(2, started_at=early), run(1, None, "in_progress", started_at=late)],  # it began again after the success
+                     [run(2), opened], [run(2, started_at=late), run(1, None, "in_progress")],
+                     [run(2, started_at=late), run(1, None, "queued", started_at="")], [run(2, started_at="9"), opened],
+                     [run(2, started_at=late, suite=11), opened],  # of another suite
+                     [run(2, None, "in_progress", started_at=late), opened], [run(3, None, "queued", started_at=late), run(2, started_at=late), opened]):
+            self.hub.runs = runs
+            self.refused("that check has not finished on %s" % self.hub.head[:7])
+
     def test_more_runs_than_were_read(self):
         self.hub.total = 101
         self.refused("Foreman could not read every run of that check")
@@ -454,12 +472,22 @@ class OneCommand(AgentMergeCase):
 
     def test_the_refusal_prints_the_command_to_type(self):
         exact = self.command()
-        for command in ("gh pr merge 7", "gh pr merge", "gh pr merge 7 --squash --delete-branch", "gh pr merge 7 --auto --squash", "gh pr merge 7 && ls",
-                        "gh pr merge https://github.com/acme/widgets/pull/7"):
+        kept = exact.replace(" --delete-branch", "")
+        for command, typed in (("gh pr merge 7", kept), ("gh pr merge", kept), ("gh pr merge 7 --squash --delete-branch", exact), ("gh pr merge 7 -s -d", exact),
+                               ("gh pr merge 7 --auto --squash", kept), ("gh pr merge 7 && ls", kept),
+                               ("gh pr merge https://github.com/acme/widgets/pull/7", kept)):
             got = self.terminal(command)["message"]
-            self.assertIn("only with this command, as it is and alone in its call: `%s`." % exact, got)
-        self.assertIn(self.command(method="rebase"), self.terminal("gh pr merge 7 --rebase")["message"])
+            self.assertIn("type this command, as it is and alone in its call: `%s`." % typed, got)
+        for method in ("rebase", "merge"):
+            for word in ("--" + method, "-" + method[0]):
+                self.assertIn(self.command(method=method).replace(" --delete-branch", ""), self.terminal("gh pr merge 7 " + word)["message"])
+        self.assertIsNone(self.terminal(kept))
         self.assertIsNone(self.terminal(exact))
+
+    def test_what_to_type_comes_before_whose_decision_it_is_otherwise(self):
+        got = self.terminal("gh pr merge 7 --squash")["message"]
+        self.assertTrue(got.startswith("Foreman did not run this merge as it was typed. This repository's `.foreman.json` may let the agent merge"), got)
+        self.assertTrue(got.endswith(OTHERWISE % 7), got)
 
     def test_for_the_pull_request_that_was_named(self):
         self.terminal("gh pr merge 9 --repo acme/other --squash")
@@ -476,6 +504,8 @@ class TheSamePullRequest(AgentMergeCase):
         self.change("app.py", "x = 3\n")
         got = self.refused("GitHub has it at another commit", command=self.command(head=old))
         self.assertIn("type: `%s`" % self.command(), got)
+        kept = [self.command(head=h).replace(" --delete-branch", "") for h in (old, self.hub.head)]
+        self.assertIn("type: `%s`" % kept[1], self.refused(command=kept[0]))
 
     def test_a_repository_that_has_another_name_now(self):
         self.hub.name = "acme/gadgets"
@@ -593,7 +623,7 @@ class TooLarge(AgentMergeCase):
     def test_a_giant_change_is_refused_without_being_read(self):
         self.giant()
         with mock.patch.object(agent_merge, "MOST_READ", 200000), mock.patch.object(detector, "detect", side_effect=AssertionError("read")):
-            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID)
+            self.assertEqual(self.refused(lets=False), self.SAID + OTHERWISE % 7)
         self.assertIsNone(self.card())
         self.assertIsNone(self.terminal())  # under the real one it is read
 
@@ -634,7 +664,7 @@ class TooLarge(AgentMergeCase):
             return real(path, line, text, *more)
         with mock.patch.object(detector, "_one_line_finding", short), \
                 mock.patch.object(detector, "_soft_tests", side_effect=AssertionError("read")):
-            self.assertEqual(self.refused(lets=False), REFUSED % 7 + "\n" + self.SAID, what)
+            self.assertEqual(self.refused(lets=False), self.SAID + OTHERWISE % 7, what)
         self.git("reset", "-q", "--hard", "HEAD~1")
 
     def test_a_long_line_is_refused_whatever_it_holds_and_wherever_it_is(self):
