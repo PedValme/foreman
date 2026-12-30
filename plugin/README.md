@@ -8,9 +8,10 @@
 **A green check the agent did not rig.**
 
 Foreman is a [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin for people who let Hermes write
-code in a git repository. A coding agent under pressure can make the check pass by skipping a test, deleting it,
-loosening an assertion or editing what the check runs. Foreman reads the real diff before every commit, push, pull
-request and merge, and blocks those shortcuts; a second model reviews what rules cannot see; and Foreman never
+code in a git repository. A coding agent under pressure can make the check pass by skipping a test, deleting its file
+or editing what the check runs. Foreman reads the real diff before every commit, push, pull
+request and merge, and blocks those shortcuts. It does not see an assertion made weaker: that takes the review by a second
+model, which is off until you ask for it. And Foreman never
 merges for the agent: an agent-run `gh pr merge` is blocked, and `/foreman merge` waits for you (unless your repository
 [names an outside check that decides](#letting-the-agent-merge-under-an-external-check)). It guards against
 the shortcuts an agent takes in the open; it is not a sandbox against one that hides its commands, so protect the
