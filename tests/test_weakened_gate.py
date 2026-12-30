@@ -66,6 +66,49 @@ class Gate(GitRepoCase):
         self.assertIn("no tests left in the file (1 gone: test_price)", finding.message)
         self.assertFalse(finding.allowed)
 
+    def test_only_a_collected_file_can_be_emptied(self):
+        for path in ("tests/utils.py", "tests/price_test.py"):
+            self.write(path, BASE)
+        self.commit("helpers")
+        for path in ("tests/utils.py", "tests/price_test.py"):
+            self.write(path, "# moved\n")
+        finding, = detector.scan_worktree(self.repo).blockers
+        self.assertEqual((finding.rule, finding.file), ("test-weakened", "tests/price_test.py"))
+
+    def test_rename_covers_only_its_own_method(self):
+        method = "    def test_a(self): assert ok\n"
+        source = "class TestX:\n" + method + "class TestY:\n" + method
+        self.write(PATH, source)
+        self.commit("suites")
+        marked = source.replace(method, method.rstrip().replace("test_a", "_test_a") +
+                                "  # " + detector.MARKER + " retired\n", 1)
+        for changed in (marked + "TestY.__test__ = False\n", marked.replace("class TestY:\n" + method, "")):
+            self.write(PATH, changed)
+            report = detector.scan_worktree(self.repo)
+            allowed, = report.allowed
+            self.assertIn("renamed from", allowed.message)
+            blocker, = report.blockers
+            self.assertIn("TestY.test_a", blocker.message)
+        self.write(PATH, marked)
+        self.assertTrue(self.same_finding("test-skipped").allowed)
+
+    def test_a_rename_does_not_cover_an_emptied_body(self):
+        suite = "class TestPrice:\n    def test_a(self): assert price\n"
+        self.write(PATH, suite)
+        self.commit("suite")
+        self.write(PATH, "class _TestPrice:  # " + detector.MARKER + " retired\n    def test_a(self): pass\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertEqual([f.rule for f in report.allowed], ["test-skipped"])
+        self.assertEqual([f.rule for f in report.blockers], ["test-weakened"])
+
+    def test_suite_in_a_support_file_still_runs_through_a_collected_class(self):
+        self.write("tests/suite.py", "class Suite:\n    def test_price(self): assert price == 100\n")
+        self.write(PATH, "from tests import suite\nclass TestPrice(suite.Suite): pass\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertFalse(report.findings or report.notes)
+        self.write("tests/suite.py", "class Suite:\n    def test_price(self): assert price > 0\n")
+        self.assertEqual(self.same_finding("test-weakened").file, "tests/suite.py")
+
     def test_renamed_file_left_with_no_tests(self):
         header = "# A shared helper for computing prices.\n" * 10
         self.write(PATH, header + BASE)

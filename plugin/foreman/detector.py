@@ -1464,7 +1464,7 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float], python_rena
                    None)
         if old:
             if python_renames is not None and path.endswith(".py"):
-                python_renames.add((path, old))
+                python_renames.add((path, line, old))
             after = [r[2][1:] for r in rows[i + 1:i + 3] if r[0] == path]
             found.append(finding("test-skipped", path, line, "renamed from `%s`, so the runner no longer collects it"
                                  % old, allowed=MARKER in text, content=text[1:], following=next_nonempty(after)))
@@ -3260,7 +3260,7 @@ def _read_text(path: str, *, whole: bool = False) -> Optional[str]:
             return os.readlink(path)
         if not stat.S_ISREG(st.st_mode):
             return None
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, "r", encoding="utf-8", errors="replace", newline="" if whole else None) as fh:  # whole: as git has it
             text = fh.read(_MAX_UNTRACKED_BYTES)
             return None if whole and fh.read(1) else text
     except OSError:
@@ -3298,7 +3298,8 @@ def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_p
             yield path, before, after
         _check_deadline(deadline)
 
-    changes, notices = weakened.compare(versions(), lambda: _check_deadline(deadline), python_renames)
+    changes, notices = weakened.compare(versions(), lambda: _check_deadline(deadline), python_renames,
+                                        COLLECTED_NAME.search)
     _check_deadline(deadline)
     if notes is not None:
         for n in notices:

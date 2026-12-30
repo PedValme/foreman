@@ -42,7 +42,6 @@ class _Test:
     tolerances: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     off: _Off | None = None
-    dynamic: bool = False
 
 
 @dataclass
@@ -461,15 +460,42 @@ class _Body(ast.NodeVisitor):
 _DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
+_COMPARISON = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le,
+               ast.Gt: operator.gt, ast.GtE: operator.ge}
+
+
+def _under_runner(test):
+    if _name(test) == "TYPE_CHECKING":
+        return False
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        left, right = test.left, test.comparators[0]
+        op = _COMPARISON.get(type(test.ops[0]))
+        if op and isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+            try:
+                return op(left.value, right.value)
+            except TypeError:
+                return None
+        if isinstance(left, ast.Constant):
+            left, right = right, left
+        if (op in (operator.eq, operator.ne) and isinstance(left, ast.Name) and left.id == "__name__"
+                and isinstance(right, ast.Constant) and right.value == "__main__"):
+            return op is operator.ne
+    return _truth(test)
+
+
 def _statements(body, optional=False, dead=None):
     """Walk one namespace. A possible rebinding is not proof the old name was lost."""
     for node in body:
         yield node, optional, dead
         if isinstance(node, _DEF + (ast.ClassDef,)):
             continue
-        if isinstance(node, (ast.If, ast.While)):
-            truth = False if _name(node.test) == "TYPE_CHECKING" else _truth(node.test)
-            off = _Off(node.lineno, "unreachable branch", type(node).__name__ + _digest(ast.dump(node.test)))
+        if isinstance(node, (ast.If, ast.While, ast.For)):
+            if isinstance(node, ast.For):
+                expr = node.iter
+                truth = False if isinstance(expr, (ast.List, ast.Tuple)) and not expr.elts else None
+            else:
+                expr, truth = node.test, _under_runner(node.test)
+            off = _Off(node.lineno, "unreachable branch", type(node).__name__ + _digest(ast.dump(expr)))
             yield from _statements(node.body, optional or truth is None, dead or (off if truth is False else None))
             never = truth is True and isinstance(node, ast.If)
             yield from _statements(node.orelse, optional or truth is None, dead or (off if never else None))
@@ -510,19 +536,50 @@ def _bindings(node):
         yield [node.value.target], node.value.value
 
 
-def _decorators(node):
-    dynamic = False
+def _decorators(node, empty):
     for decorator in node.decorator_list:
         name = _call(decorator) or _name(decorator)
         if name in ("fixture", "yield_fixture"):
-            return _Off(decorator.lineno, "fixture", _digest(ast.dump(decorator))), False
+            return _Off(decorator.lineno, "fixture", _digest(ast.dump(decorator)))
         if name == "parametrize" and isinstance(decorator, ast.Call):
             cases = _arg(decorator, 1, "argvalues")
-            if not isinstance(cases, (ast.Tuple, ast.List)):
-                dynamic = True
-            elif not cases.elts:
-                return _Off(decorator.lineno, "empty parametrization", _digest(ast.dump(decorator))), False
-    return None, dynamic
+            if isinstance(cases, ast.Name) and cases.id in empty:
+                binding = empty[cases.id]
+                return _Off(binding.lineno, "empty parametrization", _digest(ast.dump(decorator) + ast.dump(binding)))
+            if isinstance(cases, (ast.Tuple, ast.List)) and not cases.elts:
+                return _Off(decorator.lineno, "empty parametrization", _digest(ast.dump(decorator)))
+
+
+class _Bases:
+    """Walk from collected subclasses to the tests they inherit, once per side of the change."""
+
+    def __init__(self):
+        self.edges, self.pending, self.hidden = defaultdict(list), [], []
+
+    def add(self, collection, tests, collected):
+        for name, (bases, off) in collection.classes.items():
+            if off or not collected:
+                self.edges[name].extend(bases)
+            else:
+                self.pending.extend(bases)
+        for name, variants in tests.items():
+            owner = name.rpartition(".")[0]
+            if owner in collection.classes:
+                _, off = collection.classes[owner]
+                if off:
+                    self.hidden.append((owner, variants, off))
+
+    def finish(self):
+        used = set()
+        while self.pending:
+            name = self.pending.pop()
+            if name not in used:
+                used.add(name)
+                self.pending.extend(self.edges.get(name, ()))
+        for name, variants, off in self.hidden:
+            if name not in used:
+                for test in variants:
+                    test.off = off
 
 
 class _Collection:
@@ -532,20 +589,13 @@ class _Collection:
     the loss of a whole file needs to know what the runner takes.
     """
 
-    def __init__(self, tree, tick):
-        self.tick = tick
+    def __init__(self, tree, tick, renames):
+        self.tick, self.renames = tick, renames
         self.off, self.replaced, self.nested = {}, {}, {}
-        self.bound, self.dynamic = set(), set()
-        self.plain = {"object"}
-        self.bases, self.mixins = {}, {}
+        self.bound, self.exports, self.renamed = set(), set(), {}
+        self.plain = {"object": (None, None)}
+        self.classes, self.unknown = {}, False
         self.scope(tree)
-        # A class with an ordinary name can still supply tests to a collected
-        # subclass. Walk the local bases once, even in a diamond.
-        pending = [name for name in self.bases if name not in self.mixins]
-        while pending:
-            name = pending.pop()
-            self.mixins.pop(name, None)
-            pending.extend(self.bases.pop(name, ()))
 
     def locals(self, node, name, prefix):
         pending = list(node.body)
@@ -563,22 +613,80 @@ class _Collection:
                 self.bound.add((name, sub.id))
             pending.extend(ast.iter_child_nodes(sub))
 
-    def scope(self, scope, prefix="", parent=None, inherited_dynamic=False):
-        definitions, flags, constructors = {}, {}, {}
+    def suite(self, node, name, off, flags, constructors):
+        # Unknown bases may be TestCases. Only propagate pytest restrictions through known bases.
+        bases = [_name(b) for b in node.bases if isinstance(b, (ast.Name, ast.Attribute))]
+        known = all(isinstance(b, ast.Name) and b.id in self.plain for b in node.bases)
+        flag = flags.get("")
+        if known:
+            inherited = [self.plain[b] for b in bases]
+            if "" not in flags:
+                flag = next((f for f, _ in inherited if f), None)
+            if constructors:
+                method, definition = next(iter(constructors.items()))
+                constructor = _Off(definition.lineno, "class defines " + method, type(definition).__name__ + method)
+            else:
+                constructor = next((c for _, c in inherited if c), None)
+            self.plain[name] = flag, constructor
+            off = off or constructor
+        off = off or flag
+        if not off and known and not node.name.startswith("Test"):
+            off = _Off(node.lineno, "class name is not collected", name, name)
+        if off and not off.group:
+            off = _Off(off.line, off.reason, off.evidence, name)
+        self.classes[name] = bases, off
+        if not known and not off:
+            self.unknown = True
+        return off
+
+    def scope(self, scope, prefix="", parent=None, after=()):
+        definitions, flags, constructors, empty = {}, {}, {}, {}
+        attributes = defaultdict(list)
+        exports = set()
+
+        def bind(name, node, replacement, flag, constant):
+            # Replay writes to a class after its body, in the same namespace.
+            owner, dot, rest = name.partition(".")
+            if dot and owner in definitions and isinstance(definitions[owner][0], ast.ClassDef):
+                attributes[owner].append((rest, node, replacement, flag, constant))
+                return
+            if name == "__test__" or name.endswith(".__test__"):
+                target = name.rpartition(".")[0]
+                if isinstance(node, ast.Delete):
+                    flags.pop(target, None)
+                else:
+                    flags[target] = flag
+            if name in ("__init__", "__new__"):
+                if isinstance(node, ast.Delete):
+                    constructors.pop(name, None)
+                else:
+                    constructors[name] = node
+            if not dot and name.startswith(("test", "Test")):
+                if constant:
+                    exports.discard(name)
+                else:
+                    exports.add(name)
+            if name in definitions and replacement:
+                self.replaced[prefix + name] = replacement
+
         for node, optional, dead in _statements(scope.body):
             if isinstance(node, _DEF + (ast.ClassDef,)):
                 self.tick()
                 name = prefix + node.name
+                if node.lineno in self.renames:
+                    self.renamed[prefix + self.renames[node.lineno]] = name
                 if isinstance(node, _DEF):
                     self.locals(node, name, prefix)
                 else:
                     self.bound.add(name)
                 if dead and node.name in definitions:
                     continue
+                decorator = _decorators(node, empty)
+                empty.pop(node.name, None)
                 if not dead and not optional:
                     flags.pop(node.name, None)
                     if node.name in definitions:
-                        previous, unreachable = definitions[node.name]
+                        previous, unreachable, _ = definitions[node.name]
                         if not unreachable and isinstance(node, ast.ClassDef):
                             self.replaced[name] = _Off(node.lineno, "replaced by a class", node.name)
                             continue
@@ -588,68 +696,64 @@ class _Collection:
                     self.replaced.pop(name, None)
                     if node.name in ("__init__", "__new__"):
                         constructors[node.name] = node
-                definitions[node.name] = node, dead
+                definitions[node.name] = node, dead, decorator
                 continue
             if dead:
                 continue
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for alias in node.names:
                     name = alias.asname or alias.name.split(".")[0]
+                    empty.pop(name, None)
                     if not optional and name in definitions:
                         source = getattr(node, "module", "") or ""
                         self.replaced[prefix + name] = _Off(node.lineno, "replaced by import",
                                                            source + "." + alias.name)
                 continue
+            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+                empty.pop(node.target.id, None)
             for targets, value in _bindings(node):
                 names = [name for target in targets for name in _targets(target)]
                 self.bound.update(prefix + name for name in names)
+                for name in names:
+                    empty.pop(name, None)
                 if optional:
                     continue
+                if (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(value, (ast.List, ast.Tuple))
+                        and not value.elts):
+                    empty.update((target.id, value) for target in targets if isinstance(target, ast.Name))
                 used = {n.id for n in ast.walk(value) if isinstance(n, ast.Name)} if value else set()
+                if value and any("." in n for n in names):
+                    used.update(n.value.id + "." + n.attr for n in ast.walk(value)
+                                if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name))
                 evidence = type(node).__name__ + (_digest(ast.dump(value)) if value else "")
-                disabled = isinstance(value, ast.Constant) and value.value is False
+                reason = "name deleted" if value is None else "name rebound"
+                replacement = _Off(node.lineno, reason, evidence)
+                disabled = any(n.rsplit(".", 1)[-1] == "__test__" for n in names) and _truth(value) is False
+                constant = value is None or _constant(value)
                 for name in names:
-                    if name == "__test__" or name.endswith(".__test__"):
-                        owner = name.rpartition(".")[0]
-                        if disabled:
-                            flags[owner] = _Off(node.lineno, name + " = False", prefix + evidence)
-                        else:
-                            flags.pop(owner, None)
-                    if name in ("__init__", "__new__"):
-                        if value is None:
-                            constructors.pop(name, None)
-                        else:
-                            constructors[name] = node
-                    if name in definitions and name not in used:
-                        reason = "name deleted" if value is None else "name rebound"
-                        self.replaced[prefix + name] = _Off(node.lineno, reason, evidence)
+                    flag = None
+                    if disabled and (name == "__test__" or name.endswith(".__test__")):
+                        group = "<module>" if not prefix and name == "__test__" else ""
+                        flag = _Off(node.lineno, name + " = False", prefix + evidence, group)
+                    bind(name, node, None if name in used else replacement, flag, constant)
+        for write in after:
+            bind(*write)
 
-        if prefix and constructors and prefix[:-1] in self.plain and not parent:
-            method, node = next(iter(constructors.items()))
-            parent = _Off(node.lineno, "class defines " + method, type(node).__name__ + method)
-        if prefix and not parent and "" not in flags:
-            self.bases[prefix[:-1]] = [b.id for b in scope.bases if isinstance(b, ast.Name)]
-        for short, (node, dead) in definitions.items():
+        if prefix:
+            parent = self.suite(scope, prefix[:-1], parent, flags, constructors)
+        else:
+            parent = flags.get("")
+        if not parent:
+            self.exports.update(prefix + n for n in exports - definitions.keys() if not flags.get(n))
+        for short, (node, dead, decorator) in definitions.items():
             name = prefix + short
-            decorator, dynamic = _decorators(node)
-            off = parent or flags.get("") or dead or self.replaced.get(name) or flags.get(short) or decorator
+            off = dead or self.replaced.get(name) or flags.get(short) or decorator
             if isinstance(node, ast.ClassDef):
-                # An imported or otherwise unknown base may be a unittest.TestCase.
-                if all(isinstance(b, ast.Name) and b.id in self.plain for b in node.bases):
-                    self.plain.add(name)
-                    if not short.startswith("Test") and not off:
-                        self.mixins[name] = _Off(node.lineno, "class name is not collected", name, name)
-                self.scope(node, name + ".", off, dynamic or inherited_dynamic)
-            else:
-                if off:
-                    if prefix and (parent or flags.get("")) and not off.group:
-                        off = _Off(off.line, off.reason, off.evidence, prefix[:-1])
-                    self.off[name] = off
-                if dynamic or inherited_dynamic:
-                    self.dynamic.add(name)
-        for owner, off in flags.items():
-            if "." in owner:
-                self.off.setdefault(prefix + owner, off)
+                self.scope(node, name + ".", parent or off, attributes[short])
+            elif not prefix and parent:
+                self.off[name] = parent
+            elif off:
+                self.off[name] = off
 
 
 def _functions(body, prefix="", has_base=False):
@@ -717,12 +821,12 @@ _PARSE_LOCK = threading.Lock()
 _MOST = 1 << 20  # characters: a syntax tree takes some 350 times its text, and nothing can stop the parser half way
 
 
-def _tests(text, tick, previous=()):
+def _tests(text, tick, previous=(), renames=()):
     # On older Python filters are process-wide. Limit ours to this parser's filename.
     with _PARSE_LOCK, warnings.catch_warnings():
         warnings.filterwarnings("ignore", module=r"^<foreman-test>$")
         tree = ast.parse(text.lstrip("\ufeff"), filename="<foreman-test>")
-    collection = _Collection(tree, tick)
+    collection = _Collection(tree, tick, renames)
     functions = _functions(tree.body)
     bare = defaultdict(list)
     for name in functions:
@@ -752,8 +856,7 @@ def _tests(text, tick, previous=()):
             tick()
             body = _Body(name, node, has_base, resolve)
             if node.name.startswith("test"):
-                body.test.off = collection.off.get(name) or collection.mixins.get(name.rpartition(".")[0])
-                body.test.dynamic = name in collection.dynamic
+                body.test.off = collection.off.get(name)
                 tests[name].append(body.test)
             if name in collection.replaced:
                 continue  # still defined, but callers can no longer reach its checks
@@ -783,7 +886,7 @@ def _tests(text, tick, previous=()):
         for test in variants:
             test.errors.sort(key=lambda e: e[2][0])
             test.body = hashes[name]
-    return tests, calls, collection.nested
+    return tests, calls, collection
 
 
 def _limits(name, values, expected):
@@ -927,14 +1030,30 @@ def _moves(missing, added, pairs):
                 pairs.append((path, left.pop(name)[0][1], new))
         missing = [item for group in left.values() for item in group]
         added = [item for group in right.values() for item in group]
-    return missing, set(right)
+    return missing, {name for name, group in right.items() if any(not tests[0].off for _, tests in group)}
 
 
-def compare(files, deadline=None, renamed=()):
+def _python_lines(text, lines):
+    """``lines`` by git's numbers, by Python's: a lone carriage return ends a line for Python and not for git."""
+    if not lines or "\r" not in text:
+        return lines
+    out, row = {}, 1
+    for number, part in enumerate(re.finditer(r"[^\r\n]*(?:\r\n?|\n|$)", text), 1):
+        if row in lines:
+            out[number] = lines[row]
+        row += part.group().endswith("\n")
+    return out
+
+
+def compare(files, deadline=None, renamed=(), collected=None):
     """(Changes, notices) for (new path, old text, new text) triples. Use "" for additions, None for unreadable."""
     changes, notes, pairs = [], [], []
     missing, added, notices = [], [], defaultdict(list)
     emptied, nested, switched = {}, {}, defaultdict(list)
+    before_bases, after_bases = _Bases(), _Bases()
+    lines, reported, exports = defaultdict(dict), {}, set()
+    for path, line, old in renamed:
+        lines[path][line] = old
     checking_time = False
 
     def tick():
@@ -952,18 +1071,25 @@ def compare(files, deadline=None, renamed=()):
             notes.append(Notice(path, "test-not-compared", "too large to compare (over 1 MB)"))
             continue
         try:
-            old, calls, inside = _tests(before, tick)
-            new, _, inner = _tests(after, tick, calls)
+            old, calls, prior = _tests(before, tick)
+            new, _, current = _tests(after, tick, calls, _python_lines(after, lines[path]))
         except Exception as e:  # parser and AST traversal failures are notices, never a failed scan
             if checking_time:
                 raise
             notes.append(Notice(path, "test-not-compared", "could not parse the Python tests (%s)" % type(e).__name__))
             continue
-        if not any(t[0].off is None for t in new.values()):
-            lines = re.split(r"\r\n?|\n", after)
-            emptied[path] = next((i for i, line in enumerate(lines, 1) if line.strip()), 1)
-        for name in inner.keys() - inside.keys():
-            nested[path, name] = inner[name]
+        runs = collected is None or collected(path)
+        before_bases.add(prior, old, runs)
+        after_bases.add(current, new, runs)
+        if runs and not current.unknown and not current.exports:
+            source = re.split(r"\r\n?|\n", after)
+            line = next((i for i, line in enumerate(source, 1) if line.strip()), 1)
+            emptied[path] = line, new
+        exports.update((path, name) for name in current.exports)
+        for name in current.nested.keys() - prior.nested.keys():
+            nested[path, name] = current.nested[name]
+        for name, target in current.renamed.items():
+            reported[path, name] = target
         for name, test in old.items():
             if name in new:
                 pairs.append((path, test, new[name]))
@@ -973,8 +1099,16 @@ def compare(files, deadline=None, renamed=()):
             if name not in old:
                 added.append((path, test))
 
-    def reported(path, name):
-        return any((path, part) in renamed for part in name.split("."))
+    before_bases.finish()
+    after_bases.finish()
+    emptied = {path: line for path, (line, tests) in emptied.items() if not any(not t[0].off for t in tests.values())}
+
+    def covered(path, name, new=None):
+        owner, dot, short = name.rpartition(".")
+        target = reported.get((path, name))
+        if not target and (path, owner) in reported:
+            target = reported[path, owner] + dot + short
+        return target and (new is None or target == new != name)
 
     # Only unmatched losses count against a file. When a move is ambiguous
     # we still tell the reader, but cannot say which file lost the test.
@@ -984,9 +1118,10 @@ def compare(files, deadline=None, renamed=()):
         tick()
         test = variants[0]
         short = test.name.rpartition(".")[2]
-        if reported(path, test.name):
+        if covered(path, test.name):
             continue
-        if not test.off and (path, short) in nested:
+        built = (path, test.name) in exports  # `test_a = make_test(1)` runs, `test_a = print` does not: only a note
+        if not built and not test.off and (path, short) in nested:
             off = nested[path, short]
             switched[path, test.name].append((test, test.name, off))
             continue
@@ -1003,10 +1138,9 @@ def compare(files, deadline=None, renamed=()):
         if path in failed:
             continue
         old, new = left[0], right[0]
-        if not old.off and new.off:
+        if not old.off and new.off and not covered(path, old.name, new.name):
             tick()
-            if not reported(path, old.name) and not (old.dynamic and new.off.reason == "empty parametrization"):
-                switched[path, new.off.group or new.name].append((old, new.name, new.off))
+            switched[path, new.off.group or new.name].append((old, new.name, new.off))
             continue
         # Pair branches in source order. When a test splits, compare every arm with its predecessor.
         for i in range(max(len(left), len(right))):
@@ -1028,6 +1162,9 @@ def compare(files, deadline=None, renamed=()):
         off = losses[0][2]
         evidence = [(old.name, old.body, new, why.reason, why.evidence) for old, new, why in losses]
         label = losses[0][1] if len(losses) == 1 else name
+        if label == "<module>":
+            owners = {new.rpartition(".")[0] for _, new, _ in losses}
+            label = (owners.pop() if len(owners) == 1 else "") or "module"
         detail = "%s: no longer collected (%s)" % (label, off.reason)
         changes.append(Change(path, off.line, "skipped", detail, _digest(repr(evidence))))
     for (path, rule), names in notices.items():

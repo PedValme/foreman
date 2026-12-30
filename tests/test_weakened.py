@@ -363,9 +363,21 @@ class Collection(unittest.TestCase):
         self.loss(self.suite, self.suite + "    test_a.__test__ = False\n")
         self.loss(self.suite, self.suite + "TestA.test_a.__test__ = False\n")
         old = self.function + self.suite
-        changes, notes = weakened.compare([("p", old, old + "__test__ = False\n")])
-        self.assertFalse(notes)
-        self.assertEqual(len({c.content for c in changes}), 2)
+
+        def disabled(source):
+            return self.loss(source, source + "__test__ = False\n").content
+
+        self.assertNotEqual(disabled(old), disabled(self.suite))
+        self.assertEqual(disabled(old), disabled("\n" + old))
+
+    def test_known_false_flags(self):
+        for target in ("__test__", "test_a.__test__"):
+            for value in ("0", "None", "not True", "[]"):
+                off = self.function + "%s = %s\n" % (target, value)
+                self.loss(self.function, off)
+                self.clean(off, self.function)
+            for value in ("1", "not False", "enabled"):
+                self.clean(self.function, self.function + "%s = %s\n" % (target, value))
 
     def test_last_binding_and_evidence(self):
         seen = set()
@@ -404,8 +416,69 @@ class Collection(unittest.TestCase):
         old = "class Prices(unittest.TestCase):\n" + self.methods
         self.loss(old, old + "del Prices\n")
 
+    def test_only_a_collected_subclass_keeps_the_base_tests(self):
+        for base, tail in (("class Base:\n    __test__ = False\n", "class TestA(Base): __test__ = True\n"),
+                           ("class Base(TestCase):\n", "class TestA(Base): pass\ndel Base\n")):
+            moved = base + self.methods + tail
+            self.clean(self.suite, moved)
+            self.loss(self.suite, moved + "TestA.__test__ = False\n")
+            self.loss(self.suite, moved.replace("assert ready", "pass"), "empty")
+
+    def test_inherited_collection_attributes(self):
+        tail = "class Mid(Base): pass\nclass TestA(Mid):\n" + self.methods
+        old = "class Base: pass\n" + tail
+        for attr in ("__test__ = 0", "def __init__(self): pass", "def __new__(cls): pass"):
+            off = "class Base:\n    " + attr + "\n" + tail
+            self.loss(old, off)
+            self.clean(off, old)
+            self.clean(old, off.replace("TestA(Mid)", "TestA(Mid, External)"))
+        for flag in ("class Base: __test__ = False\n", "class Base: pass\nBase.__test__ = False\n"):
+            self.clean(old, flag + tail + "    __test__ = True\n")
+            self.clean(old, flag + tail + "TestA.__test__ = True\n")
+            self.loss(old, flag + tail)
+
+    def test_inherited_suite_in_another_changed_file(self):
+        suite = "class Suite:\n" + self.methods
+        for base in ("Suite", "suite.Suite"):
+            child = "class TestA(%s): pass\n" % base
+            files = [("tests/test_a.py", self.suite, child), ("tests/suite.py", "", suite)]
+            self.assertEqual(weakened.compare(files), ([], []))
+            self.assertEqual(weakened.compare(reversed(files)), ([], []))
+            files[0] = ("tests/test_a.py", self.suite, child + "TestA.__test__ = False\n")
+            found, notes = weakened.compare(files)
+            self.assertEqual([f.kind for f in found], ["skipped"])
+            self.assertFalse(notes)
+
+    def test_factory_and_possible_tests_left_in_a_file(self):
+        factory = "def make_test(x):\n    def test_a(): assert x\n    return test_a\n"
+        for old, new in ((self.function, factory + "test_a = make_test(1)\n"), (self.function, "test_a = print\n"),
+                         ("class TestA:\n    " + self.function, factory + "class TestA:\n    test_a = make_test(1)\n")):
+            found, notes = weakened.compare([("p", old, new)])
+            self.assertFalse(found, new)  # it may run: the person is told, nothing is refused
+            self.assertEqual([n.rule for n in notes], ["test-gone"], new)
+        self.loss(self.function, factory + "test_a = None\n")
+        for other in ("class Derived(External): pass", "TestA = Machine.TestCase", "test_b = make_test(1)"):
+            found, notes = weakened.compare([("p", self.function, other)])
+            self.assertFalse(found, other)
+            self.assertEqual([n.rule for n in notes], ["test-gone"])
+        for other in ("class TestA: pass", "test_b = None", "TestA = 0", "test_b = make()\ndel test_b"):
+            self.loss(self.function, other, "gone")
+        files = [("p", self.function, "test_a = other.test_a\n"), ("q", "", "def test_a(): pass\n")]
+        found, notes = weakened.compare(files)
+        self.assertEqual([c.kind for c in found], ["empty"])
+        self.assertFalse(notes)
+
+    def test_ambiguous_moves_all_out_of_collection(self):
+        old = self.suite + self.suite.replace("TestA", "TestB")
+        new = old.replace("class Test", "class ")
+        self.loss(old, new, "gone")
+        found, notes = weakened.compare([("p", old, new.replace("class A", "class TestC"))])
+        self.assertFalse(found)
+        self.assertEqual([n.rule for n in notes], ["test-gone"])
+
     def test_unreachable_and_nested(self):
-        for header in ("if False:", "if 0:", "if TYPE_CHECKING:", "if typing.TYPE_CHECKING:", "while False:"):
+        for header in ("if False:", "if 0:", "if TYPE_CHECKING:", "if typing.TYPE_CHECKING:", "while False:",
+                       "if __name__ == '__main__':", "if 1 == 2:", "if 2 < 1:", "for _ in []:"):
             for src in (self.function, self.suite):
                 after = header + "\n" + textwrap.indent(src, "    ")
                 self.assertEqual(self.loss(src, after).line, 1)
@@ -415,6 +488,9 @@ class Collection(unittest.TestCase):
         self.loss(self.function, "class Helper:\n    " + self.function)
         self.clean(self.function, "class TestX:\n    " + self.function)
         self.clean(self.function, "if active:\n    " + self.function)
+        for header in ("if __name__ != '__main__':", "if 1 == 1:", "if x == 1:", "for _ in [1]:"):
+            self.clean(self.function, header + "\n    " + self.function)
+        self.clean(self.function, "for _ in []: pass\nelse:\n    " + self.function)
 
     def test_parametrize(self):
         for src in (self.function, self.suite):
@@ -426,7 +502,26 @@ class Collection(unittest.TestCase):
                     self.clean(decorated(empty), decorated(empty))
                 for dynamic in ("CASES", "choices()"):
                     self.clean(decorated(cases), decorated(dynamic))
-                    self.clean(decorated(dynamic), decorated("[]"))
+                    self.loss(decorated(dynamic), decorated("[]"))
+                    self.clean(decorated("[]"), decorated(dynamic))
+
+    def test_cases_by_name_and_body(self):
+        test = "@parametrize('x', CASES)\ndef test_a(x): assert x == 1\n"
+        for body in ("pass", "assert x > 0"):
+            self.loss(test, test.replace("CASES", "[]").replace("assert x == 1", body))
+        for prefix, indent in (("", ""), ("class TestA:\n", "    ")):
+            def source(bindings):
+                return prefix + textwrap.indent(bindings + "\n" + test, indent)
+            old = source("CASES = [1, 2]")
+            for empty in ("CASES = []", "CASES = [1]\nCASES = ()"):
+                self.loss(old, source(empty))
+                self.clean(source(empty), old)
+            for other in ("CASES = []\nCASES = [1]", "CASES = []\nCASES = load()", "CASES = []\nCASES += [1]",
+                          "CASES = []\nif active: CASES = [1]", "CASES = list()",
+                          "CASES = range(0)", "CASES = [1][:0]", "CASES = []\nfrom elsewhere import CASES"):
+                self.clean(old, source(other))
+        self.clean(test, "class Other: CASES = []\n" + test)
+        self.clean(test, "CASES = [1]\n" + test + "CASES = []\n")
 
     def test_non_tests_and_renames(self):
         for extra in ("class TestBase:\n    __test__ = False\n" + self.methods,
@@ -459,6 +554,14 @@ class Collection(unittest.TestCase):
             self.clean(old, test + unrelated)
             self.clean(method, method.replace("    def same(self): assert ok\n", "") + unrelated)
         self.clean(old, case("def other(): same = 1\nsame(f())"))
+
+    def test_method_replaced_after_the_class(self):
+        for stmt in ("TestA.test_a = None", "del TestA.test_a"):
+            self.assertEqual(self.loss(self.suite, self.suite + stmt + "\n").line, 4)
+            self.clean(self.suite, self.suite + "if active: " + stmt + "\n")
+        method = "class TestA:\n    def same(self): assert ok\n    def test_a(self): self.same()\n"
+        self.loss(method, method + "TestA.same = print\n", "empty")
+        self.clean(method, method + "TestA.same = wrap(TestA.same)\n")
 
 
 class Pairing(unittest.TestCase):
