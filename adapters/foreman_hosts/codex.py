@@ -485,7 +485,7 @@ def _asked(h: core.Host, args: str, cwd: str, session: str) -> str:
         question = said["question"]
         options = [(o["value"], o["label"]) for o in question["options"]]
         options.sort(key=lambda o: o[0] != "cancel")  # the dialog starts on the first: never on the one that merges
-        value = codex_dialog.ask(session, question["question"], options)
+        value = codex_dialog.ask(session, typed_words(question["question"]), options)
         if value is None:
             return NOT_CONFIRMED
         answer = {"id": question["id"], "value": value}
