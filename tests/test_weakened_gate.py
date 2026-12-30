@@ -124,6 +124,50 @@ class Gate(GitRepoCase):
         diff = self.git("diff", "main", "HEAD")
         self.assertEqual(detector.findings_from_diff(diff, blob_text=self.repo.blob), report.blockers)
 
+    def test_remote_rename_and_empty_addition_without_hunks(self):
+        self.write("tests/test_other.py", BASE.replace("price", "other"))
+        self.commit("other")
+        self.git("mv", PATH, "tests/test_price.py")
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_other.py", LOOSE.replace("price", "other"))
+        self.commit("weaken")
+        notes = []
+        diff = self.git("diff", "-M", "HEAD^", "HEAD")
+        found = detector.findings_from_diff(diff, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([f.file for f in found], ["tests/test_other.py"])
+        self.assertFalse(notes)
+        binary = diff.replace("rename to tests/test_price.py", "rename to tests/test_price.py\n"
+                              "Binary files a/tests/test_cost.py and b/tests/test_price.py differ")
+        detector.findings_from_diff(binary, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([(n.rule, n.file) for n in notes], [("test-not-compared", "tests/test_price.py")])
+
+    def test_the_notes_are_for_the_person_not_in_the_agents_refusals(self):
+        self.write("tests/test_more.py", BASE + "    assert other\n\ndef test_gone(): assert ok\n")
+        self.write("tests/test_broken.py", BASE)
+        self.commit("extra tests")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("branch", "-f", "main", "HEAD")
+        self.write("tests/test_more.py", BASE)
+        self.write("tests/test_broken.py", "def test_price(:\n")
+        self.git("add", "tests")
+        self.assertIsNone(self.terminal("git commit -m edit"))
+        self.write(PATH, LOOSE)
+        self.git("add", PATH)
+        commit = self.terminal("git commit -m edit")
+        self.commit("edit")
+        for result in (commit, self.terminal("git push -u origin feature")):
+            self.assertEqual(result["action"], "block")
+            for words in ("Python tests:", "SyntaxError", "fewer checks", "tests gone"):
+                self.assertNotIn(words, result["message"])
+        told = commands.format_verdict(commands.verdict(self.root, record=False))
+        self.assertIn("Python tests: 3 note", told)
+
+    def test_deadline_is_checked_inside_a_file(self):
+        old = "".join("def test_%d(): assert ok\n" % i for i in range(20))
+        with mock.patch.object(detector, "_check_deadline", side_effect=[None] * 5 + [detector.GitTimeout]):
+            with self.assertRaises(detector.GitTimeout):
+                detector._python_checks([PATH], [], [], [], lambda *_: old, lambda _: old, set(), 1, [])
+
     def test_not_compared_is_a_note_even_without_the_blob(self):
         self.write(PATH, LOOSE)
         notes, errors = [], []

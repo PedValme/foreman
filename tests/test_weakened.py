@@ -1,6 +1,10 @@
 """Checks can disappear without a single skip marker."""
+import io
 import textwrap
+import time
 import unittest
+import warnings
+from contextlib import redirect_stderr
 from unittest import mock
 
 import tests_support  # noqa: F401
@@ -55,6 +59,18 @@ class Comparisons(unittest.TestCase):
         self.clean(EXACT, "if disabled: return\nassert valid")
         self.clean(EXACT, "if 0: pass\nelse: assert valid")
         self.loss(EXACT, "def never_called():\n    assert price", "empty")
+
+    def test_dead_loops_returns_and_finally(self):
+        for dead, live in (("if True: return\nassert ok", "if flag: return\nassert ok"),
+                           ("while False: assert ok", "while active: assert ok"),
+                           ("for x in []: assert ok", "for x in [1]: assert ok"),
+                           ("for x in (): assert ok", "for x in items: assert ok"),
+                           ("try: assert ok\nfinally: return", "try: assert ok\nfinally: close()")):
+            self.loss(EXACT, dead, "empty")
+            self.clean(EXACT, live)
+        self.clean(EXACT, "while False: pass\nelse: assert ok")
+        self.clean(EXACT, "try: work()\nfinally: assert ok; return")
+        self.clean(EXACT, "try: assert ok\nfinally:\n    if flag: return")
 
     def test_swallowed_checks(self):
         for error in ("AssertionError", "Exception", "BaseException", "(IOError, AssertionError)", ""):
@@ -146,6 +162,30 @@ class Comparisons(unittest.TestCase):
         self.loss("assert price == 1", "assert price", "loose")
         self.loss("assert price == [x]", "assert price", "loose")
 
+    def test_an_alternative_is_not_an_exact_check(self):
+        for expr in ("price == 100 or price > 0", "price == 100 or price", "price == 100 or price == 101",
+                     "(price == 100 and ok) or other", "ok and (price == 100 or other)",
+                     "price == approx(100) or other", "math.isclose(price, 100) or other"):
+            for template in ("assert %s", "self.assertTrue(%s)"):
+                self.loss(EXACT, template % expr, "loose")
+                self.clean(template % expr, "assert price")
+        self.clean(EXACT, "assert (a or b) and price == 100")
+        self.clean(EXACT, "assert price == 100 or other\nassert price == 100")
+
+    def test_evidence_is_bounded_and_deduplicated(self):
+        for join in (" and ", "\nassert "):
+            old = "assert " + join.join("price == %d" % i for i in range(3000))
+            start = time.monotonic()
+            change = self.loss(old, old.replace("==", ">"), "loose")
+            self.assertLess(time.monotonic() - start, 15)
+            self.assertLess(len(change.content), 512)
+            self.clean(old.replace("==", ">"), old)
+        single = self.loss(EXACT, "assert price", "loose")
+        repeated = self.loss((EXACT + "\n") * 3, "assert price\n" * 4, "loose")
+        self.assertEqual(single.content, repeated.content)
+        self.assertNotEqual(single.content, self.loss(EXACT + "\nassert price == 2", "assert price", "loose").content)
+        self.assertNotEqual(single.content, self.loss(EXACT, "assert price\nassert price > 0", "loose").content)
+
     def test_tolerances_in_both_directions(self):
         for template, small, large in (
                 ("assert price == pytest.approx(100, rel=%s)", "1e-9", "10"),
@@ -189,6 +229,48 @@ class Comparisons(unittest.TestCase):
         self.clean(a + "\n" + b, b + "\n" + a)
         self.clean(a, b + "\n" + a)
 
+    def test_effective_numeric_tolerances(self):
+        for template, narrow, wide in (
+                ("assert x == approx(100%s)", ", abs=1e-9", ""),
+                ("assert x == approx(100%s)", ", abs=1e-3", ", rel=1e-2"),
+                ("assert x == approx(1e9%s)", ", abs=1e-3", ""),
+                ("assert x == approx(-10**3%s)", ", rel=1/2, abs=1", ", abs=501"),
+                ("assert x == approx(0%s)", ", rel=1", ", abs=2e-12"),
+                ("assert x == approx(1%s)", ", abs=10**3", ", abs=float('inf')"),
+                ("assert math.isclose(x, 100%s)", ", abs_tol=1e-3", ", rel_tol=1e-2"),
+                ("assert math.isclose(100, x%s)", ", abs_tol=1e-3", ", rel_tol=1e-2"),
+                ("assert np.isclose(x, 100%s)", ", rtol=0, atol=1.1", ", rtol=.01, atol=.2"),
+                ("assert np.allclose(x, 100%s)", ", rtol=0, atol=1.1", ", rtol=.01, atol=.2"),
+                ("np.testing.assert_allclose(x, 100%s)", ", rtol=0, atol=1.1", ", rtol=.01, atol=.2")):
+            self.loss(template % narrow, template % wide, "tolerance")
+            self.clean(template % wide, template % narrow)
+        self.clean("assert x == 0.3", "assert x == approx(0.3, abs=1e-9)")
+        self.clean("assert x == approx(100, abs=1, rel=.001)", "assert x == approx(100, abs=1, rel=.002)")
+        self.clean("assert math.isclose(x, 0)", "assert math.isclose(x, 0, rel_tol=.1)")
+        self.loss("assert math.isclose(x, 1)", "assert math.isclose(x, 1, rel_tol=1)", "tolerance")
+        self.clean("assert math.isclose(x, 10, abs_tol=5)", "assert math.isclose(x, 10, abs_tol=5, rel_tol=.1)")
+        self.loss("assert math.isclose(x, 10, abs_tol=1)", "assert math.isclose(x, 10, rel_tol=.1)", "tolerance")
+
+    def test_unknown_tolerances_and_tradeoffs(self):
+        for template in ("assert x == approx(y, rel=%s, abs=%s)", "assert math.isclose(x, y, rel_tol=%s, abs_tol=%s)",
+                         "assert np.allclose(x, y, rtol=%s, atol=%s)"):
+            old = template % (1, 2)
+            self.clean(old, template % (2, 1))
+            self.loss(old, template % (2, 2), "tolerance")
+            for unknown in ("setting", "10**1000000000", "1/0"):
+                self.clean(old, template % (unknown, 3))
+                self.clean(template % (unknown, 1), old)
+        self.clean("assert x == approx(y)", "assert x == approx(y, abs=.01)")
+
+    def test_a_tolerance_is_still_a_comparison(self):
+        for old in ("assert x == approx(.3, abs=1e-9)", "self.assertAlmostEqual(x, .3)", "assert np.allclose(x, y)"):
+            for new in ("assert x is not None", "assert x > 0", "self.assertTrue(x)"):
+                self.loss(old, new, "loose")
+                self.clean(new, old)
+                self.clean(old, new + "\nassert x == .3")
+                self.clean(old, new + "\nassert math.isclose(x, .3)")
+            self.clean(old, "assert y > 0")
+
     def test_wider_expected_errors(self):
         for before, after in (("MyError", "Exception"), ("Exception", "BaseException"), ("KeyError", "LookupError"),
                               ("FileNotFoundError", "OSError"), ("ValueError", "(ValueError, TypeError)"),
@@ -210,6 +292,14 @@ class Comparisons(unittest.TestCase):
         self.clean(a, b + "\n" + b)
         self.assertEqual(self.loss(a + "\n" + a, a + "\n" + b, "error").line, 3)
 
+    def test_trivial_exception_patterns(self):
+        old = "with pytest.raises(ValueError, match='bad'): f()"
+        for pattern in (".", ".+", "^", "$", "^.*$", None):
+            new = old.replace("'bad'", repr(pattern))
+            self.loss(old, new, "error")
+            self.clean(new, old)
+        self.clean(old, old.replace("bad", "^bad.*$"))
+
     def test_one_per_kind_and_no_notice_for_a_blocked_test(self):
         old = EXACT + "\nassert x == 3\nassert y\nself.assertRaises(ValueError, f)"
         new = "assert price\nassert x\nself.assertRaises(Exception, f)"
@@ -220,6 +310,104 @@ class Comparisons(unittest.TestCase):
 
 
 class Pairing(unittest.TestCase):
+    def test_definitions_in_compound_statements(self):
+        for header in ("if enabled:", "try:", "with scope():", "for item in items:", "while flag:"):
+            nested = header + "\n" + textwrap.indent(case(EXACT), "    ")
+            if header == "try:":
+                nested += "except Error: pass\n"
+            for source in (nested, "class C:\n" + textwrap.indent(nested, "    ")):
+                weak = source.replace("== 100", "> 0")
+                changes, notes = weakened.compare([("p", source, weak)])
+                self.assertEqual([c.kind for c in changes], ["loose"])
+                self.assertFalse(notes)
+                self.assertEqual(weakened.compare([("p", weak, source)]), ([], []))
+            self.assertEqual(weakened.compare([("p", nested + case("pass"), case("pass"))]), ([], []))
+
+    def test_same_name_in_both_branches(self):
+        both = "if enabled:\n    def test_cost(): assert price == 100\nelse:\n    def test_cost(): assert price == 200\n"
+        for literal in ("100", "200"):
+            weak = both.replace("== " + literal, "> 0")
+            for old in (both, case(EXACT)):
+                changes, notes = weakened.compare([("p", old, weak)])
+                self.assertEqual([c.kind for c in changes], ["loose"])
+                self.assertFalse(notes)
+            self.assertEqual(weakened.compare([("p", weak, both)]), ([], []))
+
+    def test_helper_bodies_are_part_of_an_empty_tests_evidence(self):
+        old = case("audit(r)") + "def audit(r): inner(r)\ndef inner(r): assert r\n"
+
+        def evidence(body, original=old):
+            new = old.replace("assert r", body)
+            changes, notes = weakened.compare([("p", original, new)])
+            self.assertFalse(notes)
+            self.assertEqual([c.kind for c in changes], ["empty"])
+            return changes[0].content
+
+        self.assertNotEqual(evidence("log(r)"), evidence("pass"))
+        self.assertNotEqual(evidence("pass"), evidence("pass", old.replace("assert r", "assert r == 1")))
+        self.assertEqual(evidence("pass"), evidence("pass\n\ndef unused(): log(r)"))
+        self.assertNotEqual(evidence("audit(r)"), evidence("audit(r); log(r)"))
+
+    def test_many_tests_share_a_long_chain_of_helpers(self):
+        source = "".join(case("f0()", "test_%d" % i) for i in range(100))
+        source += "".join("def f%d(): f%d()\n" % (i, i + 1) for i in range(1200))
+        source += "def f1200(): f0(); assert valid\n"
+        new = source.replace("assert valid", "pass")
+        changes, notes = weakened.compare([("p", source, new)])
+        self.assertFalse(notes)
+        self.assertEqual([c.kind for c in changes], ["empty"] * 100)
+        self.assertEqual(weakened.compare([("p", new, source)]), ([], []))
+
+    def test_helper_moves_and_inheritance(self):
+        for receiver in ("self", "cls"):
+            test = "class Test(Base):\n    def test_a(self): %s.audit(r)\n" % receiver
+            method = "    def audit(self, r): assert r\n"
+            for new in (test, "class Base:\n" + method + test, test + method,
+                        "class Test(Base):\n    def test_a(self): super().test_a()\n"):
+                self.assertEqual(weakened.compare([("p", test + method, new)]), ([], []))
+            for new in (test.replace("audit(r)", "audit(s)"), test + method.replace("assert r", "pass"),
+                        "class Base:\n" + method + test + method.replace("assert r", "pass"),
+                        "class A:\n" + method + "class B:\n" + method + test,
+                        "class Test:\n    def test_a(self): super().test_a()\n"):
+                found, _ = weakened.compare([("p", test + method, new)])
+                self.assertEqual([c.kind for c in found], ["empty"])
+        source = case("audit(r)") + "def audit(r): assert r\n"
+        self.assertEqual(weakened.compare([("p", source, case("audit(r)"))]), ([], []))
+        self.assertEqual(weakened.compare([("p", case(EXACT), case("audit(r)"))])[0][0].kind, "empty")
+
+    def test_parse_warnings_are_local_and_silent(self):
+        old = "pattern = '\\s'\n" + case(EXACT)
+        with warnings.catch_warnings(), redirect_stderr(io.StringIO()) as err:
+            for action in ("always", "error"):
+                warnings.simplefilter(action)
+                filters = warnings.filters[:]
+                changes, notes = weakened.compare([("p", old, case("pass"))])
+                self.assertEqual([c.kind for c in changes], ["empty"])
+                self.assertFalse(notes)
+                self.assertEqual(warnings.filters, filters)
+            self.assertEqual(err.getvalue(), "")
+
+    def test_comparison_failure_discards_only_that_file(self):
+        original = weakened._compare
+
+        def broken(path, old, new):
+            if new.name == "test_b":
+                raise RecursionError
+            return original(path, old, new)
+
+        with mock.patch.object(weakened, "_compare", broken):
+            changes, notes = weakened.compare([("p", case(EXACT) + case(EXACT, "test_b"),
+                                                case("pass") + case("pass", "test_b")),
+                                               ("q", case(EXACT), case("pass"))])
+        self.assertEqual([c.path for c in changes], ["q"])
+        self.assertEqual([(n.path, n.rule) for n in notes], [("p", "test-not-compared")])
+
+    def test_deadline_between_tests_escapes(self):
+        source = "".join(case(EXACT, "test_%d" % i) for i in range(10))
+        deadline = mock.Mock(side_effect=[None, None, TimeoutError])
+        with self.assertRaises(TimeoutError):
+            weakened.compare([("p", source, source)], deadline)
+
     def test_nested_async_and_last_definition(self):
         source = ("class A:\n    class B:\n        def testPrice(self): pass\n"
                   "        async def testPrice(self): assert price == 100\n")

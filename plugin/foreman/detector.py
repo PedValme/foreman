@@ -3294,7 +3294,7 @@ def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_p
             yield path, before, after
         _check_deadline(deadline)
 
-    changes, notices = weakened.compare(versions())
+    changes, notices = weakened.compare(versions(), lambda: _check_deadline(deadline))
     _check_deadline(deadline)
     if notes is not None:
         for n in notices:
@@ -3590,7 +3590,9 @@ def _file_diffs(diff: str) -> dict:
         in_hunks = in_hunks or text.startswith("@@")
         if in_hunks:
             continue
-        if cur is None and text.startswith(("+++ ", "rename to ")):
+        if cur is None and text.startswith("new file mode ") and lines[0].startswith("diff --git "):
+            cur = _same_header_path(lines[0][len("diff --git "):].rstrip("\r\n"))
+        elif cur is None and text.startswith(("+++ ", "rename to ")):
             path = unquote_path(text[4:] if text.startswith("+++ ") else text[len("rename to "):])
             if path != "/dev/null":
                 cur = path[2:] if text.startswith("+++ ") and path.startswith("b/") else path
@@ -3702,11 +3704,19 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
             rebuilt[p] = apply_file_diff(old, part) if old is not None else None
         return rebuilt[p]
 
+    # A pure rename has no blob to fetch. An empty addition has no hunk to apply.
+    def no_hunk(path):
+        part = per_file.get(path)
+        return part and not re.search(r"(?m)^(?:@@|Binary files |GIT binary patch)", part)
+
     new_files = added_from_name_status(name_status)
+    unchanged = {new for _, new in renamed if new.endswith(".py") and no_hunk(new)}
+    rebuilt.update((p, "") for p in new_files if p.endswith(".py") and no_hunk(p))
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
                    new_files=new_files, version_of=version_of, deadline=deadline,
                    text_of=new_text, unresolved=unresolved)
-    found += _python_checks(paths, deleted, renamed, new_files, lambda old, p: own_base(per_file.get(p, "")),
+    found += _python_checks([p for p in paths if p not in unchanged], deleted, renamed, new_files,
+                            lambda old, p: own_base(per_file.get(p, "")),
                             new_text, allowed_paths, deadline, notes)
     if base_is_file is None:
         # No base: its configuration is not known, but the default entry points (package.json, Makefiles, tox.ini)
