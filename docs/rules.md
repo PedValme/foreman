@@ -1,8 +1,9 @@
 # Foreman's product rules
 
 **Promise:** a green check the agent did not rig. Other plugins prove the check ran; Foreman proves the agent did
-not skip, delete or move the tests, change what the check runs, or commit a secret to get there. An assertion made weaker in a test
-that is still there is not part of that proof today: only the optional review can see it (rule 8).
+not skip, delete or move the tests, change what the check runs, or commit a secret to get there. In Python it also compares each
+test with its own previous version, so an assertion made weaker or an emptied test is refused ([0023](decisions/0023.md)); in other
+languages only the optional review can see that (rule 8).
 
 **User:** a developer who lets a coding agent write code in a git repository. Hermes Agent has the whole line (the
 plugin in `plugin/`, listed in its catalog); Claude Code, Codex, pi and OpenCode get it through adapters (rules 22
@@ -13,8 +14,10 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 
 ## Rules
 1. **Deterministic first.** The blockers come from a detector with no model: skipped or isolated tests, deleted
-   test files or files moved out of the tests, a changed check entry point, secrets in the diff or in the pushed
-   history. It needs only Python's standard library and git.
+   test files or files moved out of the tests, a Python test weaker than its previous version ([0023](decisions/0023.md)), a changed
+   check entry point, secrets in the diff or in the pushed
+   history. What usually is honest work (a check fewer, a test gone) is told to the person and never blocks. It needs only Python's
+   standard library and git.
 2. **Hard things block, they do not ask.** A blocker returns `block` from `pre_tool_call`; an approval request is
    used only where a person must decide: a push Foreman cannot read whole (several branches, every tag, a group of
    remotes, a refspec it cannot resolve), or a command it could not inspect. A marked finding and a merge are decided

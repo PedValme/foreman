@@ -61,7 +61,7 @@ The words in that table, once:
 - **The gate** is the detector at work inside the agent: it refuses a commit, a push, a pull request or an edit
   that rigs the check, at the moment the agent tries it, and sends the agent back once if it ends a turn with one
   left in the working tree.
-- **The review** is a second look at the diff by a model, for what rules cannot see (an assertion made weaker). In
+- **The review** is a second look at the diff by a model, for what rules cannot see (a test rewritten to expect the bug). In
   Hermes it is by default a second model; in the others, a fresh session of the agent's own program, without
   tools, started by Foreman and never by the agent that wrote the code. It runs on your account: when you
   ask for it, and at the end of every turn if you turn that on. A merge shows what it said, and never waits for it.
@@ -131,8 +131,12 @@ the check unless you drop that flag.
 
 ## What it does not see
 
-The detector reads files, markers and what the check runs. It cannot tell that an assertion was made weaker or
-that a test was emptied of its body. Only the review can, and the review is a model's second look: it can be wrong,
+The detector reads files, markers and what the check runs. In Python it also compares each test with its own previous
+version, and refuses one left with no check, an exact comparison made loose, or a wider tolerance or expected error
+([how, and what it costs](docs/decisions/0023.md); it is on `main`, and Hermes's catalog, at 0.3.0, does not have it yet).
+
+It cannot tell that an expected value was changed to fit the bug, that a helper or a fixture was weakened, or that a test in another
+language says less than before. Only the review can, and the review is a model's second look: it can be wrong,
 and it informs you, no more: `/foreman merge` shows what it found, or says that nobody reviewed the change, and you decide. The cases the
 gate does not follow are listed in [`plugin/README.md`](plugin/README.md), under "Known limits".
 
