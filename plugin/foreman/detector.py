@@ -391,14 +391,18 @@ _KNOWN_TOKEN_PREFIX = re.compile(r"(?i)(?:gh[pousr]_|github_pat_|sk-(?:ant-|proj
 def _model_name(value: str) -> bool:
     """A public model name: short word/version segments joined by - _ . or /.
 
-    A generated value is one long mixed run, or carries a known token
-    prefix; neither shape passes, so it still counts under `tokenizer`.
+    A generated value switches between letters and digits repeatedly in
+    one segment, or carries a known token prefix; neither shape passes,
+    so it still counts under `tokenizer`.
     """
     if not _MODEL_NAME.fullmatch(value) or _KNOWN_TOKEN_PREFIX.match(value):
         return False
-    return all(len(seg) <= 16 and not (len(seg) > 8 and any(c.isdigit() for c in seg)
-               and any(c.isalpha() for c in seg))
-               for seg in re.split(r"[-_./]", value))
+    for seg in re.split(r"[-_./]", value):
+         switches = sum(a.isdigit() != b.isdigit() for a, b in zip(seg, seg[1:]))
+        if len(seg) > 16 or switches > 2:
+            return False
+    return True
+
 
 def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None) -> bool:
     value = m.group("value")
@@ -411,7 +415,8 @@ def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None)
     clean = value.strip().rstrip(',;').strip('"\'')
     if re.fullmatch(r'(?:max|min)_tokens|token_(?:count|limit|budget)', key) and clean.isdigit():
         return False
-    if key == 'tokenizer' and _model_name(clean):
+    if key == 'tokenizer' and (
+            re.fullmatch(r'[a-z0-9]+(?:[-/][a-z0-9.]+)+', clean) or _model_name(clean)):
         return False
     # A translation is one word, "Passwort" or "contraseña": a capital after the first letter is not one.
     if (key == 'password' and path and re.search(r'(?:^|/)(?:locales?|i18n|translations?)/', path)
