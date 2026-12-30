@@ -75,6 +75,54 @@ class Gate(GitRepoCase):
         finding, = detector.scan_worktree(self.repo).blockers
         self.assertEqual((finding.rule, finding.file), ("test-weakened", "tests/price_test.py"))
 
+    def test_inheritance_in_files_outside_pytest_discovery(self):
+        method = "    def test_price(self): assert price == 100\n"
+        old = "class CostTests(TestCase):\n" + method
+        moved = "class Common:\n" + method + "class CostTests(Common, TestCase): pass\n"
+        for path in ("tests/base.py", "shop/tests/tests.py"):
+            def check(after):
+                notes = []
+                found = detector._python_checks([path], [], [], [], lambda *_: old, lambda _: after, set(), None, notes)
+                self.assertFalse(notes)
+                return [f.rule for f in found]
+            self.assertEqual(check(moved), [])
+            self.assertEqual(check(moved.replace("== 100", "> 0")), ["test-weakened"])
+            self.assertEqual(check(moved + "del CostTests\n"), ["test-skipped"])
+        files = {"tests/base.py": "class Common:\n" + method,
+                 "shop/tests/tests.py": "from tests.base import Common\nclass CostTests(Common, TestCase): pass\n"}
+        notes = []
+        self.assertFalse(detector._python_checks(files, [], [], ["tests/base.py"], lambda *_: old,
+                                                 files.get, set(), None, notes))
+        self.assertFalse(notes)
+
+    def test_support_files_compare_bodies_but_only_test_cases_can_be_switched_off(self):
+        suite = "class TestServer:\n    def test_price(self): assert price == 100\n"
+        constructor = "    def __init__(self): pass\n"
+        self.write("tests/conftest.py", BASE)
+        self.write("tests/utils.py", suite)
+        self.commit("support")
+        for path, old, new in (("tests/conftest.py", BASE, "@pytest.fixture\n" + BASE.lstrip()),
+                               ("tests/utils.py", suite, suite + constructor),
+                               ("tests/utils.py", suite, suite + "TestServer.__test__ = False\n")):
+            self.write(path, new)
+            report = detector.scan_worktree(self.repo)
+            self.assertFalse(report.findings or report.notes, path)
+            self.write(path, new.replace("== 100", "> 0"))
+            self.assertEqual([f.rule for f in detector.scan_worktree(self.repo).blockers], ["test-weakened"])
+            self.write(path, old)
+        self.write("tests/conftest.py", "def outer():\n    def test_price(): assert price == 100\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertFalse(report.findings)
+        self.assertEqual([n.rule for n in report.notes], ["test-gone"])
+        self.write("tests/conftest.py", BASE)
+        for base in ("TestCase", "external.Base"):
+            path = "tests/utils.py"
+            old = suite.replace("TestServer:", "TestServer(%s):" % base)
+            self.write(path, old)
+            self.commit("possible unittest")
+            self.write(path, old + "del TestServer\n")
+            self.assertEqual([f.rule for f in detector.scan_worktree(self.repo).blockers], ["test-skipped"])
+
     def test_rename_covers_only_its_own_method(self):
         method = "    def test_a(self): assert ok\n"
         source = "class TestX:\n" + method + "class TestY:\n" + method

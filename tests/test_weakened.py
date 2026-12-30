@@ -424,6 +424,17 @@ class Collection(unittest.TestCase):
             self.loss(self.suite, moved + "TestA.__test__ = False\n")
             self.loss(self.suite, moved.replace("assert ready", "pass"), "empty")
 
+    def test_base_inside_a_holder(self):
+        old = "class Cost(TestCase):\n" + self.methods
+        holder = "class Holder:\n    class Base(TestCase):\n" + textwrap.indent(self.methods, "    ")
+        for base in ("Holder.Base", "Holder.Middle"):
+            source = holder + ("    class Middle(Base): pass\n" if base == "Holder.Middle" else "")
+            moved = source + "class Cost(%s): pass\n" % base
+            self.clean(old, moved)
+            self.clean(moved, old)
+            self.loss(old, source)
+            self.loss(old, moved.replace("assert ready", "pass"), "empty")
+
     def test_inherited_collection_attributes(self):
         tail = "class Mid(Base): pass\nclass TestA(Mid):\n" + self.methods
         old = "class Base: pass\n" + tail
@@ -476,6 +487,29 @@ class Collection(unittest.TestCase):
         self.assertFalse(found)
         self.assertEqual([n.rule for n in notes], ["test-gone"])
 
+    def test_only_new_possible_tests_can_replace_the_last_test(self):
+        for base in ("Exception", "dict", "ValueError", "builtins.list"):
+            self.loss(self.function, "class Fake(%s): pass\n" % base, "gone")
+        for helper in ("class Fake(Session): pass\n", "test_dir = Path(__file__).parent\n",
+                       "TestConfig = config()\n", "from pkg import TestHelper\n"):
+            self.loss(helper + self.function, helper, "gone")
+            self.clean(helper, helper + self.function)
+            found, notes = weakened.compare([("p", self.function, helper)])
+            self.assertFalse(found)
+            self.assertEqual([n.rule for n in notes], ["test-gone"])
+
+    def test_imported_and_conditional_tests(self):
+        for replacement in ("from pkg.testing import TestA", "from pkg.testing import test_a",
+                            "import pkg as test_alias", "from pkg import suite as TestCases",
+                            "try: TestA = make()\nexcept ImportError: pass", "if enabled: test_a = make()",
+                            "if enabled: from pkg import TestA"):
+            found, notes = weakened.compare([("p", self.function, replacement)])
+            self.assertFalse(found, replacement)
+            self.assertEqual([n.rule for n in notes], ["test-gone"], replacement)
+        for other in ("from pkg import TestA as Helper", "if False: TestA = make()", "if enabled: test_a = None",
+                      "from pkg import test_a\ndel test_a", "if enabled: TestA = make()\nTestA = 0"):
+            self.loss(self.function, other, "gone")
+
     def test_unreachable_and_nested(self):
         for header in ("if False:", "if 0:", "if TYPE_CHECKING:", "if typing.TYPE_CHECKING:", "while False:",
                        "if __name__ == '__main__':", "if 1 == 2:", "if 2 < 1:", "for _ in []:"):
@@ -522,6 +556,33 @@ class Collection(unittest.TestCase):
                 self.clean(old, source(other))
         self.clean(test, "class Other: CASES = []\n" + test)
         self.clean(test, "CASES = [1]\n" + test + "CASES = []\n")
+
+    def test_cases_used_elsewhere_may_be_filled(self):
+        test = "@parametrize('x', CASES)\ndef test_a(x): assert x\n"
+        old = "CASES = [1]\n" + test
+        for use in ("for p in glob(): CASES.append(p)", "CASES.extend(load())", "CASES += load()",
+                    "CASES[:] = load()", "def fill(): CASES.append(1)\nfill()",
+                    "def fill():\n    global CASES\n    CASES += load()", "@fill(CASES)", "register(CASES)"):
+            filled = "CASES = []\n" + use + "\n" + test
+            self.clean(old, filled)
+            self.loss(filled, "CASES = []\n" + test)
+        other = "@pytest.mark.parametrize(argnames='x', argvalues=CASES)\ndef test_b(x): assert x\n"
+        found, notes = weakened.compare([("p", old + other, "CASES = []\nOTHER.append(1)\n" + test + other)])
+        self.assertFalse(notes)
+        self.assertEqual([c.kind for c in found], ["skipped", "skipped"])
+        self.loss(old, "CASES = []\nmark = parametrize('x', CASES)\n" + test)
+
+    def test_method_cases_use_the_module_until_shadowed(self):
+        test = "    @parametrize('x', CASES)\n    def test_a(self, x): assert x\n"
+        old = "CASES = [1]\nclass TestA:\n" + test
+        empty = old.replace("[1]", "[]")
+        self.assertEqual(self.loss(old, empty).line, 1)
+        self.clean(empty, old)
+        self.loss(old, empty + "CASES = [1]\n")
+        self.clean(old, old + "CASES = []\n")
+        for local in ("CASES = [1]", "CASES = load()", "from pkg import CASES", "if enabled: CASES = [1]"):
+            self.clean(old, empty.replace(test, "    " + local + "\n" + test))
+        self.assertEqual(self.loss(old, old.replace(test, "    CASES = []\n" + test)).line, 3)
 
     def test_non_tests_and_renames(self):
         for extra in ("class TestBase:\n    __test__ = False\n" + self.methods,

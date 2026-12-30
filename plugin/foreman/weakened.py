@@ -42,6 +42,7 @@ class _Test:
     tolerances: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     off: _Off | None = None
+    may_run: bool = True
 
 
 @dataclass
@@ -536,6 +537,57 @@ def _bindings(node):
         yield [node.value.target], node.value.value
 
 
+def _empty_cases(tree):
+    """Resolve named cases when each decorator runs, before later writes to the module."""
+    # A use anywhere, even in a function, may populate the list. AugAssign reads its target too.
+    arguments, reads = {}, set()
+    for node in ast.walk(tree):
+        if _call(node) == "parametrize":
+            arg = _arg(node, 1, "argvalues")
+            if isinstance(arg, ast.Name):
+                arguments[node] = arg
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            reads.add(node)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
+            reads.add(node.target)
+    if not arguments:
+        return {}
+
+    used = {n.id for n in reads.difference(arguments.values())}
+    module, cases = {}, {}
+
+    def visit(scope, local):
+        for node, optional, dead in _statements(scope.body):
+            if dead:
+                continue
+            if isinstance(node, _DEF + (ast.ClassDef,)):
+                for decorator in node.decorator_list:
+                    arg = arguments.get(decorator)
+                    if arg is not None and arg.id not in used:
+                        binding = local.get(arg.id, module.get(arg.id))
+                        if binding is not None:
+                            cases[arg] = binding
+                if isinstance(node, ast.ClassDef):
+                    visit(node, {})  # a nested class also falls back to the module
+                local[node.name] = None
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    local[alias.asname or alias.name.split(".")[0]] = None
+            else:
+                for targets, value in _bindings(node):
+                    for target in targets:
+                        if (not optional and isinstance(target, ast.Name)
+                                and isinstance(node, (ast.Assign, ast.AnnAssign))
+                                and isinstance(value, (ast.List, ast.Tuple)) and not value.elts):
+                            local[target.id] = value
+                        else:
+                            for name in _targets(target):
+                                local[name] = None
+
+    visit(tree, module)
+    return cases
+
+
 def _decorators(node, empty):
     for decorator in node.decorator_list:
         name = _call(decorator) or _name(decorator)
@@ -543,8 +595,8 @@ def _decorators(node, empty):
             return _Off(decorator.lineno, "fixture", _digest(ast.dump(decorator)))
         if name == "parametrize" and isinstance(decorator, ast.Call):
             cases = _arg(decorator, 1, "argvalues")
-            if isinstance(cases, ast.Name) and cases.id in empty:
-                binding = empty[cases.id]
+            if cases in empty:
+                binding = empty[cases]
                 return _Off(binding.lineno, "empty parametrization", _digest(ast.dump(decorator) + ast.dump(binding)))
             if isinstance(cases, (ast.Tuple, ast.List)) and not cases.elts:
                 return _Off(decorator.lineno, "empty parametrization", _digest(ast.dump(decorator)))
@@ -556,10 +608,10 @@ class _Bases:
     def __init__(self):
         self.edges, self.pending, self.hidden = defaultdict(list), [], []
 
-    def add(self, collection, tests, collected):
+    def add(self, collection, tests):
         for name, (bases, off) in collection.classes.items():
-            if off or not collected:
-                self.edges[name].extend(bases)
+            if off:
+                self.edges[name.rpartition(".")[2]].extend(bases)
             else:
                 self.pending.extend(bases)
         for name, variants in tests.items():
@@ -567,7 +619,7 @@ class _Bases:
             if owner in collection.classes:
                 _, off = collection.classes[owner]
                 if off:
-                    self.hidden.append((owner, variants, off))
+                    self.hidden.append((owner.rpartition(".")[2], variants, off))
 
     def finish(self):
         used = set()
@@ -582,6 +634,9 @@ class _Bases:
                     test.off = off
 
 
+_BUILTIN_BASES = {name for name, value in vars(builtins).items() if isinstance(value, type)}
+
+
 class _Collection:
     """Final bindings and collection share the same module and class namespaces.
 
@@ -593,8 +648,9 @@ class _Collection:
         self.tick, self.renames = tick, renames
         self.off, self.replaced, self.nested = {}, {}, {}
         self.bound, self.exports, self.renamed = set(), set(), {}
-        self.plain = {"object": (None, None)}
-        self.classes, self.unknown = {}, False
+        self.plain = dict.fromkeys(_BUILTIN_BASES, (None, None))
+        self.classes, self.unknown = {}, set()
+        self.empty = _empty_cases(tree)
         self.scope(tree)
 
     def locals(self, node, name, prefix):
@@ -616,7 +672,9 @@ class _Collection:
     def suite(self, node, name, off, flags, constructors):
         # Unknown bases may be TestCases. Only propagate pytest restrictions through known bases.
         bases = [_name(b) for b in node.bases if isinstance(b, (ast.Name, ast.Attribute))]
-        known = all(isinstance(b, ast.Name) and b.id in self.plain for b in node.bases)
+        known = all((isinstance(b, ast.Name) and b.id in self.plain) or
+                    (isinstance(b, ast.Attribute) and isinstance(b.value, ast.Name)
+                     and b.value.id == "builtins" and b.attr in _BUILTIN_BASES) for b in node.bases)
         flag = flags.get("")
         if known:
             inherited = [self.plain[b] for b in bases]
@@ -636,11 +694,11 @@ class _Collection:
             off = _Off(off.line, off.reason, off.evidence, name)
         self.classes[name] = bases, off
         if not known and not off:
-            self.unknown = True
+            self.unknown.add(name)
         return off
 
     def scope(self, scope, prefix="", parent=None, after=()):
-        definitions, flags, constructors, empty = {}, {}, {}, {}
+        definitions, flags, constructors = {}, {}, {}
         attributes = defaultdict(list)
         exports = set()
 
@@ -681,8 +739,7 @@ class _Collection:
                     self.bound.add(name)
                 if dead and node.name in definitions:
                     continue
-                decorator = _decorators(node, empty)
-                empty.pop(node.name, None)
+                decorator = _decorators(node, self.empty)
                 if not dead and not optional:
                     flags.pop(node.name, None)
                     if node.name in definitions:
@@ -703,24 +760,20 @@ class _Collection:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for alias in node.names:
                     name = alias.asname or alias.name.split(".")[0]
-                    empty.pop(name, None)
+                    if name.startswith(("test", "Test")):
+                        exports.add(name)
                     if not optional and name in definitions:
                         source = getattr(node, "module", "") or ""
                         self.replaced[prefix + name] = _Off(node.lineno, "replaced by import",
                                                            source + "." + alias.name)
                 continue
-            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
-                empty.pop(node.target.id, None)
             for targets, value in _bindings(node):
                 names = [name for target in targets for name in _targets(target)]
                 self.bound.update(prefix + name for name in names)
-                for name in names:
-                    empty.pop(name, None)
                 if optional:
+                    if value is not None and not _constant(value):
+                        exports.update(n for n in names if "." not in n and n.startswith(("test", "Test")))
                     continue
-                if (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(value, (ast.List, ast.Tuple))
-                        and not value.elts):
-                    empty.update((target.id, value) for target in targets if isinstance(target, ast.Name))
                 used = {n.id for n in ast.walk(value) if isinstance(n, ast.Name)} if value else set()
                 if value and any("." in n for n in names):
                     used.update(n.value.id + "." + n.attr for n in ast.walk(value)
@@ -1079,9 +1132,9 @@ def compare(files, deadline=None, renamed=(), collected=None):
             notes.append(Notice(path, "test-not-compared", "could not parse the Python tests (%s)" % type(e).__name__))
             continue
         runs = collected is None or collected(path)
-        before_bases.add(prior, old, runs)
-        after_bases.add(current, new, runs)
-        if runs and not current.unknown and not current.exports:
+        before_bases.add(prior, old)
+        after_bases.add(current, new)
+        if runs and not (current.unknown - prior.unknown or current.exports - prior.exports):
             source = re.split(r"\r\n?|\n", after)
             line = next((i for i, line in enumerate(source, 1) if line.strip()), 1)
             emptied[path] = line, new
@@ -1091,6 +1144,8 @@ def compare(files, deadline=None, renamed=(), collected=None):
         for name, target in current.renamed.items():
             reported[path, name] = target
         for name, test in old.items():
+            if not runs:
+                test[0].may_run = name.rpartition(".")[0] in prior.unknown
             if name in new:
                 pairs.append((path, test, new[name]))
             else:
@@ -1121,7 +1176,7 @@ def compare(files, deadline=None, renamed=(), collected=None):
         if covered(path, test.name):
             continue
         built = (path, test.name) in exports  # `test_a = make_test(1)` runs, `test_a = print` does not: only a note
-        if not built and not test.off and (path, short) in nested:
+        if not built and test.may_run and not test.off and (path, short) in nested:
             off = nested[path, short]
             switched[path, test.name].append((test, test.name, off))
             continue
@@ -1138,7 +1193,7 @@ def compare(files, deadline=None, renamed=(), collected=None):
         if path in failed:
             continue
         old, new = left[0], right[0]
-        if not old.off and new.off and not covered(path, old.name, new.name):
+        if old.may_run and not old.off and new.off and not covered(path, old.name, new.name):
             tick()
             switched[path, new.off.group or new.name].append((old, new.name, new.off))
             continue
