@@ -1,0 +1,262 @@
+"""The same weakening at commit, push and review, on real git objects."""
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+from tests_support import GitRepoCase
+from foreman import board, commands, detector, gate, pipeline
+from test_board import BoardCase, FakeCtx, pr_view
+
+PATH = "tests/test_cost.py"
+BASE = "\n\n# The full price, before any discount.\ndef test_price():\n    price = cost()\n    assert price == 100\n"
+LOOSE = BASE.replace("== 100", "> 0")
+
+
+class FirstCommit(GitRepoCase):
+    def test_without_head_there_is_no_comparison(self):
+        self.write(PATH, LOOSE)
+        self.git("add", PATH)
+        with mock.patch("foreman.weakened.compare") as compare:
+            report = detector.scan_worktree(detector.Repo(self.root), staged_only=True)
+            compare.assert_not_called()
+        self.assertFalse(report.notes)
+        self.assertEqual(report.verdict, "CLEAN")
+
+
+class Gate(GitRepoCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = detector.Repo(self.root)
+        self.write(PATH, BASE)
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "feature")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+
+    def terminal(self, command):
+        return gate.on_pre_tool_call(tool_name="terminal", args={"command": command, "workdir": self.root},
+                                     task_id="t1", session_id="s1")
+
+    def cli(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = detector.main(["main", "--repo", self.root, *args])
+        return code, out.getvalue()
+
+    def test_staged_commit_push_range_and_remote_diff_agree(self):
+        self.write(PATH, LOOSE)
+        self.assertIsNone(self.terminal("git commit -m edit"))
+        self.git("add", PATH)
+        self.write(PATH, BASE)
+        self.assertFalse(detector.scan_worktree(self.repo).blockers)
+        result = self.terminal("git commit -m edit")
+        self.assertEqual(result["action"], "block")
+        self.assertIn("[test-weakened]", result["message"])
+        staged, = detector.scan_worktree(self.repo, staged_only=True).blockers
+        self.assertEqual(staged.line, 6)
+        self.git("commit", "-qm", "edit")
+        self.git("restore", PATH)
+        push = self.terminal("git push -u origin feature")
+        self.assertEqual(push["action"], "block")
+        self.assertIn("[test-weakened]", push["message"])
+        branch, = detector.scan_range(self.repo, "main").blockers
+        diff = self.git("diff", "main", "HEAD")
+        remote, = detector.findings_from_diff(diff, blob_text=self.repo.blob)
+        self.assertEqual(staged, branch)
+        self.assertEqual(remote, branch)
+        self.assertTrue(staged.fingerprint)
+        self.assertFalse(detector.scan_range(self.repo, None).findings)
+        self.assertFalse(detector.scan_worktree(self.repo).findings)
+        self.assertEqual(detector.scan_worktree(self.repo, against="main").blockers, [branch])
+        code, out = self.cli("--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["blockers"][0]["rule"], "test-weakened")
+        self.assertEqual(self.cli()[0], 1)
+
+    def test_allow_on_the_line_and_only_that_change(self):
+        marked = LOOSE.rstrip() + "  # " + detector.MARKER + " valid range\n"
+        self.write(PATH, marked)
+        finding, = detector.scan_worktree(self.repo).allowed
+        self.commit("edit")
+        same, = detector.scan_range(self.repo, "main").allowed
+        self.assertEqual(same, finding)
+        self.assertEqual(self.cli()[0], 0)
+        self.assertEqual(self.cli("--strict")[0], 1)
+        self.write(PATH, "\n" + marked)
+        moved, = detector.scan_worktree(self.repo, against="main").allowed
+        self.assertEqual(moved.fingerprint, same.fingerprint)
+        self.write(PATH, marked.replace("> 0", "> -1"))
+        other, = detector.scan_worktree(self.repo, against="main").allowed
+        self.assertNotEqual(other.fingerprint, same.fingerprint)
+        self.write(PATH, "# " + detector.MARKER + "\n" + LOOSE)
+        self.assertTrue(detector.scan_worktree(self.repo, against="main").blockers)
+
+    def test_allow_on_def_when_empty_and_by_message(self):
+        self.write(PATH, BASE.replace("():", "():  # " + detector.MARKER).replace("assert price == 100", "pass"))
+        marked, = detector.scan_worktree(self.repo).allowed
+        self.assertEqual(marked.line, 4)
+        self.write(PATH, LOOSE)
+        message = "%s %s: price is now variable" % (detector.MARKER, PATH)
+        allowed, = detector.scan_worktree(self.repo, extra_messages=message).allowed
+        self.commit(message)
+        self.assertEqual(detector.scan_range(self.repo, "main").allowed, [allowed])
+        self.assertEqual(detector.findings_from_diff(self.git("diff", "main", "HEAD"), messages=message,
+                                                     blob_text=self.repo.blob), [allowed])
+
+    def test_rename_reads_the_old_path_and_reports_the_new_one(self):
+        path = "tests/test_price.py"
+        self.git("mv", PATH, path)
+        self.write(path, LOOSE)
+        self.commit("move")
+        self.assertTrue(self.git("diff", "-M", "--name-status", "main", "HEAD").startswith("R"))
+        finding, = detector.scan_range(self.repo, "main").blockers
+        self.assertEqual((finding.rule, finding.file), ("test-weakened", path))
+        diff = self.git("diff", "-M", "main", "HEAD")
+        self.assertEqual(detector.findings_from_diff(diff, blob_text=self.repo.blob), [finding])
+
+    def test_moved_to_an_added_file_even_before_staging(self):
+        self.write(PATH, "# moved\n")
+        self.write("tests/test_new.py", LOOSE)
+        report = detector.scan_worktree(self.repo)
+        self.assertEqual([f.file for f in report.blockers], ["tests/test_new.py"])
+        self.assertFalse(report.notes)
+        self.commit("split")
+        diff = self.git("diff", "main", "HEAD")
+        self.assertEqual(detector.findings_from_diff(diff, blob_text=self.repo.blob), report.blockers)
+
+    def test_remote_rename_and_empty_addition_without_hunks(self):
+        self.write("tests/test_other.py", BASE.replace("price", "other"))
+        self.commit("other")
+        self.git("mv", PATH, "tests/test_price.py")
+        self.write("tests/__init__.py", "")
+        self.write("tests/test_other.py", LOOSE.replace("price", "other"))
+        self.commit("weaken")
+        notes = []
+        diff = self.git("diff", "-M", "HEAD^", "HEAD")
+        found = detector.findings_from_diff(diff, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([f.file for f in found], ["tests/test_other.py"])
+        self.assertFalse(notes)
+        binary = diff.replace("rename to tests/test_price.py", "rename to tests/test_price.py\n"
+                              "Binary files a/tests/test_cost.py and b/tests/test_price.py differ")
+        detector.findings_from_diff(binary, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([(n.rule, n.file) for n in notes], [("test-not-compared", "tests/test_price.py")])
+        self.assertIn("similarity index 100%", diff)
+        notes.clear()  # a rename that says it changed and shows no change was not read
+        detector.findings_from_diff(diff.replace("similarity index 100%", "similarity index 80%"), blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([(n.rule, n.file) for n in notes], [("test-not-compared", "tests/test_price.py")])
+
+    def test_the_notes_are_for_the_person_not_in_the_agents_refusals(self):
+        self.write("tests/test_more.py", BASE + "    assert other\n\ndef test_gone(): assert ok\n")
+        self.write("tests/test_broken.py", BASE)
+        self.commit("extra tests")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("branch", "-f", "main", "HEAD")
+        self.write("tests/test_more.py", BASE)
+        self.write("tests/test_broken.py", "def test_price(:\n")
+        self.git("add", "tests")
+        self.assertIsNone(self.terminal("git commit -m edit"))
+        self.write(PATH, LOOSE)
+        self.git("add", PATH)
+        commit = self.terminal("git commit -m edit")
+        self.commit("edit")
+        for result in (commit, self.terminal("git push -u origin feature")):
+            self.assertEqual(result["action"], "block")
+            for words in ("Python tests:", "SyntaxError", "fewer checks", "tests gone"):
+                self.assertNotIn(words, result["message"])
+        told = commands.format_verdict(commands.verdict(self.root, record=False))
+        self.assertIn("Python tests: 3 note", told)
+
+    def test_deadline_is_checked_inside_a_file(self):
+        old = "".join("def test_%d(): assert ok\n" % i for i in range(20))
+        with mock.patch.object(detector, "_check_deadline", side_effect=[None] * 5 + [detector.GitTimeout]):
+            with self.assertRaises(detector.GitTimeout):
+                detector._python_checks([PATH], [], [], [], lambda *_: old, lambda _: old, set(), 1, [])
+
+    def test_not_compared_is_a_note_even_without_the_blob(self):
+        self.write(PATH, LOOSE)
+        notes, errors = [], []
+        diff = self.git("diff", "HEAD")
+        self.assertEqual(detector.findings_from_diff(diff, notes=notes, errors=errors), [])
+        self.assertEqual(errors, [])
+        self.assertEqual([n.rule for n in notes], ["test-not-compared"])
+        self.assertNotEqual(notes[0].severity, "blocker")
+        self.write(PATH, "def test_price(:\n")
+        self.commit("broken syntax")
+        report = detector.scan_range(self.repo, "main")
+        self.assertEqual(report.verdict, "CLEAN")
+        self.assertEqual(report.notes[0].rule, "test-not-compared")
+        self.assertIn("SyntaxError", report.notes[0].message)
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_notice_does_not_hold_the_commit_or_fail_ci(self):
+        self.write(PATH, "# retired\n")
+        self.git("add", PATH)
+        self.assertIsNone(self.terminal("git commit -m retire"))
+        self.commit("retire")
+        code, text = self.cli()
+        self.assertEqual(code, 0)
+        self.assertIn("[test-gone]", text)
+        self.assertIn("test_price", text)
+        v = commands.verdict(self.root, record=False)
+        self.assertIn("Python tests", commands.format_verdict(v))
+        self.assertNotIn("SARIF", pipeline.gate_from_verdict(v)[1])
+        self.assertEqual(pipeline.gate_from_verdict(v)[0], "pass")
+        pr = {"number": 7, "repo": self.root, "head_oid": self.git("rev-parse", "HEAD").strip()}
+        self.assertTrue(board.inspect_here(self.repo, pr, "main", "main", record=False))
+        self.assertEqual(pr["verdict"], "CLEAN")
+        self.assertIn("test_price", board.sarif_notes(pr))
+
+    def test_new_files_deletions_and_other_languages_are_not_parsed(self):
+        self.git("rm", "-q", PATH)
+        for name in ("test_new.py", "tests/fixtures/test_sample.py", "tests/cost.js", "app.py"):
+            self.write(name, "invalid source\n")
+        with mock.patch("foreman.weakened.compare") as compare:
+            report = detector.scan_worktree(self.repo)
+            compare.assert_not_called()
+        self.assertEqual([f.rule for f in report.blockers], ["test-deleted"])
+        self.assertFalse(report.notes)
+
+    def test_unreadable_is_a_notice_and_a_deadline_still_stops_the_scan(self):
+        self.write(PATH, LOOSE)
+        with mock.patch.object(detector, "_MAX_UNTRACKED_BYTES", 2):
+            report = detector.scan_worktree(self.repo)
+        self.assertEqual([n.rule for n in report.notes], ["test-not-compared"])
+        self.assertFalse(report.errors)
+        diff = self.git("diff", "HEAD")
+        with mock.patch.object(self.repo, "blob", side_effect=OSError):
+            notes = []
+            self.assertFalse(detector.findings_from_diff(diff, blob_text=self.repo.blob, notes=notes))
+            self.assertEqual([n.rule for n in notes], ["test-not-compared"])
+        with self.assertRaises(detector.GitTimeout):
+            detector.findings_from_diff(diff, blob_text=self.repo.blob, deadline=0)
+
+    def test_cli_error_is_still_distinct_from_a_blocker(self):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(detector.main(["missing-revision", "--repo", self.root]), 2)
+
+
+class Notices(BoardCase):
+    def test_remote_pr_and_merge_question_show_the_loss(self):
+        self.github()
+        self.write(PATH, BASE + "    assert in_stock()\n")
+        self.commit("two checks")
+        self.write(PATH, BASE)
+        self.gh.add(["pr", "view", "7"], pr_view(7))
+        self.gh.add(["pr", "diff", "7"], self.git("diff", "HEAD"))
+        board.bind(FakeCtx(choice="cancel"))
+        text = self.run_cmd("verdict 7")
+        self.assertIn("test_price", text)
+        self.assertIn("Python tests", text)
+        self.assertNotIn("SARIF", text)
+        self.run_cmd("merge 7")
+        question = board._CTX.asked[0][0]
+        self.assertIn("fewer checks: test_price", question)
+        self.assertEqual(board._CTX.dispatched, [])
+
+    def test_both_sources_keep_their_own_count(self):
+        sarif = {"rule": "sarif:stale", "location": "r", "message": "stale"}
+        note = {"rule": "test-gone", "location": PATH, "message": "tests gone: test_price"}
+        text = board.sarif_notes({"sarif_notes": [sarif, sarif, note]})
+        self.assertIn("SARIF: 2 note(s), not blocking", text)
+        self.assertIn("Python tests: 1 note(s), not blocking", text)
+        self.assertIn(note["message"], text)

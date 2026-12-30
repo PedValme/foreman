@@ -10,8 +10,8 @@
 Foreman is a [Hermes Agent](https://github.com/NousResearch/hermes-agent) plugin for people who let Hermes write
 code in a git repository. A coding agent under pressure can make the check pass by skipping a test, deleting its file
 or editing what the check runs. Foreman reads the real diff before every commit, push, pull
-request and merge, and blocks those shortcuts. It does not see an assertion made weaker: that takes the review by a second
-model, which is off until you ask for it. And Foreman never
+request and merge, and blocks those shortcuts. In Python it also refuses an assertion made weaker or a test emptied; in other
+languages that takes the review by a second model, which is off until you ask for it. And Foreman never
 merges for the agent: an agent-run `gh pr merge` is blocked, and `/foreman merge` waits for you (unless your repository
 [names an outside check that decides](#letting-the-agent-merge-under-an-external-check)). It guards against
 the shortcuts an agent takes in the open; it is not a sandbox against one that hides its commands, so protect the
@@ -138,6 +138,7 @@ hermes
 | `test-skipped` | a skip, only, ignore or expected-failure marker added to a test (list in *Known limits*), or a test renamed so the runner stops collecting it (`test_x` to `_test_x`) |
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
+| `test-weakened` | Python only: a test that says less than its own previous version. No check left (emptied, always true, after a `return`, its failure swallowed); an exact comparison made loose about the same value (`== 100` to `> 0`, `assertEqual` to `assertIsNotNone`); a wider tolerance; a wider expected error, or its `match` dropped. A test with fewer checks, one that is gone, and a file that could not be compared are notes for you, in the verdict and before a merge: they block nothing |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
 | `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*` or composite `action.yml`/`action.yaml`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
@@ -358,7 +359,7 @@ did it, since you may have merged it there yourself.
 A model **other than the one that wrote the code** reads the diff for what rules cannot see: emptied tests, removed
 or loosened assertions, tests rewritten to assert the bug, mocks that replace the code under test, swallowed errors,
 hardcoded expected values, secrets, destructive changes, auth changes and plain bugs. In a real session it blocked a
-pull request whose only change was two loosened assertions, which the gate had found CLEAN:
+pull request whose only change was two loosened assertions, which the gate of that version (before `test-weakened`) had found CLEAN:
 
 ```
 assertTrue passes for any non-empty string — including the unfixed value
@@ -373,7 +374,7 @@ assertTrue passes for any non-empty string — including the unfixed value
 | `finish` | inside the agent's turn, through its `foreman_review` tool, once per new diff; a merge as with `merge` | the change goes back to the agent with each blocking and high finding (file:line, why, fix) until the review is clean, `max_bounces` is reached or the review budget (`max_bounces + 1` model calls per change, renewed only when you merge, reject or review it yourself) is used |
 
 At every level the stored review of the exact diff is shown before a merge, and one that blocks is never passed over without your
-own answer about it. The gate does not see a loosened assertion: only a review can. That is why a merge says when nobody reviewed the change.
+own answer about it. The gate does not see a test rewritten to expect the bug: only a review can. That is why a merge says when nobody reviewed the change.
 
 **Foreman asks you once whether you want it.** While you have no level saved, it asks once per Hermes profile: in Desktop with a card in the pane;
 elsewhere under the reply of your first `/foreman` command, which waits for nothing. In a terminal, `hermes plugins install` also offers to edit
@@ -789,9 +790,11 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 ## Known limits
 
 **What the detector does not see** (the second-model review may):
-- emptied test bodies, removed or loosened asserts, commented-out tests, a test function deleted from a file that
-  still exists, a `return` at the top of a test, a rename it does not know (`test_x` to `tst_x`), a decorator it does
-  not know;
+- in Python: an expected value changed (`== 100` to `== 1000`), a check that was loose already made looser, a looser check about the same value under
+  another name, a weakened fixture or mock, a helper made looser (one in the same file is seen only when it is left with no check), a new test that is weak from the start. A test with fewer checks or gone from its file is a note, not a block;
+- in any other language: emptied test bodies, removed or loosened asserts, commented-out tests, a test function deleted from a file that
+  still exists, a `return` at the top of a test;
+- a rename it does not know (`test_x` to `tst_x`; in Python the note says that the test is gone), a decorator it does not know;
 - tests switched off by selection: `-k 'not x'` in pytest `addopts`; in a `package.json`, a `jest` setting outside
   those that choose the tests (a `moduleNameMapper` or a setup file that stubs code out), or Jest's settings in a
   `package.json` with neither test scripts nor a `jest` key at the base;
@@ -1031,6 +1034,10 @@ The detail, version by version:
 
 ## What changed since 0.3.0
 
+- **A Python test made weaker is refused, with no model.** `assert total == 100` turned into `assert total > 0`, a body replaced by `pass`,
+  `ValueError` widened to `Exception`: until now only the review could see it, and it is off as installed. Now each test is
+  compared with its own previous version, and `test-weakened` stops the commit, the push, the pull request and the check in CI. If the change is right, allow it as
+  any other finding. A test with fewer checks or a test that is gone is told to you before a merge, and blocks nothing (#209).
 - **A text saved as UTF-16 is read.** It is what `>` writes in Windows PowerShell 5.1: git takes it for a binary, so a token in it gave no
   finding and no notice. Now a file that starts with a UTF-16 mark is decoded, untracked, staged, committed or only in the history. One over
   1 MB, or that does not decode, makes the verdict `INCOMPLETE` and says which file it is. By Anshieee (#191).
