@@ -148,7 +148,7 @@ class CodexReviewer(CodexCase):
         self.write("tests/test_cart.py", "def test_total():\n    assert total() == 2\n")
         self.write("cart.py", "def total():\n    return 2\n")
         self.commit("base")
-        self.write("tests/test_cart.py", "def test_total():\n    assert total()\n")
+        self.write("tests/test_cart.py", "def test_total():\n    assert total() == 3\n")
 
     def hook(self, prompt, env=None, **more):
         data = {"session_id": "sess-1", "turn_id": "turn-1", "cwd": self.root, "hook_event_name": "UserPromptSubmit",

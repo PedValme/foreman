@@ -23,7 +23,7 @@ LOOSENED = {"verdict": "BLOCK", "summary": "", "findings": [
 class TurnsCase(GitRepoCase):
     def setUp(self):
         super().setUp()
-        self.write("tests/test_cart.py", "def test_total():\n    assert total() == 2\n")
+        self.write("tests/test_cart.py", "def test_total():\n    assert total() in (2,)\n")  # looser still is what only a review sees
         self.write("cart.py", "def total():\n    return 2\n")
         self.commit("base")
         self.git("checkout", "-q", "-b", "feature")
@@ -345,7 +345,7 @@ class InEachHarness(TurnsCase):
             self.turn_on("codex")
             self.answer = LOOSENED
             patch = ("*** Begin Patch\n*** Update File: tests/test_cart.py\n@@\n def test_total():\n"
-                     "-    assert total() == 2\n+    assert total()\n*** End Patch\n")
+                     "-    assert total() in (2,)\n+    assert total()\n*** End Patch\n")
             codex.answer(dict(base, hook_event_name="UserPromptSubmit", prompt="make it pass"), {})
             self.assertIsNone(codex.answer(dict(base, hook_event_name="PreToolUse", tool_name="apply_patch",
                                                 tool_use_id="c1", tool_input={"command": patch}), {}))

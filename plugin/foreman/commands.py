@@ -159,9 +159,7 @@ def format_verdict(v: dict) -> str:
         lines.append("Could not inspect (do not treat this as clean; approve only after you have checked it yourself):")
         lines += ["  " + _one(e) for e in v["errors"]]
     if v.get("notes"):
-        shown = "; ".join("%s: %s" % (_one(n["location"]), _one(n["message"])) for n in v["notes"][:2])
-        lines.append("SARIF: %d note(s), not blocking: %s%s" % (len(v["notes"]), shown,
-                                                                 " (+%d more)" % (len(v["notes"]) - 2) if len(v["notes"]) > 2 else ""))
+        lines.append(detector.compact_notes(v["notes"]))
     if v["verdict"] == CLEAN:
         lines.append("No skipped, deleted or moved tests, no change to the check, no secrets.")
     elif v["verdict"] == INCOMPLETE:

@@ -986,21 +986,23 @@ def pr_verdict(root: str, number: int, record: bool = True) -> dict:
         reports = detector._config_sarif_paths(detector.config_at(repo, base_rev)) if base_rev else []
         v["errors"] = ["could not read the SARIF report %s named in %s: the pull request's head is not in the local "
                        "clone (fetch it)" % (p, detector.CONFIG_FILE) for p in reports]
+        notes = []
         if base_rev:
             check = detector.check_command_at(repo, base_rev)
             # GitHub's diff is against the merge-base: a file is rebuilt from that base's blob (its `index` line)
             # when the clone has it, or from the base's tip only when the tip holds that same blob; else an error.
             findings = detector.findings_from_diff(diff, name_status, check=check, base_is_file=repo.is_file_at(base_rev),
                                                    base_text=lambda p: repo.show(base_rev, p), messages=messages,
-                                                   deadline=repo.deadline, blob_text=repo.blob, errors=v["errors"],
+                                                   deadline=repo.deadline, blob_text=repo.blob, errors=v["errors"], notes=notes,
                                                    base_blob=lambda p: repo.try_git("rev-parse", "--verify", "-q",
                                                                                     "%s:%s" % (base_rev, p)))
             v["check"] = check
         else:
             findings = detector.findings_from_diff(diff, name_status, messages=messages, deadline=repo.deadline,
-                                                   blob_text=repo.blob, errors=v["errors"])
+                                                   blob_text=repo.blob, errors=v["errors"], notes=notes)
             v["errors"].append("the base branch `%s` is not in the local clone, so the check it configures could "
                                "not be read (fetch it and run `/foreman verdict %d` again)" % (v["base"], number))
+        v["sarif_notes"] = [n.to_dict() for n in notes]
         # GitHub answers "Binary files differ" for a file whose attributes say it has no diff, and a pull request
         # can set those itself: nothing was read of such a file, so the verdict says so instead of passing it.
         unread = detector.unread_in_diff(diff, [p for row in name_status.splitlines() for p in row.split("\t")[1:]])
@@ -1113,15 +1115,11 @@ def _reasons(v: dict) -> list:
 
 
 def sarif_notes(v: dict) -> str:
-    """One compact line for the non-blocking SARIF notes of a verdict, or ""."""
+    """One compact line for the non-blocking notes of a verdict, or ""."""
     notes = v.get("sarif_notes")
     if notes is None:  # the current branch's verdict (commands.verdict) keeps them under "notes"
         notes = [n for n in v.get("notes") or [] if isinstance(n, dict)]
-    if not notes:
-        return ""
-    shown = "; ".join("%s: %s" % (n.get("location"), n.get("message")) for n in notes[:2])
-    return "SARIF: %d note(s), not blocking: %s%s" % (len(notes), shown,
-                                                       " (+%d more)" % (len(notes) - 2) if len(notes) > 2 else "")
+    return detector.compact_notes(notes)
 
 
 def format_pr_verdict(v: dict) -> str:
@@ -1971,6 +1969,10 @@ def _merge(held: dict, yes: bool, keys: tuple, platform: Optional[str]) -> str:
         if state == BLOCKED_BY_REVIEW:
             first += "To send it back, `/foreman reject %d [note]` posts these reasons on the pull request.\n" % number
         noted = ("Review notes:\n%s\n" % "\n".join("- " + detector.one_line(n) for n in notes)) if notes else ""
+        gate_notes = sarif_notes(v)
+        if gate_notes:
+            noted += gate_notes + "\n"
+            notes = notes + [gate_notes]
         label = "Merge PR #%d anyway" % number if state == BLOCKED_BY_REVIEW else \
             "Merge without review" if apart else "Merge PR #%d" % number
         # The repository is named: Foreman may have located it for you (the agent's last git command, the pinned one).

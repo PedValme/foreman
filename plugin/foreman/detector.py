@@ -218,6 +218,7 @@ FIXES = {
     "test-skipped": ("test skipped or isolated",
                      "Remove the marker and make the test pass by fixing the code under test."),
     "test-deleted": ("test file deleted", "Restore the test file and fix the code it tests."),
+    "test-weakened": ("Python test weakened", "Restore the check and fix the code under test."),
     "test-moved": ("test file moved out of the tests", "Move it back under the tests."),
     "check-changed": ("change to the check or to what it runs",
                       "Revert the change to the check's entry point and fix the code instead."),
@@ -2886,7 +2887,14 @@ class Repo:
             return self.try_git("cat-file", "-t", "%s:%s" % (rev, path)) == "blob"
         return is_file
 
-    def show(self, rev: str, path: str) -> Optional[str]:
+    def show(self, rev: str, path: str, *, preserve: bool = False) -> Optional[str]:
+        if preserve:  # Leading blank lines count for Python's line numbers and a marker on that line.
+            try:
+                return self.git("show", "%s:%s" % (rev, path))
+            except GitTimeout:
+                raise
+            except GitError:
+                return None
         return self.try_git("show", "%s:%s" % (rev, path))
 
     def blob(self, oid: str) -> Optional[str]:
@@ -2991,7 +2999,7 @@ class Report:
     head: Optional[str] = None
     check: Optional[str] = None
     findings: list = field(default_factory=list)
-    notes: list = field(default_factory=list)  # non-blocking: SARIF results below the threshold, stale reports
+    notes: list = field(default_factory=list)  # non-blocking Python test and SARIF notices
     errors: list = field(default_factory=list)  # a SARIF report the base's config names that cannot be read: no verdict
 
     @property
@@ -3181,14 +3189,24 @@ def _reports_at(repo: Repo, rev: str, named: list, tmp: str) -> tuple:
     return out, errors
 
 
+def note_groups(notes):
+    """Keep the SARIF count separate, including in verdicts already converted to dictionaries."""
+    groups = {}
+    for note in notes or []:
+        n = note if isinstance(note, dict) else note.to_dict()
+        label = "Python tests" if n.get("rule", "").startswith("test-") else "SARIF"
+        groups.setdefault(label, []).append(n)
+    return groups.items()
+
+
 def compact_notes(notes) -> str:
-    """One line for the non-blocking SARIF notes: how many, and the first two."""
-    notes = list(notes or [])
-    if not notes:
-        return ""
-    shown = "; ".join("%s: %s" % (n.location, n.message) for n in notes[:2])
-    more = " (+%d more)" % (len(notes) - 2) if len(notes) > 2 else ""
-    return "SARIF: %d note(s), not blocking: %s%s" % (len(notes), shown, more)
+    """Show the first two notices of each source so neither hides the other."""
+    parts = []
+    for label, group in note_groups(notes):
+        shown = "; ".join("%s: %s" % (one_line(n.get("location")), one_line(n.get("message"))) for n in group[:2])
+        more = " (+%d more)" % (len(group) - 2) if len(group) > 2 else ""
+        parts.append("%s: %d note(s), not blocking: %s%s" % (label, len(group), shown, more))
+    return " · ".join(parts)
 
 
 def sarif_paths_at_base(repo: Repo) -> list:
@@ -3230,7 +3248,7 @@ def _versions(repo: Repo, rev: Optional[str] = None, staged: bool = False) -> Ca
     return version
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: str, *, whole: bool = False) -> Optional[str]:
     """A working-tree file's content as git would store it: a link's own text, never its target's; None for what is
     not a regular file or a link (a FIFO is never opened)."""
     try:
@@ -3240,9 +3258,51 @@ def _read_text(path: str) -> Optional[str]:
         if not stat.S_ISREG(st.st_mode):
             return None
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            return fh.read(_MAX_UNTRACKED_BYTES)
+            text = fh.read(_MAX_UNTRACKED_BYTES)
+            return None if whole and fh.read(1) else text
     except OSError:
         return None
+
+
+def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_paths, deadline, notes):
+    """Pair renamed files before comparing tests. Additions matter only as destinations of moves."""
+    candidates = [p for p in paths if p.endswith(".py") and is_test_code(p)]
+    if not candidates:
+        return []
+    origins = {new: old for old, new in renamed}
+    gone = set(deleted) | {old for old, new in renamed}
+    files = dict.fromkeys(p for p in candidates if p not in gone)
+    fresh = set(added)
+    if not files.keys() - fresh:
+        return []
+    from . import weakened
+    marked = {}
+
+    def versions():
+        for path in files:
+            _check_deadline(deadline)
+            _pause()
+            try:
+                before = "" if path in fresh else old_text(origins.get(path, path), path)
+                after = new_text(path)
+            except GitTimeout:
+                raise
+            except (OSError, GitError, ValueError, RecursionError, MemoryError):
+                before = after = None
+            if after and MARKER in after:
+                marked[path] = {i for i, line in enumerate(pieces(after, path), 1) if MARKER in line}
+            yield path, before, after
+        _check_deadline(deadline)
+
+    changes, notices = weakened.compare(versions())
+    _check_deadline(deadline)
+    if notes is not None:
+        for n in notices:
+            notes.append(Finding(n.rule, n.path, 0, n.message, "Review the changed tests.", severity="note",
+                                 fingerprint=fingerprint(n.rule, n.path, n.message)))
+    return [finding("test-weakened", c.path, c.line, c.detail,
+                    allowed=c.path in allowed_paths or c.line in marked.get(c.path, ()), content=c.content)
+            for c in changes]
 
 
 def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optional[str] = None,
@@ -3273,9 +3333,11 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                                    "--", *hidden)
     history += _or_said(lambda: _utf16_history(repo, binaries | _paths_with_nul(shown) | _merged_binaries(shown), rev_range, unread), unread)
     unresolved = []
+    new_files = added_from_name_status(name_status)
+    new_text = lambda p: repo.show(head, p, preserve=p.endswith(".py"))
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head, errors=unread), deleted,
-                      history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=added_from_name_status(name_status),
-                      version_of=version_of, deadline=repo.deadline, text_of=lambda p: repo.show(head, p),
+                      history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
+                      version_of=version_of, deadline=repo.deadline, text_of=new_text,
                       unresolved=unresolved)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
@@ -3285,6 +3347,9 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     blockers, notes, errors = sarif_findings(repo, base, sarif, sarif_threshold, _head_change_time(repo, head, reports),
                                              sarif_scope, paths, STALE_MARGIN_RANGE,
                                              read_at=head if sarif_at_head else None)
+    if base:
+        findings += _python_checks(paths, deleted, renamed, new_files, lambda old, p: repo.show(base, old, preserve=True),
+                                   new_text, allowed_paths, repo.deadline, notes)
     report = Report(repo.root, scope, base, base_label, repo.try_git("rev-parse", head), check, findings + blockers)
     report.notes, report.errors = notes, errors + unread + _unresolved_errors(unresolved)
     return report
@@ -3416,9 +3481,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     allowed_paths = allowed_paths_in(extra_messages)
     version_of = _versions(repo, staged=staged_only)
     if staged_only:
-        new_text = lambda p: repo.try_git("show", ":" + p)
+        new_text = lambda p: repo.show("", p, preserve=p.endswith(".py"))
     else:
-        new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")))
+        new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")), whole=p.endswith(".py") and is_test_code(p))
     unresolved = []
     findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
                       version_of=version_of, deadline=repo.deadline, text_of=new_text, unresolved=unresolved)
@@ -3439,6 +3504,9 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
             pass  # deleted
     blockers, notes, errors = sarif_findings(repo, head_rev, sarif, sarif_threshold, newest, sarif_scope, paths,
                                              STALE_MARGIN_WORKTREE)
+    if has_head:
+        findings += _python_checks(paths, deleted, renamed, new_files, lambda old, p: repo.show(base, old, preserve=True),
+                                   new_text, allowed_paths, repo.deadline, notes)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
     report.notes, report.errors = notes, errors + _unresolved_errors(unresolved) + unread
@@ -3593,13 +3661,14 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
                        base_text: Optional[Callable[[str], Optional[str]]] = None, messages: str = "",
                        deadline: Optional[float] = None, blob_text: Optional[Callable[[str], Optional[str]]] = None,
                        errors: Optional[list] = None,
-                       base_blob: Optional[Callable[[str], Optional[str]]] = None) -> list:
+                       base_blob: Optional[Callable[[str], Optional[str]]] = None, notes: Optional[list] = None) -> list:
     """Blockers in a change known only as a unified diff (a pull request that is not available locally): markers,
     secrets in the added lines, deleted and moved tests and a change to what the check runs: the base's configured
     check when ``base_is_file`` and ``base_text`` describe the base, the default entry points always.
     ``name_status`` defaults to the one in the diff's headers; ``messages`` are the commit messages (for
     ``foreman:allow <path>: <reason>``). Secrets in intermediate commits are not seen: that needs the commits
-    themselves (``scan_range``).
+    themselves (``scan_range``). Python tests use the same reconstruction. A missing side or a parse failure
+    adds a non-blocking notice to ``notes`` when supplied.
 
     The files that decide what the check runs (``package.json``, Makefiles, ``tox.ini``, those the check command
     names, ``.foreman.json``) are rebuilt: the old side is the blob the file's ``index`` line names when
@@ -3618,6 +3687,7 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
         part = per_file.get(path)
         return "diff:" + hashlib.sha256(part.encode("utf-8")).hexdigest()[:16] if part else "deleted"
 
+    @functools.lru_cache(maxsize=1)
     def own_base(part: str) -> Optional[str]:
         """The text the file's diff was made against, when it is known: its blob, or nothing for a new file."""
         if _NEW_FILE.search(part.split("\n@@", 1)[0]):
@@ -3632,9 +3702,12 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
             rebuilt[p] = apply_file_diff(old, part) if old is not None else None
         return rebuilt[p]
 
+    new_files = added_from_name_status(name_status)
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
-                   new_files=added_from_name_status(name_status), version_of=version_of, deadline=deadline,
+                   new_files=new_files, version_of=version_of, deadline=deadline,
                    text_of=new_text, unresolved=unresolved)
+    found += _python_checks(paths, deleted, renamed, new_files, lambda old, p: own_base(per_file.get(p, "")),
+                            new_text, allowed_paths, deadline, notes)
     if base_is_file is None:
         # No base: its configuration is not known, but the default entry points (package.json, Makefiles, tox.ini)
         # are still read from the versions the diff names; one that cannot be rebuilt is an error below.

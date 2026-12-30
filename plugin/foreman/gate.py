@@ -1715,7 +1715,8 @@ def evaluate(act: Action, deadline: Optional[float] = None) -> Outcome:
         if report is not None:
             out.findings += report.findings
             out.errors += report.errors  # a report .foreman.json names that cannot be read: not a clean pass
-            out.sarif_notes += report.notes
+            # What a test lost without being blocked is for whoever merges, not for the agent.
+            out.sarif_notes += [n for n in report.notes if not n.rule.startswith("test-")]
         if act.kind in ("push", "repo-create"):  # last: an annotation that cannot be read keeps what the range showed
             _tag_annotation_findings(repo, act, out.findings)
         if report is not None and not (out.errors or out.notes or out.reasons):

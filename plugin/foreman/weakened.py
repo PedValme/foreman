@@ -1,0 +1,564 @@
+"""Compare checks in Python tests by syntax. Never load a test or evaluate its expressions."""
+from __future__ import annotations
+
+import ast
+import builtins
+import math
+import re
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Change:
+    path: str
+    line: int
+    kind: str
+    detail: str
+    content: str
+
+
+@dataclass
+class Notice:
+    path: str
+    rule: str
+    message: str
+
+
+@dataclass
+class _Test:
+    name: str
+    line: int
+    checks: list = field(default_factory=list)
+    warnings: int = 0
+    reason: str = ""
+    body: str = ""
+    exact: list = field(default_factory=list)
+    loose: list = field(default_factory=list)
+    tolerances: list = field(default_factory=list)
+    errors: list = field(default_factory=list)
+
+
+def _name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else ""
+
+
+def _call(node):
+    return _name(node.func) if isinstance(node, ast.Call) else ""
+
+
+def _arg(call, index, key):
+    if index is not None and index < len(call.args):
+        return call.args[index]
+    return next((k.value for k in call.keywords if k.arg == key), None)
+
+
+def _number(node, default=None):
+    if node is None:
+        return default
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        n = _number(node.operand)
+        if n is not None:
+            return -n if isinstance(node.op, ast.USub) else n
+    return None
+
+
+def _truth(node):
+    """Known truth, including the accidental tuple in assert (condition, message)."""
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)) and not any(isinstance(e, ast.Starred) for e in node.elts):
+        return bool(node.elts)
+    if isinstance(node, ast.Dict) and None not in node.keys:
+        return bool(node.keys)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        value = _truth(node.operand)
+        return None if value is None else not value
+    if isinstance(node, ast.BoolOp):
+        values = [_truth(v) for v in node.values]
+        decisive = isinstance(node.op, ast.Or)
+        if decisive in values:
+            return decisive
+        return None if None in values else not decisive
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.Is)):
+        if ast.dump(node.left) == ast.dump(node.comparators[0]):
+            return True
+    number = _number(node)
+    if number is not None:
+        return bool(number)
+    return None
+
+
+def _literal(node):
+    if isinstance(node, ast.Constant) or _number(node) is not None:
+        return True
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_literal(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(_literal(e) for e in node.keys + node.values)
+    return False
+
+
+def _constant(node):
+    """Recognise constant expressions without computing even a literal's power or repetition."""
+    if isinstance(node, ast.BinOp):
+        return _constant(node.left) and _constant(node.right)
+    if isinstance(node, ast.Compare):
+        return _constant(node.left) and all(_constant(c) for c in node.comparators)
+    return _literal(node)
+
+
+_EQUAL = {"assertEqual", "assertEquals", "assertIs", "assertDictEqual", "assertListEqual", "assertTupleEqual",
+          "assertSetEqual", "assertSequenceEqual", "assertMultiLineEqual", "assertCountEqual", "assertIsNone",
+          "assert_equal", "assert_array_equal"}
+_LOOSE = {"assertIn", "assertNotIn", "assertNotEqual", "assertNotEquals", "assertIsNot", "assertIsNotNone",
+          "assertRegex", "assertRegexpMatches", "assertGreater", "assertGreaterEqual", "assertLess", "assertLessEqual",
+          "assertIsInstance", "assertNotIsInstance", "assertStartsWith", "assertEndsWith"}
+_DEFAULTS = {
+    "approx": {"rel": 1e-6, "abs": 1e-12},
+    "isclose": {"rel_tol": 1e-9, "abs_tol": 0},
+    "allclose": {"rtol": 1e-5, "atol": 1e-8},
+    "assert_allclose": {"rtol": 1e-7, "atol": 0},
+    "assert_almost_equal": {"decimal": 7},
+    "assertAlmostEqual": {"places": 7},
+    "assertAlmostEquals": {"places": 7},
+}
+
+
+def _tolerance(test, call, check, subject=None):
+    name = _call(call)
+    if name == "approx":
+        expected = _arg(call, 0, "expected")
+    else:
+        if name in ("isclose", "allclose"):
+            first, second = "a", "b"
+        elif name in ("assert_allclose", "assert_almost_equal"):
+            first, second = "actual", "desired"
+        else:
+            first, second = "first", "second"
+        subject, expected = _arg(call, 0, first), _arg(call, 1, second)
+    if subject is None or expected is None:
+        return
+    start = 1 if name == "approx" else 2
+    values = {param: _number(_arg(call, i, param), default)
+              for i, (param, default) in enumerate(_DEFAULTS[name].items(), start)}
+    if "places" in values:
+        delta = _arg(call, 4, "delta")
+        if delta is not None:
+            values = {"delta": _number(delta)}
+    key = (name, ast.dump(subject), ast.dump(expected))
+    test.tolerances.append((key, values, check))
+
+
+def _exact(test, left, right, check):
+    for subject, expected in ((left, right), (right, left)):
+        if _constant(subject) or _call(subject) == "approx":
+            continue
+        if _call(expected) == "approx":
+            _tolerance(test, expected, check, subject)
+        else:
+            equivalent = "true" if isinstance(expected, ast.Constant) and expected.value is True else None
+            if _literal(expected) and _truth(expected) is False:
+                equivalent = "false"
+            test.exact.append((ast.dump(subject), ast.dump(expected), equivalent, check))
+
+
+def _loose(test, subject, check, how="loose"):
+    if not _constant(subject):
+        test.loose.append((ast.dump(subject), how, check))
+    if _call(subject) == "len" and subject.args:
+        test.loose.append((ast.dump(subject.args[0]), how, check))
+
+
+def _condition(test, expr, check):
+    if isinstance(expr, ast.BoolOp):
+        for part in expr.values:
+            _condition(test, part, check)
+    elif isinstance(expr, ast.Compare):
+        left = expr.left
+        for op, right in zip(expr.ops, expr.comparators):
+            if isinstance(op, (ast.Eq, ast.Is)):
+                _exact(test, left, right, check)
+            else:
+                _loose(test, left, check)
+                _loose(test, right, check)
+            left = right
+    elif isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        _loose(test, expr.operand, check, "false")
+    elif _call(expr) in ("isinstance", "bool") and expr.args:
+        _loose(test, expr.args[0], check, "true" if _call(expr) == "bool" else "loose")
+    elif _call(expr) in ("startswith", "endswith") and isinstance(expr.func, ast.Attribute):
+        _loose(test, expr.func.value, check)
+    elif _call(expr) in _DEFAULTS:
+        _tolerance(test, expr, check)
+    else:
+        _loose(test, expr, check, "true")
+
+
+def _types(node):
+    if isinstance(node, ast.Tuple):
+        return frozenset().union(*(_types(t) for t in node.elts))
+    if isinstance(node, ast.Name) or (isinstance(node, ast.Attribute) and _name(node.value) == "builtins"):
+        return frozenset([_name(node)])
+    return frozenset([ast.dump(node)]) if node is not None else frozenset()
+
+
+def _error(test, call, check):
+    types = _types(_arg(call, 0, "expected_exception"))
+    if _call(call).startswith("assertRaisesRegex"):
+        pattern = _arg(call, 1, "expected_regex")
+    else:
+        pattern = _arg(call, None, "match")
+    match = None
+    if pattern is not None:
+        match = "" if isinstance(pattern, ast.Constant) and pattern.value in ("", ".*") else ast.dump(pattern)
+    test.errors.append((types, match, check))
+
+
+def _wider(old, new):
+    if not old:
+        return False
+    if old < new:
+        return True
+    if len(new) != 1:
+        return False
+    name = next(iter(new))
+    if name in ("Exception", "BaseException"):
+        return name not in old and not (name == "Exception" and "BaseException" in old)
+    parent = vars(builtins).get(name)
+    if not isinstance(parent, type) or not issubclass(parent, BaseException):
+        return False
+    children = [vars(builtins).get(t) for t in old]
+    return all(isinstance(c, type) and issubclass(c, parent) and c is not parent for c in children)
+
+
+_CAUGHT = {"AssertionError", "Exception", "BaseException"}
+# A word of a helper's name: `price_check`, `checkTotal`, `verify`; not `checkout`, nor subprocess's `check_output`.
+_CHECK_NAME = re.compile(r"(?:^|_)(?:check|verify|expect)(?:s|ed)?(?=_|[A-Z0-9]|$)|(?<=[a-z0-9])(?:Check|Verify|Expect)(?=_|[A-Z0-9]|$)")
+
+
+class _Body(ast.NodeVisitor):
+    """Visit code the function runs. Resolve calls to local helpers once all functions are known."""
+
+    def __init__(self, name, node):
+        self.test = _Test(name, node.lineno)
+        self.calls = []
+        self.raises = 0
+        self.nested = []
+        self.read(node.body)
+        # A function defined inside runs when something names it (`asyncio.run(main())`) or a decorator takes it.
+        used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        for inner in self.nested:  # grows with what each one defines
+            if inner.decorator_list or inner.name in used:
+                self.read(inner.body)
+
+    def read(self, body):
+        for i, stmt in enumerate(body):
+            self.visit(stmt)
+            if isinstance(stmt, ast.Return) and i + 1 < len(body):
+                self.test.reason = "after an unconditional return"
+                break
+
+    def visit_FunctionDef(self, node):
+        self.nested.append(node)
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        pass
+
+    visit_Lambda = visit_ClassDef
+
+    def visit_If(self, node):
+        truth = _truth(node.test)
+        if truth is None:
+            self.generic_visit(node)
+        else:
+            if not truth:
+                self.test.reason = "inside a false branch (if False or if 0)"
+            self.read(node.body if truth else node.orelse)
+
+    def visit_Try(self, node):
+        # Visit each handler just once, even for nested try statements.
+        swallowed = None
+        for handler in node.handlers:
+            before = self.raises + len(self.test.checks)
+            self.read(handler.body)
+            if swallowed is None and (handler.type is None or _types(handler.type) & _CAUGHT):
+                swallowed = before == self.raises + len(self.test.checks)
+        if swallowed:
+            self.test.reason = "failure swallowed by an except handler"
+        else:
+            self.read(node.body)
+        self.read(node.orelse)
+        self.read(node.finalbody)
+
+    visit_TryStar = visit_Try
+
+    def visit_With(self, node):
+        for item in node.items:
+            expr = item.context_expr
+            if _call(expr) == "suppress" and any(_types(a) & _CAUGHT for a in expr.args):
+                self.test.reason = "failure swallowed by suppress"
+                return
+            self.visit(expr)
+        self.read(node.body)
+
+    visit_AsyncWith = visit_With
+
+    def record(self, node):
+        # A changed failure message does not make a previously present condition new.
+        check = (node.lineno, ast.dump(node.test if isinstance(node, ast.Assert) else node))
+        self.test.checks.append(check)
+        return check
+
+    def visit_Raise(self, node):
+        self.raises += 1
+        if (_call(node.exc) or _name(node.exc)) == "AssertionError":
+            self.record(node)
+
+    def visit_Assert(self, node):
+        if _truth(node.test) is False:  # `assert False`: this line must not be reached
+            self.record(node)
+        elif _truth(node.test) or _constant(node.test):
+            self.test.reason = "constant or always true assertion"
+        else:
+            _condition(self.test, node.test, self.record(node))
+
+    def visit_Call(self, node):
+        name, args, test = _call(node), node.args, self.test
+        if name == "warns" or name.startswith("assertWarns"):
+            test.warnings += 1
+            return
+        if name in ("assertTrue", "assertFalse"):
+            expr = _arg(node, 0, "expr")
+            known = _truth(expr) if expr is not None else None
+            passes = known is (name == "assertTrue") or known is None and expr is not None and _constant(expr)
+            if passes:
+                test.reason = "constant or always true assertion"
+                return
+            check = self.record(node)
+            if expr is not None and known is None:
+                if name == "assertTrue":
+                    _condition(test, expr, check)
+                else:
+                    _loose(test, expr, check, "false")
+            return
+        if name in _EQUAL:
+            first = _arg(node, 0, "obj" if name == "assertIsNone" else "first")
+            second = ast.Constant(value=None) if name == "assertIsNone" else _arg(node, 1, "second")
+            if first is None or second is None:
+                self.record(node)
+                return
+            if ast.dump(first) == ast.dump(second) or _constant(first) and _constant(second):
+                test.reason = "constant or always true assertion"
+            else:
+                _exact(test, first, second, self.record(node))
+            return
+        owner = _name(node.func.value) if isinstance(node.func, ast.Attribute) else ""
+        if (name.startswith("assert") or _CHECK_NAME.search(name) and name not in ("check_output", "check_call")
+                or name == "raises" or name == "fail" and owner in ("self", "pytest")):
+            check = self.record(node)
+            if name == "raises" or name.startswith("assertRaises"):
+                _error(test, node, check)
+            elif name in _LOOSE and args:
+                _loose(test, args[0], check)
+                if len(args) >= 2 and name in ("assertIn", "assertNotIn", "assertNotEqual", "assertGreater",
+                                               "assertGreaterEqual", "assertLess", "assertLessEqual"):
+                    _loose(test, args[1], check)
+            elif name in _DEFAULTS:
+                _tolerance(test, node, check)
+            return
+        if isinstance(node.func, ast.Name):
+            self.calls.append((name, node))
+        elif owner in ("self", "cls"):
+            self.calls.append((self.test.name.rpartition(".")[0] + "." + name, node))
+        self.generic_visit(node)
+
+
+def _functions(body, prefix=""):
+    for node in body:
+        if isinstance(node, ast.ClassDef):
+            yield from _functions(node.body, prefix + node.name + ".")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield prefix + node.name, node
+
+
+def _tests(text):
+    functions = dict(_functions(ast.parse(text.lstrip("\ufeff")).body))  # Python skips a byte order mark; ast does not
+    bodies, callers, tests = {}, defaultdict(list), {}
+    for name, node in functions.items():
+        body = bodies[name] = _Body(name, node)
+        if node.name.startswith("test"):
+            tests[name] = body.test
+        for target, call in body.calls:
+            callers[target].append((name, call))
+
+    # Propagate backwards. Even in a cycle each function reports to its callers just once.
+    pending = [name for name, body in bodies.items() if body.test.checks]
+    while pending:
+        for name, call in callers[pending.pop()]:
+            if not bodies[name].test.checks:
+                pending.append(name)
+            bodies[name].record(call)
+    for name, test in tests.items():
+        test.errors.sort(key=lambda e: e[2][0])
+        if not test.checks:
+            test.body = repr([ast.dump(s) for s in functions[name].body])
+    return tests
+
+
+def _widened(before, after):
+    for param, value in after.items():
+        if value is None:
+            continue
+        prior = before.get(param)
+        if prior is not None:
+            smaller = param in ("places", "decimal")
+            if (smaller and value < prior) or (not smaller and value > prior):
+                return param
+        elif param == "delta" and before.get("places") is not None:
+            # Rounding to n places accepts differences up to half a unit in the last place.
+            if value > 0 and math.log10(value) + math.log10(2) > -before["places"]:
+                return param
+        elif param == "places" and before.get("delta") is not None:
+            delta = before["delta"]
+            if delta == 0 or delta > 0 and math.log10(delta) + math.log10(2) < -value:
+                return param
+    return None
+
+
+def _tolerance_losses(old, new, exact):
+    # An insertion or reordering among repeated comparisons must not look like a tolerance change.
+    def identity(row):
+        key, values, _ = row
+        return key, tuple(values.items())
+
+    def changed(rows, skip):
+        for row in rows:
+            token = identity(row)
+            if skip[token]:
+                skip[token] -= 1
+            else:
+                yield row
+
+    unchanged = Counter(map(identity, old.tolerances)) & Counter(map(identity, new.tolerances))
+    previous = defaultdict(deque)
+    for key, values, check in changed(old.tolerances, unchanged.copy()):
+        previous[key].append((values, check))
+    for key, values, check in changed(new.tolerances, unchanged):
+        name, subject, expected = key
+        if previous[key]:
+            before, origin = previous[key].popleft()
+        elif (subject, expected) in exact:
+            # Switching from equality to a library's default precision is common.
+            origin = exact[subject, expected]
+            before = _DEFAULTS[name]
+        else:
+            continue
+        param = _widened(before, values)
+        if param:
+            yield "tolerance", "wider tolerance (%s)" % param, origin[1], check
+
+
+def _losses(old, new):
+    if old.checks and not new.checks:
+        reason = ": " + new.reason if new.reason else ""
+        yield "empty", "no real checks left" + reason, [c for _, c in old.checks], (new.line, new.body)
+        return
+
+    kept = {s for s, _, _, _ in new.exact}
+    had = {text for _, text in old.checks}
+    lost = defaultdict(list)
+    exact = {}
+    for subject, expected, equivalent, check in old.exact:
+        if subject not in kept:
+            lost[subject].append((equivalent, check))
+            exact[subject, expected] = check
+    for subject, how, check in new.loose:
+        if subject in lost and check[1] not in had:
+            before = [c for equivalent, (_, c) in lost[subject] if equivalent != how]
+            if before:
+                yield "loose", "exact comparison replaced by a looser check", before, check
+
+    if new.tolerances:
+        yield from _tolerance_losses(old, new, exact)
+
+    if len(old.errors) == len(new.errors):
+        for (types, match, origin), (now, pattern, check) in zip(old.errors, new.errors):
+            if _wider(types, now):
+                yield "error", "wider expected exception", origin[1], check
+            elif match and not pattern:
+                yield "error", "exception message match dropped or made universal", origin[1], check
+
+
+def _compare(path, old, new):
+    # One finding per kind. A grant for the first loss must not also cover a second one added later.
+    losses = defaultdict(list)
+    for kind, detail, before, check in _losses(old, new):
+        losses[kind].append((detail, before, check))
+    for kind, group in losses.items():
+        detail, _, (line, _) = group[0]
+        evidence = [(before, after) for _, before, (_, after) in group]
+        # The detector folds whitespace. Keep even spaces inside string literals significant.
+        content = repr((old.name, new.name, kind, evidence)).replace(" ", "\\x20")
+        yield Change(path, line, kind, "%s: %s" % (new.name, detail), content)
+
+
+def _moves(missing, added, pairs):
+    """Try qualified names across files first. Bare names must be unique among those still unpaired."""
+    for bare in (False, True):
+        left, right = defaultdict(list), defaultdict(list)
+        for source, index in ((missing, left), (added, right)):
+            for path, test in source:
+                name = test.name.rpartition(".")[2] if bare else test.name
+                index[name].append((path, test))
+        for name in list(left):
+            if len(left[name]) == len(right[name]) == 1:
+                path, new = right.pop(name)[0]
+                pairs.append((path, left.pop(name)[0][1], new))
+        missing = [item for group in left.values() for item in group]
+        added = [item for group in right.values() for item in group]
+    return missing
+
+
+def compare(files):
+    """(Changes, notices) for (new path, old text, new text) triples. Use "" for additions, None for unreadable."""
+    changes, notes, pairs = [], [], []
+    missing, added, notices = [], [], defaultdict(list)
+    for path, before, after in files:
+        if before is None or after is None:
+            notes.append(Notice(path, "test-not-compared", "could not read both versions of the Python tests"))
+            continue
+        try:
+            old, new = _tests(before), _tests(after)
+        except Exception as e:  # parser and AST traversal failures are notices, never a failed scan
+            notes.append(Notice(path, "test-not-compared", "could not parse the Python tests (%s)" % type(e).__name__))
+            continue
+        for name, test in old.items():
+            if name in new:
+                pairs.append((path, test, new[name]))
+            else:
+                missing.append((path, test))
+        for name, test in new.items():
+            if name not in old:
+                added.append((path, test))
+
+    for path, test in _moves(missing, added, pairs):
+        notices[path, "test-gone"].append(test.name)
+    for path, old, new in pairs:
+        found = list(_compare(path, old, new))
+        changes.extend(found)
+        if not found and (len(old.checks) > len(new.checks) or
+                          len(old.checks) + old.warnings > len(new.checks) + new.warnings):
+            notices[path, "test-fewer-checks"].append(new.name)
+
+    for (path, rule), names in notices.items():
+        label = "tests gone" if rule == "test-gone" else "fewer checks"
+        more = " and %d more" % (len(names) - 3) if len(names) > 3 else ""
+        notes.append(Notice(path, rule, "%s: %s%s" % (label, ", ".join(names[:3]), more)))
+    return changes, notes
