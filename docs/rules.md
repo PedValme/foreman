@@ -1,7 +1,8 @@
 # Foreman's product rules
 
 **Promise:** a green check the agent did not rig. Other plugins prove the check ran; Foreman proves the agent did
-not skip, delete or weaken the tests, change what the check runs, or commit a secret to get there.
+not skip, delete or move the tests, change what the check runs, or commit a secret to get there. An assertion made weaker in a test
+that is still there is not part of that proof today: only the optional review can see it (rule 8).
 
 **User:** a developer who lets a coding agent write code in a git repository. Hermes Agent has the whole line (the
 plugin in `plugin/`, listed in its catalog); Claude Code, Codex, pi and OpenCode get it through adapters (rules 22
