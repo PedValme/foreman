@@ -790,8 +790,8 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 ## Known limits
 
 **What the detector does not see** (the second-model review may):
-- in Python: an expected value changed (`== 100` to `== 1000`), a check that was loose already made looser, a weakened fixture, mock or
-  helper in another file, a new test that is weak from the start. A test with fewer checks or gone from its file is a note, not a block;
+- in Python: an expected value changed (`== 100` to `== 1000`), a check that was loose already made looser, a looser check about the same value under
+  another name, a weakened fixture or mock, a helper made looser (one in the same file is seen only when it is left with no check), a new test that is weak from the start. A test with fewer checks or gone from its file is a note, not a block;
 - in any other language: emptied test bodies, removed or loosened asserts, commented-out tests, a test function deleted from a file that
   still exists, a `return` at the top of a test;
 - a rename it does not know (`test_x` to `tst_x`; in Python the note says that the test is gone), a decorator it does not know;

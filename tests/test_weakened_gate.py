@@ -140,6 +140,10 @@ class Gate(GitRepoCase):
                               "Binary files a/tests/test_cost.py and b/tests/test_price.py differ")
         detector.findings_from_diff(binary, blob_text=self.repo.blob, notes=notes)
         self.assertEqual([(n.rule, n.file) for n in notes], [("test-not-compared", "tests/test_price.py")])
+        self.assertIn("similarity index 100%", diff)
+        notes.clear()  # a rename that says it changed and shows no change was not read
+        detector.findings_from_diff(diff.replace("similarity index 100%", "similarity index 80%"), blob_text=self.repo.blob, notes=notes)
+        self.assertEqual([(n.rule, n.file) for n in notes], [("test-not-compared", "tests/test_price.py")])
 
     def test_the_notes_are_for_the_person_not_in_the_agents_refusals(self):
         self.write("tests/test_more.py", BASE + "    assert other\n\ndef test_gone(): assert ok\n")

@@ -92,6 +92,11 @@ class Comparisons(unittest.TestCase):
             self.clean(EXACT, new)
             self.loss(new, new.replace("assert ready", "work()"), "empty")
 
+    def test_a_number_is_its_value(self):
+        for old in (EXACT, "assert price == pytest.approx(100, abs=1e-9)"):
+            self.loss(old, "assert price == pytest.approx(100.0, abs=50)", "tolerance")
+            self.clean(old, "assert price == pytest.approx(100.0, abs=1e-10)")
+
     def test_a_line_that_must_not_be_reached(self):
         for old in ("assert False", "assert 0, 'reached'", "self.assertTrue(False)", "self.assertFalse(True)"):
             self.loss(old, "pass", "empty")
@@ -332,6 +337,41 @@ class Pairing(unittest.TestCase):
                 self.assertEqual([c.kind for c in changes], ["loose"])
                 self.assertFalse(notes)
             self.assertEqual(weakened.compare([("p", weak, both)]), ([], []))
+
+    def test_a_definition_that_may_not_run_hides_nothing(self):
+        strong, empty = case(EXACT), case("pass")
+        inside = lambda head, body: head + "\n" + textwrap.indent(body, "    ")
+        for new in (empty + inside("if sys.version_info < (3,):", strong), empty + inside("for _ in ():", strong),
+                    empty + inside("while enabled:", strong),
+                    inside("try:", empty) + inside("except ImportError:", strong)):
+            changes, _ = weakened.compare([("p", strong, new)])
+            self.assertEqual([c.kind for c in changes], ["empty"], new)
+        optional = inside("try:", strong) + inside("except ImportError:", empty)
+        self.assertEqual(weakened.compare([("p", optional, optional)]), ([], []))
+        # both branches define it, or it comes last: what was above never runs
+        both = inside("if fast:", strong) + inside("else:", strong)
+        self.assertEqual(weakened.compare([("p", strong, empty + both)]), ([], []))
+        self.assertEqual(weakened.compare([("p", strong, inside("if fast:", empty) + strong)]), ([], []))
+
+    def test_a_helper_moved_away_and_one_replaced_here(self):
+        helper, test = "def same(r): assert r == 100\n", case("same(f())")
+        method = "class T:\n    def same(self, r): assert r == 100\n    def test_a(self): self.same(f())\n"
+        for new in ("", "from helpers import same\n", "from helpers import *\n"):
+            self.assertEqual(weakened.compare([("p", helper + test, new + test)]), ([], []))
+        self.assertEqual(weakened.compare([("p", method, method.replace("def same(self, r): assert r == 100", "x = 1"))]), ([], []))
+        for new in ("same = print\n", "same = lambda *a: None\n", "class same: pass\n", "if fast:\n    same = print\n",
+                    "def same(r): pass\n"):
+            changes, _ = weakened.compare([("p", helper + test, new + test)])
+            self.assertEqual([c.kind for c in changes], ["empty"], new)
+        for new in ("same = lambda self, r: None", "def setUp(self): self.same = print"):
+            changes, _ = weakened.compare([("p", method, method.replace("def same(self, r): assert r == 100", new))])
+            self.assertEqual([c.kind for c in changes], ["empty"], new)
+
+    def test_a_file_too_large_is_said(self):
+        changes, notes = weakened.compare([("p", case(EXACT), case("pass") + "#" * weakened._MOST)])
+        self.assertFalse(changes)
+        self.assertEqual([n.rule for n in notes], ["test-not-compared"])
+        self.assertIn("too large", notes[0].message)
 
     def test_helper_bodies_are_part_of_an_empty_tests_evidence(self):
         old = case("audit(r)") + "def audit(r): inner(r)\ndef inner(r): assert r\n"

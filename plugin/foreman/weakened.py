@@ -153,6 +153,12 @@ _DEFAULTS = {
 }
 
 
+def _expected(node):
+    """The value compared with: a number by its value, so `100.0` is `100`."""
+    number = _number(node)
+    return ast.dump(node) if number is None else number
+
+
 def _tolerance(test, call, check, subject=None, alternative=False):
     name = _call(call)
     if name == "isclose" and ((isinstance(call.func, ast.Attribute) and _name(call.func.value) in ("np", "numpy"))
@@ -184,7 +190,7 @@ def _tolerance(test, call, check, subject=None, alternative=False):
         delta = _arg(call, 4, "delta")
         if delta is not None:
             values = {"delta": _number(delta)}
-    key = (name, ast.dump(subject), ast.dump(expected), _number(expected))
+    key = (name, ast.dump(subject), _expected(expected), _number(expected))
     test.tolerances.append((key, values, check))
 
 
@@ -198,7 +204,7 @@ def _exact(test, left, right, check):
             equivalent = "true" if isinstance(expected, ast.Constant) and expected.value is True else None
             if _literal(expected) and _truth(expected) is False:
                 equivalent = "false"
-            test.exact.append((ast.dump(subject), ast.dump(expected), equivalent, check))
+            test.exact.append((ast.dump(subject), _expected(expected), equivalent, check))
 
 
 def _loose(test, subject, check, how="loose"):
@@ -443,7 +449,8 @@ class _Body(ast.NodeVisitor):
 
 
 def _functions(body, prefix="", has_base=False):
-    """Last definition in source order, retaining alternatives in mutually exclusive branches."""
+    """Every definition that may be the one that runs: a later one replaces the earlier, unless it is under an `if`, a
+    `try` or a loop that may not reach it. An `if` with both branches replaces too."""
     found = {}
     for node in body:
         if isinstance(node, ast.ClassDef):
@@ -451,12 +458,15 @@ def _functions(body, prefix="", has_base=False):
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             found[prefix + node.name] = [(node, has_base)]
         elif isinstance(node, ast.If):
-            branches = _functions(node.body, prefix, has_base)
-            for name, variants in _functions(node.orelse, prefix, has_base).items():
-                branches.setdefault(name, []).extend(variants)
-            found.update(branches)
-        elif isinstance(node, (ast.stmt, ast.ExceptHandler)):
-            found.update(_functions(ast.iter_child_nodes(node), prefix, has_base))
+            one, other = _functions(node.body, prefix, has_base), _functions(node.orelse, prefix, has_base)
+            for name in {**one, **other}:
+                before = [] if name in one and name in other else found.get(name, [])
+                found[name] = before + one.get(name, []) + other.get(name, [])
+        else:
+            parts = [getattr(node, part, None) or [] for part in ("body", "orelse", "finalbody")]
+            for part in parts + [h.body for h in getattr(node, "handlers", ())]:
+                for name, variants in _functions(part, prefix, has_base).items():
+                    found[name] = found.get(name, []) + variants
     return found
 
 
@@ -496,6 +506,7 @@ def _body_hashes(functions, callers, edges, tick):
 
 
 _PARSE_LOCK = threading.Lock()
+_MOST = 1 << 20  # characters: a syntax tree takes some 350 times its text, and nothing can stop the parser half way
 
 
 def _tests(text, tick, previous=()):
@@ -518,6 +529,13 @@ def _tests(text, tick, previous=()):
 
     callers, tests, edges = defaultdict(list), defaultdict(list), defaultdict(list)
     checking, calls = set(), set()
+    # `same = print` in this file is not a helper that moved to another one.
+    bound = set()
+    for n in ast.walk(tree) if previous else ():
+        if isinstance(n, ast.ClassDef):
+            bound.add(n.name)
+        elif isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Store):
+            bound.add(_name(n))
     for name, variants in functions.items():
         for node, has_base in variants:
             tick()
@@ -528,7 +546,7 @@ def _tests(text, tick, previous=()):
                 if target is not None:
                     callers[target].append((body, call))
                     edges[name].append(target)
-                elif (previous and (isinstance(call.func, ast.Name) or not bare[_call(call)])
+                elif (previous and _call(call) not in bound and (isinstance(call.func, ast.Name) or not bare[_call(call)])
                       and (name, _digest(ast.dump(call))) in previous):
                     body.record(call)  # a checking helper moved out of this file
             if body.test.checks:
@@ -714,6 +732,9 @@ def compare(files, deadline=None):
     for path, before, after in files:
         if before is None or after is None:
             notes.append(Notice(path, "test-not-compared", "could not read both versions of the Python tests"))
+            continue
+        if max(len(before), len(after)) > _MOST:
+            notes.append(Notice(path, "test-not-compared", "too large to compare (over 1 MB)"))
             continue
         try:
             old, calls = _tests(before, tick)

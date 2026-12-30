@@ -3710,7 +3710,8 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
         return part and not re.search(r"(?m)^(?:@@|Binary files |GIT binary patch)", part)
 
     new_files = added_from_name_status(name_status)
-    unchanged = {new for _, new in renamed if new.endswith(".py") and no_hunk(new)}
+    unchanged = {new for _, new in renamed if new.endswith(".py") and no_hunk(new)
+                 and "\nsimilarity index 100%" in per_file[new]}
     rebuilt.update((p, "") for p in new_files if p.endswith(".py") and no_hunk(p))
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
                    new_files=new_files, version_of=version_of, deadline=deadline,
