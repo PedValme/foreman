@@ -41,6 +41,16 @@ class _Test:
     loose: dict = field(default_factory=dict)
     tolerances: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    off: _Off | None = None
+    dynamic: bool = False
+
+
+@dataclass
+class _Off:
+    line: int
+    reason: str
+    evidence: str
+    group: str = ""
 
 
 def _name(node):
@@ -448,6 +458,200 @@ class _Body(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+_DEF = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _statements(body, optional=False, dead=None):
+    """Walk one namespace. A possible rebinding is not proof the old name was lost."""
+    for node in body:
+        yield node, optional, dead
+        if isinstance(node, _DEF + (ast.ClassDef,)):
+            continue
+        if isinstance(node, (ast.If, ast.While)):
+            truth = False if _name(node.test) == "TYPE_CHECKING" else _truth(node.test)
+            off = _Off(node.lineno, "unreachable branch", type(node).__name__ + _digest(ast.dump(node.test)))
+            yield from _statements(node.body, optional or truth is None, dead or (off if truth is False else None))
+            never = truth is True and isinstance(node, ast.If)
+            yield from _statements(node.orelse, optional or truth is None, dead or (off if never else None))
+        else:
+            for part in ("body", "orelse", "finalbody"):
+                yield from _statements(getattr(node, part, ()), True, dead)
+            for arm in getattr(node, "handlers", ()) or getattr(node, "cases", ()):
+                yield from _statements(arm.body, True, dead)
+
+
+def _targets(node):
+    if isinstance(node, (ast.Tuple, ast.List)):
+        for item in node.elts:
+            yield from _targets(item)
+    elif isinstance(node, ast.Starred):
+        yield from _targets(node.value)
+    elif isinstance(node, ast.Name):
+        yield node.id
+    elif isinstance(node, ast.Attribute):
+        for owner in _targets(node.value):
+            yield owner + "." + node.attr
+
+
+def _bindings(node):
+    """Targets and the expression supplying their value. Bare annotations bind nothing."""
+    if isinstance(node, (ast.Assign, ast.Delete)):
+        yield node.targets, getattr(node, "value", None)
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        yield [node.target], node.value
+    elif isinstance(node, (ast.For, ast.AsyncFor)):
+        if not isinstance(node.iter, (ast.List, ast.Tuple)) or node.iter.elts:
+            yield [node.target], node.iter
+    elif isinstance(node, (ast.With, ast.AsyncWith)):
+        for item in node.items:
+            if item.optional_vars:
+                yield [item.optional_vars], item.context_expr
+    elif isinstance(node, ast.Expr) and isinstance(node.value, ast.NamedExpr):
+        yield [node.value.target], node.value.value
+
+
+def _decorators(node):
+    dynamic = False
+    for decorator in node.decorator_list:
+        name = _call(decorator) or _name(decorator)
+        if name in ("fixture", "yield_fixture"):
+            return _Off(decorator.lineno, "fixture", _digest(ast.dump(decorator))), False
+        if name == "parametrize" and isinstance(decorator, ast.Call):
+            cases = _arg(decorator, 1, "argvalues")
+            if not isinstance(cases, (ast.Tuple, ast.List)):
+                dynamic = True
+            elif not cases.elts:
+                return _Off(decorator.lineno, "empty parametrization", _digest(ast.dump(decorator))), False
+    return None, dynamic
+
+
+class _Collection:
+    """Final bindings and collection share the same module and class namespaces.
+
+    Keep comparing bodies even in mixins. Only a switch out of collection or
+    the loss of a whole file needs to know what the runner takes.
+    """
+
+    def __init__(self, tree, tick):
+        self.tick = tick
+        self.off, self.replaced, self.nested = {}, {}, {}
+        self.bound, self.dynamic = set(), set()
+        self.plain = {"object"}
+        self.bases, self.mixins = {}, {}
+        self.scope(tree)
+        # A class with an ordinary name can still supply tests to a collected
+        # subclass. Walk the local bases once, even in a diamond.
+        pending = [name for name in self.bases if name not in self.mixins]
+        while pending:
+            name = pending.pop()
+            self.mixins.pop(name, None)
+            pending.extend(self.bases.pop(name, ()))
+
+    def locals(self, node, name, prefix):
+        pending = list(node.body)
+        while pending:
+            sub = pending.pop()
+            if isinstance(sub, _DEF + (ast.ClassDef, ast.Lambda)):
+                for inner in ast.walk(sub):
+                    if isinstance(inner, _DEF) and inner.name.startswith("test"):
+                        self.nested[inner.name] = _Off(inner.lineno, "nested function in " + name, name)
+                continue
+            if (prefix and isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store)
+                    and _name(sub.value) in ("self", "cls")):
+                self.bound.add(prefix + sub.attr)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                self.bound.add((name, sub.id))
+            pending.extend(ast.iter_child_nodes(sub))
+
+    def scope(self, scope, prefix="", parent=None, inherited_dynamic=False):
+        definitions, flags, constructors = {}, {}, {}
+        for node, optional, dead in _statements(scope.body):
+            if isinstance(node, _DEF + (ast.ClassDef,)):
+                self.tick()
+                name = prefix + node.name
+                if isinstance(node, _DEF):
+                    self.locals(node, name, prefix)
+                else:
+                    self.bound.add(name)
+                if dead and node.name in definitions:
+                    continue
+                if not dead and not optional:
+                    flags.pop(node.name, None)
+                    if node.name in definitions:
+                        previous, unreachable = definitions[node.name]
+                        if not unreachable and isinstance(node, ast.ClassDef):
+                            self.replaced[name] = _Off(node.lineno, "replaced by a class", node.name)
+                            continue
+                        if not unreachable and isinstance(previous, ast.ClassDef) and previous.name.startswith("Test"):
+                            self.replaced[name] = _Off(node.lineno, "replaced by a function", node.name)
+                            continue
+                    self.replaced.pop(name, None)
+                    if node.name in ("__init__", "__new__"):
+                        constructors[node.name] = node
+                definitions[node.name] = node, dead
+                continue
+            if dead:
+                continue
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    name = alias.asname or alias.name.split(".")[0]
+                    if not optional and name in definitions:
+                        source = getattr(node, "module", "") or ""
+                        self.replaced[prefix + name] = _Off(node.lineno, "replaced by import",
+                                                           source + "." + alias.name)
+                continue
+            for targets, value in _bindings(node):
+                names = [name for target in targets for name in _targets(target)]
+                self.bound.update(prefix + name for name in names)
+                if optional:
+                    continue
+                used = {n.id for n in ast.walk(value) if isinstance(n, ast.Name)} if value else set()
+                evidence = type(node).__name__ + (_digest(ast.dump(value)) if value else "")
+                disabled = isinstance(value, ast.Constant) and value.value is False
+                for name in names:
+                    if name == "__test__" or name.endswith(".__test__"):
+                        owner = name.rpartition(".")[0]
+                        if disabled:
+                            flags[owner] = _Off(node.lineno, name + " = False", prefix + evidence)
+                        else:
+                            flags.pop(owner, None)
+                    if name in ("__init__", "__new__"):
+                        if value is None:
+                            constructors.pop(name, None)
+                        else:
+                            constructors[name] = node
+                    if name in definitions and name not in used:
+                        reason = "name deleted" if value is None else "name rebound"
+                        self.replaced[prefix + name] = _Off(node.lineno, reason, evidence)
+
+        if prefix and constructors and prefix[:-1] in self.plain and not parent:
+            method, node = next(iter(constructors.items()))
+            parent = _Off(node.lineno, "class defines " + method, type(node).__name__ + method)
+        if prefix and not parent and "" not in flags:
+            self.bases[prefix[:-1]] = [b.id for b in scope.bases if isinstance(b, ast.Name)]
+        for short, (node, dead) in definitions.items():
+            name = prefix + short
+            decorator, dynamic = _decorators(node)
+            off = parent or flags.get("") or dead or self.replaced.get(name) or flags.get(short) or decorator
+            if isinstance(node, ast.ClassDef):
+                # An imported or otherwise unknown base may be a unittest.TestCase.
+                if all(isinstance(b, ast.Name) and b.id in self.plain for b in node.bases):
+                    self.plain.add(name)
+                    if not short.startswith("Test") and not off:
+                        self.mixins[name] = _Off(node.lineno, "class name is not collected", name, name)
+                self.scope(node, name + ".", off, dynamic or inherited_dynamic)
+            else:
+                if off:
+                    if prefix and (parent or flags.get("")) and not off.group:
+                        off = _Off(off.line, off.reason, off.evidence, prefix[:-1])
+                    self.off[name] = off
+                if dynamic or inherited_dynamic:
+                    self.dynamic.add(name)
+        for owner, off in flags.items():
+            if "." in owner:
+                self.off.setdefault(prefix + owner, off)
+
+
 def _functions(body, prefix="", has_base=False):
     """Every definition that may be the one that runs: a later one replaces the earlier, unless it is under an `if`, a
     `try` or a loop that may not reach it. An `if` with both branches replaces too."""
@@ -461,16 +665,18 @@ def _functions(body, prefix="", has_base=False):
             one, other = _functions(node.body, prefix, has_base), _functions(node.orelse, prefix, has_base)
             for name in {**one, **other}:
                 before = [] if name in one and name in other else found.get(name, [])
-                found[name] = before + one.get(name, []) + other.get(name, [])
+                before.extend(one.get(name, ()))
+                before.extend(other.get(name, ()))
+                found[name] = before
         else:
             parts = [getattr(node, part, None) or [] for part in ("body", "orelse", "finalbody")]
             for part in parts + [h.body for h in getattr(node, "handlers", ())]:
                 for name, variants in _functions(part, prefix, has_base).items():
-                    found[name] = found.get(name, []) + variants
+                    found.setdefault(name, []).extend(variants)
     return found
 
 
-def _body_hashes(functions, callers, edges, tick):
+def _body_hashes(functions, callers, edges, tick, replaced):
     """Hash callees before callers, once even for shared helpers. A cycle shares one digest.
 
     Kosaraju's two walks, iterative so a long chain needs no Python recursion.
@@ -500,6 +706,8 @@ def _body_hashes(functions, callers, edges, tick):
         for name in sorted(group):
             tick()
             body = [_digest(ast.dump(s)) for f, _ in functions[name] for s in f.body]
+            if name in replaced:
+                body.append(replaced[name].evidence)
             parts.append((name, body, [hashes[t] for t in edges[name] if t in hashes]))
         hashes.update(dict.fromkeys(group, _digest(repr(parts))))
     return hashes
@@ -514,6 +722,7 @@ def _tests(text, tick, previous=()):
     with _PARSE_LOCK, warnings.catch_warnings():
         warnings.filterwarnings("ignore", module=r"^<foreman-test>$")
         tree = ast.parse(text.lstrip("\ufeff"), filename="<foreman-test>")
+    collection = _Collection(tree, tick)
     functions = _functions(tree.body)
     bare = defaultdict(list)
     for name in functions:
@@ -527,33 +736,38 @@ def _tests(text, tick, previous=()):
             return method
         return bare[name][0] if len(bare[name]) == 1 else None
 
+    def moved(name, call):
+        short = _call(call)
+        if isinstance(call.func, ast.Name):
+            if short in collection.bound or (name, short) in collection.bound:
+                return False
+        elif bare[short] or name.rpartition(".")[0] + "." + short in collection.bound:
+            return False
+        return (name, _digest(ast.dump(call))) in previous
+
     callers, tests, edges = defaultdict(list), defaultdict(list), defaultdict(list)
     checking, calls = set(), set()
-    # `same = print` in this file is not a helper that moved to another one.
-    bound = set()
-    for n in ast.walk(tree) if previous else ():
-        if isinstance(n, ast.ClassDef):
-            bound.add(n.name)
-        elif isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Store):
-            bound.add(_name(n))
     for name, variants in functions.items():
         for node, has_base in variants:
             tick()
             body = _Body(name, node, has_base, resolve)
             if node.name.startswith("test"):
+                body.test.off = collection.off.get(name) or collection.mixins.get(name.rpartition(".")[0])
+                body.test.dynamic = name in collection.dynamic
                 tests[name].append(body.test)
+            if name in collection.replaced:
+                continue  # still defined, but callers can no longer reach its checks
             for target, call in body.calls:
                 if target is not None:
                     callers[target].append((body, call))
                     edges[name].append(target)
-                elif (previous and _call(call) not in bound and (isinstance(call.func, ast.Name) or not bare[_call(call)])
-                      and (name, _digest(ast.dump(call))) in previous):
+                elif previous and moved(name, call):
                     body.record(call)  # a checking helper moved out of this file
             if body.test.checks:
                 checking.add(name)
 
     # Propagate backwards. Even in a cycle each function reports to its callers just once.
-    hashes = _body_hashes(functions, callers, edges, tick)
+    hashes = _body_hashes(functions, callers, edges, tick, collection.replaced)
     pending = [name for name in functions if name in checking]
     while pending:
         target = pending.pop()
@@ -569,7 +783,7 @@ def _tests(text, tick, previous=()):
         for test in variants:
             test.errors.sort(key=lambda e: e[2][0])
             test.body = hashes[name]
-    return tests, calls
+    return tests, calls, collection.nested
 
 
 def _limits(name, values, expected):
@@ -708,18 +922,19 @@ def _moves(missing, added, pairs):
                 name = variants[0].name
                 index[name.rpartition(".")[2] if bare else name].append((path, variants))
         for name in list(left):
-            if len(left[name]) == len(right[name]) == 1:
+            if len(left[name]) == len(right.get(name, ())) == 1:
                 path, new = right.pop(name)[0]
                 pairs.append((path, left.pop(name)[0][1], new))
         missing = [item for group in left.values() for item in group]
         added = [item for group in right.values() for item in group]
-    return missing
+    return missing, set(right)
 
 
-def compare(files, deadline=None):
+def compare(files, deadline=None, renamed=()):
     """(Changes, notices) for (new path, old text, new text) triples. Use "" for additions, None for unreadable."""
     changes, notes, pairs = [], [], []
     missing, added, notices = [], [], defaultdict(list)
+    emptied, nested, switched = {}, {}, defaultdict(list)
     checking_time = False
 
     def tick():
@@ -737,13 +952,18 @@ def compare(files, deadline=None):
             notes.append(Notice(path, "test-not-compared", "too large to compare (over 1 MB)"))
             continue
         try:
-            old, calls = _tests(before, tick)
-            new, _ = _tests(after, tick, calls)
+            old, calls, inside = _tests(before, tick)
+            new, _, inner = _tests(after, tick, calls)
         except Exception as e:  # parser and AST traversal failures are notices, never a failed scan
             if checking_time:
                 raise
             notes.append(Notice(path, "test-not-compared", "could not parse the Python tests (%s)" % type(e).__name__))
             continue
+        if not any(t[0].off is None for t in new.values()):
+            lines = re.split(r"\r\n?|\n", after)
+            emptied[path] = next((i for i, line in enumerate(lines, 1) if line.strip()), 1)
+        for name in inner.keys() - inside.keys():
+            nested[path, name] = inner[name]
         for name, test in old.items():
             if name in new:
                 pairs.append((path, test, new[name]))
@@ -753,11 +973,40 @@ def compare(files, deadline=None):
             if name not in old:
                 added.append((path, test))
 
-    for path, variants in _moves(missing, added, pairs):
-        notices[path, "test-gone"].append(variants[0].name)
+    def reported(path, name):
+        return any((path, part) in renamed for part in name.split("."))
+
+    # Only unmatched losses count against a file. When a move is ambiguous
+    # we still tell the reader, but cannot say which file lost the test.
+    gone = defaultdict(list)
+    unmatched, ambiguous = _moves(missing, added, pairs)
+    for path, variants in unmatched:
+        tick()
+        test = variants[0]
+        short = test.name.rpartition(".")[2]
+        if reported(path, test.name):
+            continue
+        if not test.off and (path, short) in nested:
+            off = nested[path, short]
+            switched[path, test.name].append((test, test.name, off))
+            continue
+        if path in emptied and not test.off and short not in ambiguous:
+            gone[path].append((test.name, test.body))
+        notices[path, "test-gone"].append(test.name)
+    for path, lost in gone.items():
+        names = ", ".join(name for name, body in lost[:3])
+        detail = "no tests left in the file (%d gone: %s)" % (len(lost), names)
+        changes.append(Change(path, emptied[path], "gone", detail, _digest(repr(("gone", lost)))))
+        del notices[path, "test-gone"]
     failed = set()
     for path, left, right in pairs:
         if path in failed:
+            continue
+        old, new = left[0], right[0]
+        if not old.off and new.off:
+            tick()
+            if not reported(path, old.name) and not (old.dynamic and new.off.reason == "empty parametrization"):
+                switched[path, new.off.group or new.name].append((old, new.name, new.off))
             continue
         # Pair branches in source order. When a test splits, compare every arm with its predecessor.
         for i in range(max(len(left), len(right))):
@@ -775,6 +1024,12 @@ def compare(files, deadline=None):
                               len(old.checks) + old.warnings > len(new.checks) + new.warnings):
                 notices[path, "test-fewer-checks"].append(new.name)
 
+    for (path, name), losses in switched.items():
+        off = losses[0][2]
+        evidence = [(old.name, old.body, new, why.reason, why.evidence) for old, new, why in losses]
+        label = losses[0][1] if len(losses) == 1 else name
+        detail = "%s: no longer collected (%s)" % (label, off.reason)
+        changes.append(Change(path, off.line, "skipped", detail, _digest(repr(evidence))))
     for (path, rule), names in notices.items():
         if path in failed:
             continue

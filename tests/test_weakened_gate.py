@@ -43,6 +43,75 @@ class Gate(GitRepoCase):
             code = detector.main(["main", "--repo", self.root, *args])
         return code, out.getvalue()
 
+    def same_finding(self, rule, message="edit"):
+        self.git("add", "tests")
+        report = detector.scan_worktree(self.repo, staged_only=True, extra_messages=message)
+        self.assertFalse(report.notes)
+        staged, = report.findings
+        self.assertEqual(staged.rule, rule)
+        self.assertTrue(staged.fingerprint)
+        self.commit(message)
+        branch = detector.scan_range(self.repo, "HEAD^")
+        notes = []
+        diff = self.git("diff", "-M", "HEAD^", "HEAD")
+        remote = detector.findings_from_diff(diff, messages=message, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual(branch.findings, [staged])
+        self.assertEqual(remote, [staged])
+        self.assertFalse(branch.notes or notes)
+        return staged
+
+    def test_no_tests_left(self):
+        self.write(PATH, "")
+        finding = self.same_finding("test-weakened")
+        self.assertIn("no tests left in the file (1 gone: test_price)", finding.message)
+        self.assertFalse(finding.allowed)
+
+    def test_renamed_file_left_with_no_tests(self):
+        header = "# A shared helper for computing prices.\n" * 10
+        self.write(PATH, header + BASE)
+        self.commit("header")
+        path = "tests/test_price.py"
+        self.git("mv", PATH, path)
+        self.write(path, header)
+        finding = self.same_finding("test-weakened", detector.MARKER + " " + path + ": retired")
+        self.assertTrue(finding.allowed)
+        self.assertEqual(finding.file, path)
+
+    def test_disabling_line_and_distinct_grants(self):
+        marker = "  # " + detector.MARKER + " retired\n"
+        self.write(PATH, BASE + "test_price.__test__ = False" + marker)
+        finding = self.same_finding("test-skipped")
+        self.assertTrue(finding.allowed)
+        for statement, same in (("test_price.__test__ = False", True), ("test_price = None", False),
+                                ("del test_price", False)):
+            self.write(PATH, "\n" + BASE + statement + marker)
+            other, = detector.scan_worktree(self.repo, against="main").allowed
+            self.assertEqual(finding.fingerprint == other.fingerprint, same)
+        self.write(PATH, BASE + "del test_price\n" + marker)
+        self.assertTrue(detector.scan_worktree(self.repo, against="main").blockers)
+
+    def test_sole_helper_replaced(self):
+        source = "def same(r): assert r == 100\ndef test_price(): same(cost())\n"
+        self.write(PATH, source)
+        self.commit("extract")
+        self.write(PATH, source + "same = lambda *args: None\n")
+        finding = self.same_finding("test-weakened")
+        self.assertIn("no real checks left", finding.message)
+        self.assertFalse(finding.allowed)
+
+    def test_no_duplicate_for_disabling_renames_and_skip_markers(self):
+        self.write(PATH, BASE.replace("def test_price", "def _test_price"))
+        self.assertIn("renamed from", self.same_finding("test-skipped").message)
+        suite = "class TestPrice:\n    def test_a(self): assert price\n"
+        self.write(PATH, suite)
+        self.commit("suite")
+        self.write(PATH, suite.replace("TestPrice", "_TestPrice"))
+        self.assertIn("renamed from", self.same_finding("test-skipped").message)
+        self.write(PATH, BASE)
+        self.commit("function")
+        self.write(PATH, BASE.replace("def test_price", "@pytest.mark." + "skip\ndef test_price"))
+        self.same_finding("test-skipped")
+
     def test_staged_commit_push_range_and_remote_diff_agree(self):
         self.write(PATH, LOOSE)
         self.assertIsNone(self.terminal("git commit -m edit"))
@@ -189,7 +258,12 @@ class Gate(GitRepoCase):
         self.assertEqual(self.cli()[0], 0)
 
     def test_notice_does_not_hold_the_commit_or_fail_ci(self):
-        self.write(PATH, "# retired\n")
+        kept = "def test_kept(): assert ok\n"  # a file left with no test at all is refused
+        self.write(PATH, BASE + "\n" + kept)
+        self.commit("two tests")
+        self.git("branch", "-f", "main", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(PATH, "# retired\n" + kept)
         self.git("add", PATH)
         self.assertIsNone(self.terminal("git commit -m retire"))
         self.commit("retire")
