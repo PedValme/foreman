@@ -292,7 +292,7 @@ class Dialog(GitRepoCase):
         def reply(h, request):
             runs.append(request["answer"])
             self.assertTrue(h.attended())
-            return {"reply": "merged"} if request["answer"] else {"question": {"id": "q1", "question": "Merge PR #7 (abc1234)?", "options": [
+            return {"reply": "merged"} if request["answer"] else {"question": {"id": "q1", "question": "`/foreman reject 7 [note]` posts these.\nMerge PR #7 (abc1234)?", "options": [
                 {"value": "merge", "label": "Merge PR #7"}, {"value": "cancel", "label": "Cancel"}]}}
         with mock.patch.object(codex.neutral, "answer", side_effect=reply):
             self.codex.pick = lambda form: {"action": "cancel"}
@@ -301,6 +301,8 @@ class Dialog(GitRepoCase):
             self.codex.pick = picks("merge")
             self.assertEqual(self.typed("foreman merge 7"), "merged")
         self.assertEqual(runs[1:], [None, {"id": "q1", "value": "merge"}])
+        for form in self.codex.forms:  # the command as Codex's prompt takes it
+            self.assertIn("`foreman reject 7 [note]` posts these.\nMerge PR #7 (abc1234)?", form["message"])
         self.assertEqual(self.codex.forms[0]["requestedSchema"]["properties"][codex_dialog.FIELD]["enum"][0], "cancel")
 
     def test_a_rejection_posts_only_what_the_dialog_showed(self):

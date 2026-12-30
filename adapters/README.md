@@ -44,7 +44,7 @@ gate**, its hooks marked as failed. Not seen there: the panels, the questions to
 
 None is published yet. Each was seen in real sessions on macOS (Claude Code 2.1.331, Codex CLI 0.171.0, pi 1.5.0,
 OpenCode 2.3.2), and the gate and the review at the end of the turn again on Claude Code 2.1.358, Codex CLI 0.180.0, pi
-1.11.0 and OpenCode 2.6.7, with a stand-in for the model; each harness's own README says exactly what was seen, what was only read, and its limits.
+1.11.0 and 1.12.0, and OpenCode 2.6.7 and 2.7.0, with a stand-in for the model; each harness's own README says exactly what was seen, what was only read, and its limits.
 
 ## Install from the repository
 
@@ -75,7 +75,7 @@ enabled"; OpenCode installed `git+https://github.com/PedValme/foreman.git` into 
 
 | | Claude Code | Codex | pi | OpenCode 2 |
 |---|---|---|---|---|
-| A rigged commit, push or pull request; an agent-run merge (unless the base names [an external check](../plugin/README.md#letting-the-agent-merge-under-an-external-check); tested, not seen in a session) | refused | refused | refused | refused |
+| A rigged commit, push or pull request; an agent-run merge (unless the base names [an external check](../plugin/README.md#letting-the-agent-merge-under-an-external-check)) | refused | refused | refused | refused |
 | A write that switches off a test | `Write`, `Edit` | `apply_patch` | `write`, `edit` | `write`, `edit`, `patch` |
 | The agent's edit of a Hermes home's `config.yaml` | refused | refused | refused | refused |
 | A turn that left one behind is sent back once | `Stop` | `Stop` | `agent_before_settle` | `experimental.idle` |
@@ -167,6 +167,12 @@ The reviewer picked from the list, with its thinking level in pi and its variant
 
 ## Merge and reject, on pi and in OpenCode's TUI
 
+The merge as it is now was seen in the four, in a terminal on macOS with stand-ins for the model, the reviewer and GitHub (Claude Code
+2.1.358, Codex 0.180.0, pi 1.12.0, OpenCode 2.7.0): the question with no review stored, **Review first**, the question again with
+the block's findings, starting on Cancel (in Claude Code, a card whose first button is Cancel), and **Merge anyway**, which merged the commit shown; on pi and OpenCode also Cancel, which
+merged nothing. So was the agent's own merge under an external check, without a terminal: typed in other words it was
+refused with the command to type; that command was refused while the check had not ended, and merged once it was green.
+
 `/foreman merge <pr>` and `/foreman reject <pr> [--close] [note]` are the board's own commands too, and they write
 to GitHub as you. What Hermes gives the board for that is its terminal tool behind its approval; here it is
 Foreman's own `gh` process (no shell, gh's own login, only `gh pr merge`, `gh pr comment` and `gh pr close`),
@@ -186,7 +192,7 @@ your answer counts only if the question is still the same one (the same commit, 
 a dialog you close, answers at once: nothing is computed again and no review is started.
 
 Seen on pi 1.5.0 in its terminal UI, on throwaway pull requests of the demo repository, when a merge still made the review itself (what
-"reviewed" means below; the dialogs as they are now were only tested, with a stand-in for each harness): `/foreman merge 19` reviewed
+"reviewed" means below): `/foreman merge 19` reviewed
 it, asked in pi's selector with the commit and the command it would run, and merged it by squash; `/foreman reject
 20 --close <note>` asked first (closing the selector with Escape posted nothing), then posted the reasons signed
 "from pi" and closed it; with `-p` both answered "nobody is attending" and did nothing.
