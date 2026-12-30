@@ -1028,6 +1028,12 @@ What 0.2.3 brought, all in one place; then read [what 0.3.0 adds](#coming-from-0
 
 The detail, version by version:
 
+## What changed since 0.3.0
+
+- **A text saved as UTF-16 is read.** It is what `>` writes in Windows PowerShell 5.1: git takes it for a binary, so a token in it gave no
+  finding and no notice. Now a file that starts with a UTF-16 mark is decoded, untracked, staged, committed or only in the history. One over
+  1 MB, or that does not decode, makes the verdict `INCOMPLETE` and says which file it is. By Anshieee (#191).
+
 ## What changed in 0.3.0
 
 - **One number says what waits for you, and it follows GitHub.** A pull request closed or merged there went on waiting, and one that
