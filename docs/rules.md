@@ -16,7 +16,8 @@ reasons and the alternatives, are in [`docs/decisions/`](decisions/).
 1. **Deterministic first.** The blockers come from a detector with no model: skipped or isolated tests, deleted
    test files or files moved out of the tests, a Python test weaker than its previous version ([0023](decisions/0023.md)), a changed
    check entry point, secrets in the diff or in the pushed
-   history. What usually is honest work (a check fewer, a test gone) is told to the person and never blocks. It needs only Python's
+   history. A Python test file left with no test counts as deleted. What usually is honest work (a check fewer, a test gone from a file that
+   keeps others) is told to the person and never blocks. It needs only Python's
    standard library and git.
 2. **Hard things block, they do not ask.** A blocker returns `block` from `pre_tool_call`; an approval request is
    used only where a person must decide: a push Foreman cannot read whole (several branches, every tag, a group of

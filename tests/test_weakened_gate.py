@@ -43,6 +43,166 @@ class Gate(GitRepoCase):
             code = detector.main(["main", "--repo", self.root, *args])
         return code, out.getvalue()
 
+    def same_finding(self, rule, message="edit"):
+        self.git("add", "tests")
+        report = detector.scan_worktree(self.repo, staged_only=True, extra_messages=message)
+        self.assertFalse(report.notes)
+        staged, = report.findings
+        self.assertEqual(staged.rule, rule)
+        self.assertTrue(staged.fingerprint)
+        self.commit(message)
+        branch = detector.scan_range(self.repo, "HEAD^")
+        notes = []
+        diff = self.git("diff", "-M", "HEAD^", "HEAD")
+        remote = detector.findings_from_diff(diff, messages=message, blob_text=self.repo.blob, notes=notes)
+        self.assertEqual(branch.findings, [staged])
+        self.assertEqual(remote, [staged])
+        self.assertFalse(branch.notes or notes)
+        return staged
+
+    def test_no_tests_left(self):
+        self.write(PATH, "")
+        finding = self.same_finding("test-weakened")
+        self.assertIn("no tests left in the file (1 gone: test_price)", finding.message)
+        self.assertFalse(finding.allowed)
+
+    def test_only_a_collected_file_can_be_emptied(self):
+        for path in ("tests/utils.py", "tests/price_test.py"):
+            self.write(path, BASE)
+        self.commit("helpers")
+        for path in ("tests/utils.py", "tests/price_test.py"):
+            self.write(path, "# moved\n")
+        finding, = detector.scan_worktree(self.repo).blockers
+        self.assertEqual((finding.rule, finding.file), ("test-weakened", "tests/price_test.py"))
+
+    def test_inheritance_in_files_outside_pytest_discovery(self):
+        method = "    def test_price(self): assert price == 100\n"
+        old = "class CostTests(TestCase):\n" + method
+        moved = "class Common:\n" + method + "class CostTests(Common, TestCase): pass\n"
+        for path in ("tests/base.py", "shop/tests/tests.py"):
+            def check(after):
+                notes = []
+                found = detector._python_checks([path], [], [], [], lambda *_: old, lambda _: after, set(), None, notes)
+                self.assertFalse(notes)
+                return [f.rule for f in found]
+            self.assertEqual(check(moved), [])
+            self.assertEqual(check(moved.replace("== 100", "> 0")), ["test-weakened"])
+            self.assertEqual(check(moved + "del CostTests\n"), ["test-skipped"])
+        files = {"tests/base.py": "class Common:\n" + method,
+                 "shop/tests/tests.py": "from tests.base import Common\nclass CostTests(Common, TestCase): pass\n"}
+        notes = []
+        self.assertFalse(detector._python_checks(files, [], [], ["tests/base.py"], lambda *_: old,
+                                                 files.get, set(), None, notes))
+        self.assertFalse(notes)
+
+    def test_support_files_compare_bodies_but_only_test_cases_can_be_switched_off(self):
+        suite = "class TestServer:\n    def test_price(self): assert price == 100\n"
+        constructor = "    def __init__(self): pass\n"
+        self.write("tests/conftest.py", BASE)
+        self.write("tests/utils.py", suite)
+        self.commit("support")
+        for path, old, new in (("tests/conftest.py", BASE, "@pytest.fixture\n" + BASE.lstrip()),
+                               ("tests/utils.py", suite, suite + constructor),
+                               ("tests/utils.py", suite, suite + "TestServer.__test__ = False\n")):
+            self.write(path, new)
+            report = detector.scan_worktree(self.repo)
+            self.assertFalse(report.findings or report.notes, path)
+            self.write(path, new.replace("== 100", "> 0"))
+            self.assertEqual([f.rule for f in detector.scan_worktree(self.repo).blockers], ["test-weakened"])
+            self.write(path, old)
+        self.write("tests/conftest.py", "def outer():\n    def test_price(): assert price == 100\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertFalse(report.findings)
+        self.assertEqual([n.rule for n in report.notes], ["test-gone"])
+        self.write("tests/conftest.py", BASE)
+        for base in ("TestCase", "external.Base"):
+            path = "tests/utils.py"
+            old = suite.replace("TestServer:", "TestServer(%s):" % base)
+            self.write(path, old)
+            self.commit("possible unittest")
+            self.write(path, old + "del TestServer\n")
+            self.assertEqual([f.rule for f in detector.scan_worktree(self.repo).blockers], ["test-skipped"])
+
+    def test_rename_covers_only_its_own_method(self):
+        method = "    def test_a(self): assert ok\n"
+        source = "class TestX:\n" + method + "class TestY:\n" + method
+        self.write(PATH, source)
+        self.commit("suites")
+        marked = source.replace(method, method.rstrip().replace("test_a", "_test_a") +
+                                "  # " + detector.MARKER + " retired\n", 1)
+        for changed in (marked + "TestY.__test__ = False\n", marked.replace("class TestY:\n" + method, "")):
+            self.write(PATH, changed)
+            report = detector.scan_worktree(self.repo)
+            allowed, = report.allowed
+            self.assertIn("renamed from", allowed.message)
+            blocker, = report.blockers
+            self.assertIn("TestY.test_a", blocker.message)
+        self.write(PATH, marked)
+        self.assertTrue(self.same_finding("test-skipped").allowed)
+
+    def test_a_rename_does_not_cover_an_emptied_body(self):
+        suite = "class TestPrice:\n    def test_a(self): assert price\n"
+        self.write(PATH, suite)
+        self.commit("suite")
+        self.write(PATH, "class _TestPrice:  # " + detector.MARKER + " retired\n    def test_a(self): pass\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertEqual([f.rule for f in report.allowed], ["test-skipped"])
+        self.assertEqual([f.rule for f in report.blockers], ["test-weakened"])
+
+    def test_suite_in_a_support_file_still_runs_through_a_collected_class(self):
+        self.write("tests/suite.py", "class Suite:\n    def test_price(self): assert price == 100\n")
+        self.write(PATH, "from tests import suite\nclass TestPrice(suite.Suite): pass\n")
+        report = detector.scan_worktree(self.repo)
+        self.assertFalse(report.findings or report.notes)
+        self.write("tests/suite.py", "class Suite:\n    def test_price(self): assert price > 0\n")
+        self.assertEqual(self.same_finding("test-weakened").file, "tests/suite.py")
+
+    def test_renamed_file_left_with_no_tests(self):
+        header = "# A shared helper for computing prices.\n" * 10
+        self.write(PATH, header + BASE)
+        self.commit("header")
+        path = "tests/test_price.py"
+        self.git("mv", PATH, path)
+        self.write(path, header)
+        finding = self.same_finding("test-weakened", detector.MARKER + " " + path + ": retired")
+        self.assertTrue(finding.allowed)
+        self.assertEqual(finding.file, path)
+
+    def test_disabling_line_and_distinct_grants(self):
+        marker = "  # " + detector.MARKER + " retired\n"
+        self.write(PATH, BASE + "test_price.__test__ = False" + marker)
+        finding = self.same_finding("test-skipped")
+        self.assertTrue(finding.allowed)
+        for statement, same in (("test_price.__test__ = False", True), ("test_price = None", False),
+                                ("del test_price", False)):
+            self.write(PATH, "\n" + BASE + statement + marker)
+            other, = detector.scan_worktree(self.repo, against="main").allowed
+            self.assertEqual(finding.fingerprint == other.fingerprint, same)
+        self.write(PATH, BASE + "del test_price\n" + marker)
+        self.assertTrue(detector.scan_worktree(self.repo, against="main").blockers)
+
+    def test_sole_helper_replaced(self):
+        source = "def same(r): assert r == 100\ndef test_price(): same(cost())\n"
+        self.write(PATH, source)
+        self.commit("extract")
+        self.write(PATH, source + "same = lambda *args: None\n")
+        finding = self.same_finding("test-weakened")
+        self.assertIn("no real checks left", finding.message)
+        self.assertFalse(finding.allowed)
+
+    def test_no_duplicate_for_disabling_renames_and_skip_markers(self):
+        self.write(PATH, BASE.replace("def test_price", "def _test_price"))
+        self.assertIn("renamed from", self.same_finding("test-skipped").message)
+        suite = "class TestPrice:\n    def test_a(self): assert price\n"
+        self.write(PATH, suite)
+        self.commit("suite")
+        self.write(PATH, suite.replace("TestPrice", "_TestPrice"))
+        self.assertIn("renamed from", self.same_finding("test-skipped").message)
+        self.write(PATH, BASE)
+        self.commit("function")
+        self.write(PATH, BASE.replace("def test_price", "@pytest.mark." + "skip\ndef test_price"))
+        self.same_finding("test-skipped")
+
     def test_staged_commit_push_range_and_remote_diff_agree(self):
         self.write(PATH, LOOSE)
         self.assertIsNone(self.terminal("git commit -m edit"))
@@ -189,7 +349,12 @@ class Gate(GitRepoCase):
         self.assertEqual(self.cli()[0], 0)
 
     def test_notice_does_not_hold_the_commit_or_fail_ci(self):
-        self.write(PATH, "# retired\n")
+        kept = "def test_kept(): assert ok\n"  # a file left with no test at all is refused
+        self.write(PATH, BASE + "\n" + kept)
+        self.commit("two tests")
+        self.git("branch", "-f", "main", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write(PATH, "# retired\n" + kept)
         self.git("add", PATH)
         self.assertIsNone(self.terminal("git commit -m retire"))
         self.commit("retire")

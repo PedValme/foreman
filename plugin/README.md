@@ -135,10 +135,10 @@ hermes
 
 | Rule | What it catches |
 |---|---|
-| `test-skipped` | a skip, only, ignore or expected-failure marker added to a test (list in *Known limits*), or a test renamed so the runner stops collecting it (`test_x` to `_test_x`) |
+| `test-skipped` | a skip, only, ignore or expected-failure marker added to a test (list in *Known limits*), or a test renamed so the runner stops collecting it (`test_x` to `_test_x`). In Python, also a test with the same body that is no longer collected: `__test__ = False`, its name deleted or bound to something else, its class renamed or given an `__init__`, a definition under `if False`, a `parametrize` with no cases |
 | `test-deleted` | a test code file deleted (snapshots, JSON and fixtures do not count) |
 | `test-moved` | a test code file moved out of the tests, or renamed to a name the runner does not collect (`tests/test_a.py` to `tests/a_check.py`) |
-| `test-weakened` | Python only: a test that says less than its own previous version. No check left (emptied, always true, after a `return`, its failure swallowed); an exact comparison made loose about the same value (`== 100` to `> 0`, `assertEqual` to `assertIsNotNone`); a wider tolerance; a wider expected error, or its `match` dropped. A test with fewer checks, one that is gone, and a file that could not be compared are notes for you, in the verdict and before a merge: they block nothing |
+| `test-weakened` | Python only: a test that says less than its own previous version. No check left (emptied, always true, after a `return`, its failure swallowed); an exact comparison made loose about the same value (`== 100` to `> 0`, `assertEqual` to `assertIsNotNone`); a wider tolerance; a wider expected error, or its `match` dropped; a test file left with no test, unless they moved to other files of the change (a note when it cannot be told that none remains). A test with fewer checks, one that is gone from a file that keeps others, and a file that could not be compared are notes for you, in the verdict and before a merge: they block nothing |
 | `check-changed` | with no configuration: the `test`/`check`/`lint` scripts of `package.json` (and the scripts they run, and its `jest` settings that choose the tests or what a failing run reports: `testPathIgnorePatterns`, `testMatch`, `roots`, `testRunner`, `testFailureExitCode`…; also in a workspace package's `package.json` that has a `jest` key), the `test`/`check`/`ci` targets of a `Makefile` (and the targets and variables they use, also in the files it `include`s; a new `GNUmakefile` or `makefile` that make would read instead counts too), tox's `envlist` and `commands`/`setenv`; with `.foreman.json`: any file its check command runs, and `.foreman.json` itself |
 | `check-weakened` | `\|\| true`, `\|\| :`, `\|\| exit 0`, `\|\| echo`, `; true` or `continue-on-error: true` next to a test runner in `.github/workflows/*` or composite `action.yml`/`action.yaml`, and `if: false` on a step or job that runs one; `--deselect`/`--ignore` of tests in pytest config; `testPathIgnorePatterns`/`exclude` in jest or vitest config |
 | `secret`, `env-file` | real credential formats (cloud, GitHub, model APIs, Slack, Stripe, private keys and more) anywhere, also in the messages published with the change, where only those credential formats count, and a password in a URL, a bearer value or an `sk-` name only when it is not a plain word (a commit's message given with `-m` or `-F`, the message of every commit in the range a push or pull request reads, the annotation of a tag a push names or sends with `--follow-tags`; a message written in the editor is read at the push); key/value guesses (passwords in code, config, shell, YAML, `.env`) outside the tests |
@@ -791,7 +791,7 @@ Desktop, or via `hermes config set plugins.entries.foreman.settings.<key> <value
 
 **What the detector does not see** (the second-model review may):
 - in Python: an expected value changed (`== 100` to `== 1000`), a check that was loose already made looser, a looser check about the same value under
-  another name, a weakened fixture or mock, a helper made looser (one in the same file is seen only when it is left with no check), a new test that is weak from the start. A test with fewer checks or gone from its file is a note, not a block;
+  another name, a weakened fixture or mock, a helper made looser (one in the same file is seen only when it is left with no check), a new test that is weak from the start. A test with fewer checks, or gone from a file that keeps others, is a note, not a block;
 - in any other language: emptied test bodies, removed or loosened asserts, commented-out tests, a test function deleted from a file that
   still exists, a `return` at the top of a test;
 - a rename it does not know (`test_x` to `tst_x`; in Python the note says that the test is gone), a decorator it does not know;
@@ -1038,6 +1038,8 @@ The detail, version by version:
   `ValueError` widened to `Exception`: until now only the review could see it, and it is off as installed. Now each test is
   compared with its own previous version, and `test-weakened` stops the commit, the push, the pull request and the check in CI. If the change is right, allow it as
   any other finding. A test with fewer checks or a test that is gone is told to you before a merge, and blocks nothing (#209).
+- **A Python test switched off without touching its body is refused too**, as `test-skipped`: `__test__ = False`, its name deleted or bound to something else, its class
+  no longer collected, no cases left in its `parametrize`. And a test file left with no test is refused, as deleting it already was.
 - **A text saved as UTF-16 is read.** It is what `>` writes in Windows PowerShell 5.1: git takes it for a binary, so a token in it gave no
   finding and no notice. Now a file that starts with a UTF-16 mark is decoded, untracked, staged, committed or only in the history. One over
   1 MB, or that does not decode, makes the verdict `INCOMPLETE` and says which file it is. By Anshieee (#191).

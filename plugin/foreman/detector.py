@@ -1431,7 +1431,7 @@ def disabled_by_rename(path: str, removed: list, added_line: str) -> str:
 
 
 
-def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
+def _renamed_tests(rows: list, diff: str, deadline: Optional[float], python_renames=None) -> list:
     """Findings for test definitions removed from a test file and re-added there under a name the runner does not
     collect. ``rows`` are ``_iter_new_side`` rows of the same diff."""
     removed_by_path = {}
@@ -1463,6 +1463,8 @@ def _renamed_tests(rows: list, diff: str, deadline: Optional[float]) -> list:
         old = next((o for o in (disabled_by_rename(path, net, c) for c in [text[1:]] + pieces(text[1:], path)) if o),
                    None)
         if old:
+            if python_renames is not None and path.endswith(".py"):
+                python_renames.add((path, line, old))
             after = [r[2][1:] for r in rows[i + 1:i + 3] if r[0] == path]
             found.append(finding("test-skipped", path, line, "renamed from `%s`, so the runner no longer collects it"
                                  % old, allowed=MARKER in text, content=text[1:], following=next_nonempty(after)))
@@ -1683,7 +1685,8 @@ def _file_above(text_of: Optional[Callable[[str], Optional[str]]], path: str, li
 def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: Iterable = (),
            allowed_paths: Iterable[str] = (), new_files: Iterable[str] = (),
            version_of: Optional[Callable[[str], str]] = None, deadline: Optional[float] = None,
-           text_of: Optional[Callable[[str], Optional[str]]] = None, unresolved: Optional[list] = None) -> list:
+           text_of: Optional[Callable[[str], Optional[str]]] = None, unresolved: Optional[list] = None,
+           python_renames=None) -> list:
     """Blockers in a unified diff, the deleted and renamed paths and, optionally, the per-commit history.
     ``text_of(path)`` is a file's new content, None when it is not known.
     ``new_files`` are files the change adds (a conditional skip in a new test file is legitimate);
@@ -1725,7 +1728,7 @@ def detect(diff: str, deleted: Iterable[str] = (), history: str = "", renamed: I
         unresolved[:] = list(dict.fromkeys(unresolved))
     found += _attribute_findings(rows, allowed_paths, version)
     at = {(f.file, f.line) for f in found}
-    found += [f for f in _renamed_tests(rows, diff, deadline) if (f.file, f.line) not in at]
+    found += [f for f in _renamed_tests(rows, diff, deadline, python_renames) if (f.file, f.line) not in at]
     for path in deleted:
         if is_test_code(path):
             found.append(finding("test-deleted", path, 0, allowed=path in allowed_paths, version="deleted"))
@@ -3257,14 +3260,15 @@ def _read_text(path: str, *, whole: bool = False) -> Optional[str]:
             return os.readlink(path)
         if not stat.S_ISREG(st.st_mode):
             return None
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        with open(path, "r", encoding="utf-8", errors="replace", newline="" if whole else None) as fh:  # whole: as git has it
             text = fh.read(_MAX_UNTRACKED_BYTES)
             return None if whole and fh.read(1) else text
     except OSError:
         return None
 
 
-def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_paths, deadline, notes):
+def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_paths, deadline, notes,
+                   python_renames=()):
     """Pair renamed files before comparing tests. Additions matter only as destinations of moves."""
     candidates = [p for p in paths if p.endswith(".py") and is_test_code(p)]
     if not candidates:
@@ -3294,13 +3298,14 @@ def _python_checks(paths, deleted, renamed, added, old_text, new_text, allowed_p
             yield path, before, after
         _check_deadline(deadline)
 
-    changes, notices = weakened.compare(versions(), lambda: _check_deadline(deadline))
+    changes, notices = weakened.compare(versions(), lambda: _check_deadline(deadline), python_renames,
+                                        COLLECTED_NAME.search)
     _check_deadline(deadline)
     if notes is not None:
         for n in notices:
             notes.append(Finding(n.rule, n.path, 0, n.message, "Review the changed tests.", severity="note",
                                  fingerprint=fingerprint(n.rule, n.path, n.message)))
-    return [finding("test-weakened", c.path, c.line, c.detail,
+    return [finding("test-skipped" if c.kind == "skipped" else "test-weakened", c.path, c.line, c.detail,
                     allowed=c.path in allowed_paths or c.line in marked.get(c.path, ()), content=c.content)
             for c in changes]
 
@@ -3335,10 +3340,11 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
     unresolved = []
     new_files = added_from_name_status(name_status)
     new_text = lambda p: repo.show(head, p, preserve=p.endswith(".py"))
+    python_renames = set()
     findings = detect(diff + _shown_as_binary_reread(repo, diff, diff_from, head, errors=unread), deleted,
                       history=history, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
                       version_of=version_of, deadline=repo.deadline, text_of=new_text,
-                      unresolved=unresolved)
+                      unresolved=unresolved, python_renames=python_renames)
     check = check_command_at(repo, base, check)
     findings += _check_findings(repo, base, check, paths, allowed_paths, lambda p: repo.show(head, p), version_of)
     findings += message_secrets(_range_messages(repo, rev_range)
@@ -3349,7 +3355,7 @@ def scan_range(repo: Repo, base: Optional[str], head: str = "HEAD", check: Optio
                                              read_at=head if sarif_at_head else None)
     if base:
         findings += _python_checks(paths, deleted, renamed, new_files, lambda old, p: repo.show(base, old, preserve=True),
-                                   new_text, allowed_paths, repo.deadline, notes)
+                                   new_text, allowed_paths, repo.deadline, notes, python_renames)
     report = Report(repo.root, scope, base, base_label, repo.try_git("rev-parse", head), check, findings + blockers)
     report.notes, report.errors = notes, errors + unread + _unresolved_errors(unresolved)
     return report
@@ -3485,8 +3491,10 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
     else:
         new_text = lambda p: _read_text(os.path.join(repo.root, *p.split("/")), whole=p.endswith(".py") and is_test_code(p))
     unresolved = []
+    python_renames = set()
     findings = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths, new_files=new_files,
-                      version_of=version_of, deadline=repo.deadline, text_of=new_text, unresolved=unresolved)
+                      version_of=version_of, deadline=repo.deadline, text_of=new_text, unresolved=unresolved,
+                      python_renames=python_renames)
     head_rev = against if has_head else None
     check = check_command_at(repo, head_rev, check)
     findings += _check_findings(repo, head_rev, check, paths, allowed_paths, new_text, version_of)
@@ -3506,7 +3514,7 @@ def scan_worktree(repo: Repo, staged_only: bool = False, include_untracked: bool
                                              STALE_MARGIN_WORKTREE)
     if has_head:
         findings += _python_checks(paths, deleted, renamed, new_files, lambda old, p: repo.show(base, old, preserve=True),
-                                   new_text, allowed_paths, repo.deadline, notes)
+                                   new_text, allowed_paths, repo.deadline, notes, python_renames)
     report = Report(repo.root, scope, repo.try_git("rev-parse", against) if has_head else None, against,
                     None, check, findings + blockers)
     report.notes, report.errors = notes, errors + _unresolved_errors(unresolved) + unread
@@ -3713,12 +3721,13 @@ def findings_from_diff(diff: str, name_status: str = "", check: Optional[str] = 
     unchanged = {new for _, new in renamed if new.endswith(".py") and no_hunk(new)
                  and "\nsimilarity index 100%" in per_file[new]}
     rebuilt.update((p, "") for p in new_files if p.endswith(".py") and no_hunk(p))
+    python_renames = set()
     found = detect(diff, deleted, renamed=renamed, allowed_paths=allowed_paths,
                    new_files=new_files, version_of=version_of, deadline=deadline,
-                   text_of=new_text, unresolved=unresolved)
+                   text_of=new_text, unresolved=unresolved, python_renames=python_renames)
     found += _python_checks([p for p in paths if p not in unchanged], deleted, renamed, new_files,
                             lambda old, p: own_base(per_file.get(p, "")),
-                            new_text, allowed_paths, deadline, notes)
+                            new_text, allowed_paths, deadline, notes, python_renames)
     if base_is_file is None:
         # No base: its configuration is not known, but the default entry points (package.json, Makefiles, tox.ini)
         # are still read from the versions the diff names; one that cannot be rebuilt is an error below.
