@@ -213,7 +213,7 @@ Outside Hermes the review is a fresh session of the harness itself, started by F
 wrote the code (`foreman_hosts/reviewer.py`): no tools, the diff in, one answer out, every finding checked against
 the diff. It runs when you ask for it, never because you merge: it is off until you do, as in Hermes. It is advice and unblocks nothing, and has 3 minutes in all, its tries
 together. Each was seen
-in a real session: an assertion loosened from an exact value to "is true", which the gate cannot see, came back
+in a real session: an assertion loosened from an exact value to "is true", which the gate could not see then, came back
 BLOCKED with the line quoted, and the same review asked again returned the stored result with no model call.
 
 **At the end of every turn, only if you turn it on** (`reviewer every-turn on`; off by default, per harness; in
@@ -306,7 +306,7 @@ What it does there, each seen in a real session on Claude Code 2.1.331:
   did not write the code (`claude -p`, no tools, no project settings, your own login), gives it the diff and checks
   that every finding it returns quotes a line of that diff. It is advisory: it grants, merges and unblocks nothing.
   The same diff by the same reviewer is never sent twice (`--fresh` asks again). Seen: an assertion loosened from
-  an exact value to "is true", which the gate cannot see (CLEAN), came back BLOCKED with the line quoted.
+  an exact value to "is true", which the gate could not see then (CLEAN), came back BLOCKED with the line quoted.
 - **Who reviews is yours**, `/foreman:reviewer [model] [effort]` (`default` to go back): any model and effort
   `claude` accepts. With nothing chosen it is the session's own model one effort level above the session, and the review
   says in plain words what that is: the model that wrote the code, with more effort and a clean context

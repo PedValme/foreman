@@ -1498,13 +1498,14 @@ def pr_ref(root: str, v: dict) -> Ref:
 
 def gate_from_verdict(v: dict) -> tuple:
     """(status, detail) of the gate stage from a verdict dict (status, board or pull request)."""
+    from .detector import note_groups
     from .verdicts import BLOCKED, CLEAN, INCOMPLETE, NEEDS_OK
     verdict = v.get("verdict")
     blockers, marked, errors = v.get("blockers") or [], v.get("marked") or [], v.get("errors") or []
     notes = v.get("sarif_notes")
     if notes is None:
         notes = [n for n in v.get("notes") or [] if isinstance(n, dict)]
-    tail = "; %d SARIF note(s)" % len(notes) if notes else ""
+    tail = "".join("; %d %s note(s)" % (len(group), label) for label, group in note_groups(notes))
     if v.get("error"):
         return "pending", "INCOMPLETE: %s" % v["error"]
     if verdict == BLOCKED:

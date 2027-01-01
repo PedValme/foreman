@@ -59,7 +59,7 @@ class ReviewCase(GitRepoCase):
         super().setUp()
         self.write("app/calc.py", "def add(a, b):\n    return a + b\n")
         self.write("tests/test_calc.py",
-                   "from app.calc import add\n\n\ndef test_add():\n    assert add(2, 2) == 4\n")
+                   "from app.calc import add\n\n\ndef test_add():\n    assert add(2, 2) in (4,)\n")  # looser still is what only a review sees
         self.commit("base")
         self.git("checkout", "-q", "-b", "feature")
 
