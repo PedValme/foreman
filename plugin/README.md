@@ -1045,6 +1045,8 @@ The detail, version by version:
   1 MB, or that does not decode, makes the verdict `INCOMPLETE` and says which file it is. By Anshieee (#191).
 - **A model's name under `tokenizer` is no longer taken for a secret** when it has capitals or an underscore (`meta-llama/Llama-3.1-8B`, `cl100k_base`), in
   the tests too. A value that looks generated, or starts like a token, is still refused there. By codewithshreyasshetty (#208).
+- **The word for "password" in a translation file is no longer taken for a secret** in `lang/`, `langs/`, `l10n/` and `_locales/` either (Laravel, browser
+  extensions), as already in `locales/` and `i18n/`. By wuqi296441342 (#215).
 
 ## What changed in 0.3.0
 
