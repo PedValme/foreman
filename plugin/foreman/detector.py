@@ -398,8 +398,8 @@ def _model_name(value: str) -> bool:
     if not _MODEL_NAME.fullmatch(value) or _KNOWN_TOKEN_PREFIX.match(value):
         return False
     for seg in re.split(r"[-_./]", value):
-       switches = sum(a.isdigit() != b.isdigit() for a, b in zip(seg, seg[1:]))
-        if len(seg) > 16 or switches > 2:
+         switches = sum(a.isdigit() != b.isdigit() for a, b in zip(seg, seg[1:]))
+        if switches > 3 or len(seg) > 16 and not (seg.isalpha() and seg.islower()):
             return False
     return True
 
