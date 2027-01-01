@@ -394,7 +394,7 @@ def _key_name(text: str, m) -> str:
 
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+")
-_VERSION = re.compile(r"[vV]?\d{1,4}(?:x\d{1,3})?[BKMbkm]?")  # a piece such as 3, v0, 70B or 8x7B
+_VERSION = re.compile(r"[A-Za-z]?\d{1,4}(?:x\d{1,3})?[BKMbkm]?")  # a piece such as 3, v0, p50k, 70B or 8x7B
 
 
 def _model_name(value: str) -> bool:

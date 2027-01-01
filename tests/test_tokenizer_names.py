@@ -14,6 +14,9 @@ SPLIT_VALUE = "Xk7Rt" + "QpLmZ" + "-" + "Wq9Bn" + "VcYhD"
 NAMES = (
     "cl100k_base",
     "o200k_harmony",
+    "p50k_base",
+    "r50k_base",
+    "p50k_edit",
     "meta-llama/Llama-3.1-8B",
     "meta-llama/Meta-Llama-3.1-405B-Instruct-FP8",
     "microsoft/layoutlmv3-base",
@@ -70,6 +73,11 @@ class TokenizerNames(unittest.TestCase):
             line = assignment(name) + ", " + assignment(SPLIT_VALUE, "token")[1:]
             self.assertTrue(detector.has_secret(line, path))
             self.assertEqual(detector._secret_values(line, path), {SPLIT_VALUE})
+
+    def test_the_key_in_capitals_and_a_long_piece(self):
+        for path in (CONFIG, TEST):
+            self.assertFalse(detector.has_secret(assignment("meta-llama/Llama-3.1-8B", "TOKENIZER"), path))
+        self.assertTrue(detector.has_secret(assignment("org/" + "QWERTYUIOP" * 2), CONFIG))
 
     def test_a_setting_inside_tokenizer_is_not_a_models_name(self):
         for line, path in (("+tokenizer.key: Horse-Staple-52", "app/config.yaml"),
