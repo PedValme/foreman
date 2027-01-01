@@ -1043,6 +1043,8 @@ The detail, version by version:
 - **A text saved as UTF-16 is read.** It is what `>` writes in Windows PowerShell 5.1: git takes it for a binary, so a token in it gave no
   finding and no notice. Now a file that starts with a UTF-16 mark is decoded, untracked, staged, committed or only in the history. One over
   1 MB, or that does not decode, makes the verdict `INCOMPLETE` and says which file it is. By Anshieee (#191).
+- **A model's name under `tokenizer` is no longer taken for a secret** when it has capitals or an underscore (`meta-llama/Llama-3.1-8B`, `cl100k_base`), in
+  the tests too. A value that looks generated, or starts like a token, is still refused there. By codewithshreyasshetty (#208).
 
 ## What changed in 0.3.0
 
