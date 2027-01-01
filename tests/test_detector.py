@@ -1623,5 +1623,21 @@ class LocaleTokenizerSettings(unittest.TestCase):
         self.assertFalse(one("max_tok" + "ens = 123456789", "app/config.toml"))
 
 
+    def test_tokenizer_names_with_capitals_and_underscores_are_not_secrets(self):
+        self.assertFalse(one('tok' + 'enizer = "cl100k_base"', "app/config.py"))
+        self.assertFalse(one('tok' + 'enizer = "meta-llama/Llama-3.1-8B"', "app/config.py"))
+        self.assertFalse(one('  "tok' + 'enizer": "cl100k_base",', "app/config.json"))
+        self.assertFalse(one('tok' + 'enizer = "microsoft/layoutlmv3-base"', "app/config.py"))
+        self.assertFalse(one('tok' + 'enizer = "HuggingFaceH4/zephyr-7b-beta"', "app/config.py"))
+        self.assertFalse(one('tok' + 'enizer = "mistralai/Mixtral-8x7B-v0.1"', "app/config.py"))
+        self.assertFalse(one('tok' + 'enizer = "cognitivecomputations/Dolphin3.0-Llama3.1-8B"', "app/config.py"))
+        # Generated-looking values under tokenizer still count, and other keys do not change.
+        self.assertTrue(one('tok' + 'enizer = "' + GHP + "a" * 36 + '"', "app/config.py"))
+        self.assertTrue(one('tok' + 'enizer = "sk-' + "a" * 24 + '"', "app/config.py"))
+        self.assertTrue(one('tok' + 'enizer = "aB3dE5fG7hI9jK1lM3nO5pQ7"', "app/config.py"))
+        self.assertTrue(one('tok' + 'enizer = "org/aB3dE5fG7hI9jK1lM3nO5pQ7"', "app/config.py"))
+        self.assertTrue(one('api_' + 'key = "cl100k_base"', "app/config.py"))
+
+
 if __name__ == "__main__":
     unittest.main()
