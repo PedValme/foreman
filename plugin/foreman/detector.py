@@ -61,20 +61,28 @@ TEST_PATH = re.compile(
     r"((^|/)specs/.*|[A-Za-z0-9]Spec|[^/][-_]spec)\.[cm]?[jt]sx?$)")
 JS_TEST_FILE = re.compile(r"\.(?:[cm]?[jt]sx?)$", re.IGNORECASE)
 
+# Keep the prefixes separate so a short token cannot pass for a model name.
+_TOKEN_FORMATS = (
+    (r"AKIA", r"[0-9A-Z]{16}\b"),
+    (r"gh[pousr]_", r"[A-Za-z0-9]{36,}"),
+    (r"github_pat_", r"[A-Za-z0-9_]{40,}"),
+    (r"sk-", r"(?:ant-|proj-)?[A-Za-z0-9_-]{24,}"),
+    (r"xox[abprs]-", r"[A-Za-z0-9-]{10,}"),
+    (r"AIza", r"[0-9A-Za-z_-]{35}"),
+    (r"[rs]k_live_", r"[0-9A-Za-z]{20,}"),
+    (r"gl(?:pat|rt|dt|ptt)-", r"[0-9A-Za-z_-]{20,}"),
+    (r"npm_", r"[A-Za-z0-9]{36}\b"),
+    (r"sb_secret_", r"[0-9A-Za-z_-]{20,}"),
+    (r"whsec_", r"[0-9A-Za-z+/=]{24,}"),
+    (r"xapp-", r"\d-[A-Za-z0-9-]{20,}"),
+)
+_KNOWN_TOKEN_PREFIX = re.compile(r"(?:^|/)(?:" + "|".join(p for p, _ in _TOKEN_FORMATS) + ")", re.I)
+
 # Real credential formats: they count everywhere, tests included.
 SECRET_FORMATS = tuple(re.compile(x) for x in (
     r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
     r"-----BEGIN PGP PRIVATE KEY BLOCK-{5}",  # not written whole: this file is scanned too
-    r"\bAKIA[0-9A-Z]{16}\b",
-    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-    r"\bgithub_pat_[A-Za-z0-9_]{40,}",
-    r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}",
-    r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-    r"\bAIza[0-9A-Za-z_-]{35}",
-    r"\b[rs]k_live_[0-9A-Za-z]{20,}",
-    r"\bgl(?:pat|rt|dt|ptt)-[0-9A-Za-z_-]{20,}",
-    r"\bnpm_[A-Za-z0-9]{36}\b",
-    r"\bsb_secret_[0-9A-Za-z_-]{20,}", r"\bwhsec_[0-9A-Za-z+/=]{24,}", r"\bxapp-\d-[A-Za-z0-9-]{20,}",
+    *(r"\b" + prefix + body for prefix, body in _TOKEN_FORMATS),
     r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/(?!X+\b)[A-Za-z0-9]{20,}",  # XXXX is the docs example
 ))
 # The rules below are pattern guesses: they apply outside the tests only, and their values are filtered.
@@ -386,23 +394,38 @@ def _key_name(text: str, m) -> str:
 
 
 _MODEL_NAME = re.compile(r"[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)+")
+_VERSION = re.compile(r"[vV]?\d{1,4}(?:x\d{1,3})?[BKMbkm]?")  # a piece such as 3, v0, 70B or 8x7B
 
-_KNOWN_TOKEN_PREFIX = re.compile(r"(?i)(?:gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?|xox[abprs]-|AKIA|AIza|npm_|glpat-)")
 
 def _model_name(value: str) -> bool:
-    """A public model name: short word/version segments joined by - _ . or /.
-
-    A generated value switches between letters and digits repeatedly in
-    one segment, or carries a known token prefix; neither shape passes,
-    so it still counts under `tokenizer`.
-    """
-    if not _MODEL_NAME.fullmatch(value) or _KNOWN_TOKEN_PREFIX.match(value):
+    """Words and versions change case or switch between letters and digits sparingly.
+    Count across the name so splitting a generated value cannot reset the count."""
+    if not _MODEL_NAME.fullmatch(value) or not re.search(r"[A-Za-z]", value) or _KNOWN_TOKEN_PREFIX.search(value):
         return False
+    switches = 0
     for seg in re.split(r"[-_./]", value):
-        switches = sum(a.isdigit() != b.isdigit() for a, b in zip(seg, seg[1:]))
-        if switches > 3 or len(seg) > 16 and not (seg.isalpha() and seg.islower()):
+        if len(seg) > 16 and not (seg.isalpha() and seg.islower()):
             return False
-    return True
+        if _VERSION.fullmatch(seg):
+            continue
+        if seg[0].isupper() and seg[1:2].islower():
+            seg = seg[1:]  # an initial capital is ordinary in a word
+        switches += sum(a.isupper() != b.isupper() or a.isdigit() != b.isdigit() for a, b in zip(seg, seg[1:]))
+    return 5 * switches <= len(value)
+
+
+def _names_model(text: str, m, value: str) -> bool:
+    """The match is a `tokenizer` setting, not one inside it (`tokenizer.key`), and its value a model's name."""
+    rest = m.end(1) + len(_KEY_CHARS.match(text, m.end(1)).group(0))
+    return _key_name(text, m).lower() == "tokenizer" and text[rest:rest + 1] != "." and _model_name(value)
+
+
+def _test_secret_values(text: str):
+    """Only long, mixed values count in fixtures. A tokenizer can still name a model."""
+    for m in SECRET_KEY_VALUE.finditer(text):
+        value = m.group("value")
+        if _generated_looking(value) and not _names_model(text, m, value):
+            yield value
 
 
 def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None) -> bool:
@@ -416,8 +439,7 @@ def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None)
     clean = value.strip().rstrip(',;').strip('"\'')
     if re.fullmatch(r'(?:max|min)_tokens|token_(?:count|limit|budget)', key) and clean.isdigit():
         return False
-    if key == 'tokenizer' and (
-            re.fullmatch(r'[a-z0-9]+(?:[-/][a-z0-9.]+)+', clean) or _model_name(clean)):
+    if (key == 'tokenizer' and re.fullmatch(r'[a-z0-9]+(?:[-/][a-z0-9.]+)+', clean)) or _names_model(text, m, clean):
         return False
     # A translation is one word, "Passwort" or "contraseña": a capital after the first letter is not one.
     if (key == 'password' and path and re.search(r'(?:^|/)(?:locales?|i18n|translations?)/', path)
@@ -474,8 +496,7 @@ def has_secret(text: str, path: Optional[str]) -> bool:
     if any(r.search(text) for r in SECRET_FORMATS):
         return True
     if path and TEST_PATH.search(path):
-        # Fixtures are full of made-up passwords; only a long, mixed value that looks generated counts here.
-        return any(_generated_looking(m.group("value")) for m in SECRET_KEY_VALUE.finditer(text))
+        return any(_test_secret_values(text))
     return (bool(BEARER.search(text))
             or _value_rule(SECRET_KEY_VALUE, text, False, path)
             or _url_secret(text)
@@ -1658,7 +1679,7 @@ def _secret_values(text: str, path: Optional[str]) -> set:
     placeholder, nor a made-up password of a test, which can change on the line with no secret behind it."""
     found = {m.group(0) for r in SECRET_FORMATS for m in r.finditer(text)}
     if path and TEST_PATH.search(path):
-        return found | {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _generated_looking(m.group("value"))}
+        return found.union(_test_secret_values(text))
     found |= {m.group(0) for m in BEARER.finditer(text)}
     found |= {m.group("value") for m in CREDENTIAL_URL.finditer(text) if _url_secret(m.group(0))}
     found |= {m.group("value") for m in SECRET_KEY_VALUE.finditer(text) if _counted_value(m, text, False, path)}
