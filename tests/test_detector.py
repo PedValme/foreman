@@ -1615,6 +1615,19 @@ class LocaleTokenizerSettings(unittest.TestCase):
 
     def test_a_translated_word_outside_a_locale_folder_still_counts(self):
         self.assertTrue(one('  "pass' + 'word": "Passwort",', "app/de.json"))
+        self.assertTrue(one('  "pass' + 'word": "Passwort",', "language-server/app.json"))
+
+    def test_translated_words_in_laravel_l10n_and_extension_folders_pass(self):
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "lang/de.json"))
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "resources/lang/de/auth.json"))
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "langs/de.json"))
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "l10n/de.json"))
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "_locales/de/messages.json"))
+        real = "Xk9" + "mQ2vR7pL4"
+        for path in ("lang/de.json", "l10n/de.json", "_locales/de/messages.json"):
+            with self.subTest(path=path):
+                self.assertTrue(one('  "pass' + 'word": "' + real + '",', path))
+
 
     def test_a_translated_word_in_a_config_file_of_a_locale_folder_is_not_a_secret(self):
         self.assertFalse(one("pass" + "word=Passwort", "i18n/messages_de.properties"))

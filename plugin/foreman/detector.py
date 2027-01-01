@@ -442,7 +442,7 @@ def _counted_value(m, text: str, allow_spaces: bool, path: Optional[str] = None)
     if (key == 'tokenizer' and re.fullmatch(r'[a-z0-9]+(?:[-/][a-z0-9.]+)+', clean)) or _names_model(text, m, clean):
         return False
     # A translation is one word, "Passwort" or "contraseña": a capital after the first letter is not one.
-    if (key == 'password' and path and re.search(r'(?:^|/)(?:locales?|i18n|translations?)/', path)
+    if (key == 'password' and path and re.search(r'(?:^|/)(?:locales?|i18n|translations?|langs?|l10n|_locales)/', path)
             and clean.isalpha() and clean[1:] == clean[1:].lower()):
         return False
     if not (path and IS_YAML.search(path)):
