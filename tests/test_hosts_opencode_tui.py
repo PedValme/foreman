@@ -200,11 +200,11 @@ class Allow(TuiCase):
         out = self.drive("allow")
         self.assertTrue(out["id"])
         self.assertEqual(kinds(out["cancelled"]), ["confirm", "alert"])
-        self.assertIn(out["id"], asked(out["cancelled"])[1])       # the dialog names the finding
+        self.assertIn(out["id"], out["cancelled"][0][1])           # the dialog names the finding
         self.assertIn("not allowed", alerts(out["cancelled"])[0])
         self.assertEqual(out["still"]["action"], "block")          # cancelled: still waiting
         self.assertIn("/foreman allow", out["still"]["message"])
-        self.assertIn("Say no to the Foreman finding " + out["id"], asked(out["notDenied"])[1])
+        self.assertIn("Say no to the Foreman finding " + out["id"], out["notDenied"][0][1])
         self.assertIn("nothing was changed", alerts(out["notDenied"])[0])
         self.assertIn("did not allow " + out["id"], alerts(out["denied"])[0])
         self.assertIn("the user did not allow", out["afterNo"]["message"])
