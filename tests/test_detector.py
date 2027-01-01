@@ -1629,7 +1629,7 @@ class LocaleTokenizerSettings(unittest.TestCase):
         self.assertFalse(one('  "tok' + 'enizer": "cl100k_base",', "app/config.json"))
         self.assertFalse(one('tok' + 'enizer = "microsoft/layoutlmv3-base"', "app/config.py"))
         self.assertFalse(one('tok' + 'enizer = "HuggingFaceH4/zephyr-7b-beta"', "app/config.py"))
-        self.assertFalse(one('tok' + 'enizer = "mistralai/Mixtral-8x7B-v0.1', "app/config.py"))
+        self.assertFalse(one('tok' + 'enizer = "mistralai/Mixtral-8x7B-v0.1"', "app/config.py"))
         self.assertFalse(one('tok' + 'enizer = "cognitivecomputations/Dolphin3.0-Llama3.1-8B"', "app/config.py"))
         # Generated-looking values under tokenizer still count, and other keys do not change.
         self.assertTrue(one('tok' + 'enizer = "' + GHP + "a" * 36 + '"', "app/config.py"))
