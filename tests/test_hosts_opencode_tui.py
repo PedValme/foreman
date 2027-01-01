@@ -101,6 +101,11 @@ def alerts(shown):
     return [entry[2] for entry in shown if entry[0] == "alert"]
 
 
+def asked(shown):
+    """The first thing shown, but for the notice that Foreman is working, which a slow machine shows before it."""
+    return next(entry for entry in shown if not (entry[0] == "toast" and WORKING in str(entry[1])))
+
+
 @unittest.skipUnless(base.RUNTIME, "needs bun, or node 22.6 or newer, to run the plugin's TypeScript")
 class TuiCase(base.OpenCodeCase):
     def drive(self, scenario, hook=None, **env):
@@ -161,7 +166,7 @@ class Reads(TuiCase):
         out = self.drive("reads")
         self.assertEqual(kinds(out["dismissed"]), ["select", "alert"])  # closed: asked once, nothing pinned
         self.assertIn("repositories you can pin", alerts(out["dismissed"])[0])
-        select = out["picked"][0]
+        select = asked(out["picked"])
         self.assertEqual(select[0], "select")
         self.assertIn("Which repository", select[1])
         self.assertEqual(len(select[2]), 2, select[2])
@@ -195,11 +200,11 @@ class Allow(TuiCase):
         out = self.drive("allow")
         self.assertTrue(out["id"])
         self.assertEqual(kinds(out["cancelled"]), ["confirm", "alert"])
-        self.assertIn(out["id"], out["cancelled"][0][1])           # the dialog names the finding
+        self.assertIn(out["id"], asked(out["cancelled"])[1])       # the dialog names the finding
         self.assertIn("not allowed", alerts(out["cancelled"])[0])
         self.assertEqual(out["still"]["action"], "block")          # cancelled: still waiting
         self.assertIn("/foreman allow", out["still"]["message"])
-        self.assertIn("Say no to the Foreman finding " + out["id"], out["notDenied"][0][1])
+        self.assertIn("Say no to the Foreman finding " + out["id"], asked(out["notDenied"])[1])
         self.assertIn("nothing was changed", alerts(out["notDenied"])[0])
         self.assertIn("did not allow " + out["id"], alerts(out["denied"])[0])
         self.assertIn("the user did not allow", out["afterNo"]["message"])
@@ -235,7 +240,7 @@ class Writes(TuiCase):
         self.assertIn("No review of this change is stored.", first[1])
         self.assertEqual([o["value"] for o in first[2]], ["merge", "review", "cancel"])
         self.assertIn("Review of this commit: PASS.", then[1])
-        select = out["merged"][0]
+        select = asked(out["merged"])
         self.assertEqual(select[0], "select")
         self.assertIn("Merge PR #7 of acme/widgets", select[1])
         self.assertEqual([o["value"] for o in select[2]], ["merge", "cancel"])  # reviewed: nothing to suggest
@@ -249,7 +254,7 @@ class Writes(TuiCase):
         out = self.drive("reject", self.hook(FAKE_HOOK, tests=TESTS, log=self.log), FAKE_PR="blocked")
         self.assertEqual(kinds(out["dismissed"]), ["select", "alert"])
         self.assertIn("cancelled; nothing was posted", alerts(out["dismissed"])[0])
-        self.assertEqual([o["value"] for o in out["closed"][0][2]], ["close", "post", "cancel"])
+        self.assertEqual([o["value"] for o in asked(out["closed"])[2]], ["close", "post", "cancel"])
         self.assertIn("closed PR #7", alerts(out["closed"])[0])
         self.assertEqual([w[:2] for w in self.writes()], [["pr", "comment"], ["pr", "close"]])
         self.assertIn("Posted with `/foreman reject` from OpenCode.", alerts(out["closed"])[0])
